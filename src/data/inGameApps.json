@@ -1,0 +1,260 @@
+{
+  "brand": "Unruled",
+  "apps": {
+    "vibetube": {
+      "id": "vibetube",
+      "name": "VibeTube",
+      "tagline": "Local videos from every valley & highway",
+      "realUrl": "https://www.youtube.com",
+      "realLabel": "YouTube",
+      "accent": "#ef4444",
+      "posts": [
+        {
+          "id": "vt-1",
+          "title": "Zero-Grip Snow Drift Up Gulmarg Pass at Dawn",
+          "author": "Aarav Drives",
+          "meta": "12:48 · 84K views · 2h ago",
+          "tags": ["driving", "kashmir", "snow"],
+          "body": "Testing full winter suspension travel and Pacejka tire slip coming down from the high alpine camp before sunrise.",
+          "thumbColor": "#1e3a5f",
+          "likes": 4120,
+          "comments": [
+            { "id": "c-vt1-1", "author": "Bilal_JK", "text": "That hairpin turn near the pine bend is legendary!" },
+            { "id": "c-vt1-2", "author": "MeeraRuns", "text": "Cockpit view makes the snow drift feel so real." }
+          ]
+        },
+        {
+          "id": "vt-2",
+          "title": "Inside My Unruled Apartment: Desk Build & Mountain Window",
+          "author": "Karan Builds",
+          "meta": "09:15 · 29K views · 1d ago",
+          "tags": ["home", "setup", "desk"],
+          "body": "Touring the newly furnished home base with walnut cabinetry, warm lighting, tiled bath, and the dual-app workstation.",
+          "thumbColor": "#3b2f2f",
+          "likes": 1830,
+          "comments": [
+            { "id": "c-vt2-1", "author": "ZoyaM", "text": "Alpine Birch theme with the warm lamp is unbeatable." }
+          ]
+        },
+        {
+          "id": "vt-3",
+          "title": "Coastal Highway Cruise: Goa to Kochi Non-Stop",
+          "author": "Highway Pulse",
+          "meta": "18:02 · 152K views · 3d ago",
+          "tags": ["roadtrip", "coast", "cars"],
+          "body": "From palm-lined beaches to evening spice markets — full V10 soundtrack across the southern corridor.",
+          "thumbColor": "#0f4c5c",
+          "likes": 7890,
+          "comments": [
+            { "id": "c-vt3-1", "author": "RohanK", "text": "Best sunset lighting in the entire map!" }
+          ]
+        },
+        {
+          "id": "vt-4",
+          "title": "J&K Matador vs City Bus: Tight Bazaar Challenge",
+          "author": "Valley Mechanics",
+          "meta": "07:40 · 47K views · 5d ago",
+          "tags": ["bus", "matador", "city"],
+          "body": "Navigating rush-hour stalls without clipping a single awning or vegetable cart along Residency Road.",
+          "thumbColor": "#1e3a2f",
+          "likes": 2540,
+          "comments": []
+        }
+      ]
+    },
+    "snapvalley": {
+      "id": "snapvalley",
+      "name": "SnapValley",
+      "tagline": "Photos from streets, lakes & rooftops",
+      "realUrl": "https://www.instagram.com",
+      "realLabel": "Instagram",
+      "accent": "#ec4899",
+      "posts": [
+        {
+          "id": "sv-1",
+          "title": "Dal Lake Morning Mist",
+          "author": "@srinagar.frames",
+          "meta": "Dal Lake · 1h ago",
+          "tags": ["lake", "morning", "kashmir"],
+          "body": "Shikaras lined up quietly before the bazaar wakes up. Pink sky over fresh snowfall.",
+          "thumbColor": "#2b4560",
+          "likes": 942,
+          "comments": [
+            { "id": "c-sv1-1", "author": "@chai.chronicles", "text": "Pure calm. Need kahwa right now!" }
+          ]
+        },
+        {
+          "id": "sv-2",
+          "title": "Red Sedan Under Neon Rain",
+          "author": "@unruled.garage",
+          "meta": "Residency Road · 4h ago",
+          "tags": ["cars", "night", "clearcoat"],
+          "body": "Wet asphalt reflections + clearcoat shine right outside the auto garage after dusk.",
+          "thumbColor": "#581c3a",
+          "likes": 1280,
+          "comments": [
+            { "id": "c-sv2-1", "author": "@bmw.m4.jk", "text": "Those reflections pop on Ultra!" }
+          ]
+        },
+        {
+          "id": "sv-3",
+          "title": "Fresh Chai & Samosa Stop",
+          "author": "@streetbites.in",
+          "meta": "Jammu Dhaba · 1d ago",
+          "tags": ["food", "chai", "dhaba"],
+          "body": "Pulled over on the highway for cutting chai while the evening sun dipped below the ridge.",
+          "thumbColor": "#7c3f1c",
+          "likes": 615,
+          "comments": []
+        },
+        {
+          "id": "sv-4",
+          "title": "Bedroom Window View",
+          "author": "@home.base",
+          "meta": "My Home · 2d ago",
+          "tags": ["home", "window", "view"],
+          "body": "Respawned home after a wild drift run and caught golden hour on the peaks.",
+          "thumbColor": "#334155",
+          "likes": 1504,
+          "comments": []
+        }
+      ]
+    },
+    "pulseline": {
+      "id": "pulseline",
+      "name": "PulseLine",
+      "tagline": "Fast dispatches from the road",
+      "realUrl": "https://x.com",
+      "realLabel": "X / Twitter",
+      "accent": "#38bdf8",
+      "posts": [
+        {
+          "id": "pl-1",
+          "title": "New Respawn Rule",
+          "author": "@unruled_hq",
+          "meta": "14m ago",
+          "tags": ["update", "home", "respawn"],
+          "body": "Hit R anytime to wake right back up inside your furnished apartment. Grab a coffee, check the PC, and roll back out.",
+          "thumbColor": "#0c4a6e",
+          "likes": 318,
+          "comments": [
+            { "id": "c-pl1-1", "author": "@vikram_dev", "text": "So much better than spawning in traffic!" }
+          ]
+        },
+        {
+          "id": "pl-2",
+          "title": "Traffic Tip: Lal Chowk Market",
+          "author": "@metro_watch",
+          "meta": "52m ago",
+          "tags": ["traffic", "city", "bus"],
+          "body": "Matadors stacking up near the clock tower. Use the bypass road if you're testing top speed above 120 km/h.",
+          "thumbColor": "#1e3a5f",
+          "likes": 184,
+          "comments": []
+        },
+        {
+          "id": "pl-3",
+          "title": "High Altitude Air Density Check",
+          "author": "@aero_lab",
+          "meta": "3h ago",
+          "tags": ["physics", "altitude", "cars"],
+          "body": "Measured ~1.05 kg/m³ near Srinagar vs 1.225 kg/m³ along the coast. Less drag up in the valley!",
+          "thumbColor": "#164e63",
+          "likes": 429,
+          "comments": []
+        }
+      ]
+    },
+    "chaiboard": {
+      "id": "chaiboard",
+      "name": "ChaiBoard",
+      "tagline": "Community threads, routes & garage builds",
+      "realUrl": "https://www.reddit.com",
+      "realLabel": "Reddit",
+      "accent": "#f97316",
+      "posts": [
+        {
+          "id": "cb-1",
+          "title": "r/UnruledDrivers · Best camera mode for mountain switchbacks?",
+          "author": "u/snow_owl",
+          "meta": "342 votes · 28 comments",
+          "tags": ["camera", "cockpit", "guide"],
+          "body": "Cockpit view with the rotating steering wheel and mirrors feels incredible at dusk, but Far Chase wins when weaving through market alleys. What are you all running?",
+          "thumbColor": "#7c2d12",
+          "likes": 342,
+          "comments": [
+            { "id": "c-cb1-1", "author": "u/drift_pilot", "text": "Hood view for speed runs, Cockpit for cruising." },
+            { "id": "c-cb1-2", "author": "u/bus_master", "text": "Far Chase is essential for the city bus!" }
+          ]
+        },
+        {
+          "id": "cb-2",
+          "title": "r/UnruledHomes · Share your favorite desktop wallpaper + room theme",
+          "author": "u/birch_lover",
+          "meta": "189 votes · 12 comments",
+          "tags": ["home", "desktop", "theme"],
+          "body": "Pairing Alpine Birch furniture with the Dusk Ridge wallpaper on the bedroom PC looks super cozy with the ceiling lights dimmed.",
+          "thumbColor": "#9a3412",
+          "likes": 189,
+          "comments": []
+        },
+        {
+          "id": "cb-3",
+          "title": "r/MapSecrets · Did you find all the regional district houses?",
+          "author": "u/route_finder",
+          "meta": "511 votes · 44 comments",
+          "tags": ["map", "states", "secrets"],
+          "body": "Every state district has its own enterable homes, local language greetings, food stalls, and micro-markets along the main road.",
+          "thumbColor": "#451a03",
+          "likes": 511,
+          "comments": []
+        }
+      ]
+    },
+    "codeforge": {
+      "id": "codeforge",
+      "name": "CodeForge",
+      "tagline": "Open repositories, physics notes & mod scripts",
+      "realUrl": "https://github.com",
+      "realLabel": "GitHub",
+      "accent": "#a855f7",
+      "posts": [
+        {
+          "id": "cf-1",
+          "title": "unruled-engine / pacejka-tire-model",
+          "author": "unruled-core",
+          "meta": "TypeScript · ★ 1.2k · MIT",
+          "tags": ["physics", "pacejka", "typescript"],
+          "body": "Deterministic 60 Hz fixed-timestep vehicle dynamics with Magic Formula lateral slip, dynamic weight transfer, and altitude-adjusted aero drag.",
+          "thumbColor": "#2e1065",
+          "likes": 1240,
+          "comments": [
+            { "id": "c-cf1-1", "author": "shader_sam", "text": "Clean separation between fixed step and render interpolation!" }
+          ]
+        },
+        {
+          "id": "cf-2",
+          "title": "unruled-engine / material-sanitizer",
+          "author": "graphics-team",
+          "meta": "TypeScript · ★ 648 · Apache-2.0",
+          "tags": ["threejs", "materials", "warnings"],
+          "body": "Zero-warning makeMaterial() and colorOf() guards that strip undefined/null parameters and validate texture bindings before compiling shaders.",
+          "thumbColor": "#3b0764",
+          "likes": 648,
+          "comments": []
+        },
+        {
+          "id": "cf-3",
+          "title": "unruled-ui / desktop-window-manager",
+          "author": "os-lab",
+          "meta": "React · ★ 892 · MIT",
+          "tags": ["react", "desktop", "apps"],
+          "body": "Lightweight draggable, focusable window stack for the in-game bedroom PC and companion phone, backed by a single editable JSON feed.",
+          "thumbColor": "#1e1b4b",
+          "likes": 892,
+          "comments": []
+        }
+      ]
+    }
+  }
+}

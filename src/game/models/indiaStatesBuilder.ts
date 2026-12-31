@@ -1,0 +1,957 @@
+import * as THREE from 'three';
+import { EnterableBuildingData, GULMARG_PASS_X, JAMMU_CITY_X, RAIL_TRACK_Z } from '../cityLayout';
+import {
+  INDIAN_STATES,
+  IndianStateDef,
+  NATIONAL_RAIL_END_X,
+  OCEAN_START_Z,
+  STATE_SPACING,
+} from '../indiaStates';
+import { AmbientDialoguePair } from '../ambientTalk';
+import { getMonumentsForState } from '../monumentsData';
+import { GameTextures } from '../textures';
+import { getCrowdCountForState, WORLD_CONFIG } from '../worldConfig';
+import { buildRealHumanCrowd, BuiltCrowdSystem, CrowdPersonRef } from './crowdHumans';
+import { buildDistrictPlaceLayer, buildEverydayWorldLayer, MovingMicroUnit } from './ecosystemPack';
+import { buildMacroWorldLayer } from './macroWorldPack';
+import { ShaderUniformHandles } from '../rendering/shaders';
+import { buildCivicBuildingsForState } from './civicBuildingMesh';
+import { buildCommerceBuildingsForState } from './commerceBuildingMesh';
+import {
+  animateCharacterLips,
+  getBuildingRoofStyle,
+  makeCulturalPersonMesh,
+  makeMonumentMesh,
+  makeRegionalHouseMesh,
+  makeStateWelcomeArch,
+} from './monumentsAndCulture';
+
+export interface StateNpcRef {
+  id: string;
+  name: string;
+  role: string;
+  x: number;
+  z: number;
+  stateId: string;
+  districtName: string;
+  group: THREE.Group;
+  phase: number;
+}
+
+export interface OceanEntityRef {
+  group: THREE.Group;
+  kind: 'ship' | 'submarine' | 'dolphin' | 'whale' | 'turtle' | 'fish' | 'shark' | 'manta';
+  baseX: number;
+  baseZ: number;
+  baseY: number;
+  radius: number;
+  speed: number;
+  phase: number;
+}
+
+export interface BuiltStatesRefs {
+  group: THREE.Group;
+  obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  enterableBuildings: EnterableBuildingData[];
+  stateNpcs: StateNpcRef[];
+  crowdPeople: CrowdPersonRef[];
+  dialoguePairs: AmbientDialoguePair[];
+  oceanEntities: OceanEntityRef[];
+  updateStreaming: (playerX: number, playerZ: number, dt: number, elapsed: number, timeOfDay?: number, playerSpeed?: number) => void;
+  getChunkVersion: () => number;
+  getActiveChunkCount: () => number;
+  dispose: () => void;
+}
+
+function addBoxCollider(
+  boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>,
+  cx: number,
+  cz: number,
+  hw: number,
+  hd: number,
+): void {
+  boxes.push({ minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd });
+}
+
+interface StateChunk {
+  state: IndianStateDef;
+  group: THREE.Group;
+  boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  buildings: EnterableBuildingData[];
+  npcs: StateNpcRef[];
+  crowd: BuiltCrowdSystem;
+  dialoguePairs: AmbientDialoguePair[];
+  movingUnits: MovingMicroUnit[];
+  disposables: Array<{ dispose: () => void }>;
+}
+
+function makeShipMesh(track: <T extends THREE.BufferGeometry | THREE.Material>(x: T) => T, isCruise: boolean): THREE.Group {
+  const g = new THREE.Group();
+  const hullMat = track(new THREE.MeshStandardMaterial({ color: isCruise ? 0xf8fafc : 0x7f1d1d, roughness: 0.48, metalness: 0.25 }));
+  const deckMat = track(new THREE.MeshStandardMaterial({ color: isCruise ? 0xe2e8f0 : 0x334155, roughness: 0.55 }));
+  const hull = new THREE.Mesh(track(new THREE.BoxGeometry(isCruise ? 38 : 42, 6, 11)), hullMat);
+  hull.position.y = 2.0;
+  const bow = new THREE.Mesh(track(new THREE.ConeGeometry(7.8, 12, 4)), hullMat);
+  bow.rotation.z = -Math.PI / 2;
+  bow.rotation.x = Math.PI / 4;
+  bow.scale.set(0.55, 1, 1);
+  bow.position.set(isCruise ? 24 : 26, 2.2, 0);
+  g.add(hull, bow);
+
+  if (isCruise) {
+    const cabin1 = new THREE.Mesh(track(new THREE.BoxGeometry(28, 5, 9)), deckMat);
+    cabin1.position.set(-2, 7.2, 0);
+    const cabin2 = new THREE.Mesh(track(new THREE.BoxGeometry(18, 4.2, 7.2)), track(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3 })));
+    cabin2.position.set(-1, 11.4, 0);
+    const funnel = new THREE.Mesh(track(new THREE.CylinderGeometry(1.4, 1.8, 5.5, 12)), track(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 })));
+    funnel.position.set(-10, 14.5, 0);
+    g.add(cabin1, cabin2, funnel);
+  } else {
+    const bridge = new THREE.Mesh(track(new THREE.BoxGeometry(7, 10, 8.5)), track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 })));
+    bridge.position.set(-14, 9.5, 0);
+    const cols = [0xef4444, 0x0284c7, 0x10b981, 0xf59e0b];
+    for (let i = 0; i < 4; i++) {
+      const box = new THREE.Mesh(track(new THREE.BoxGeometry(5.5, 3.6, 8.0)), track(new THREE.MeshStandardMaterial({ color: cols[i], roughness: 0.65 })));
+      box.position.set(-4 + i * 6.5, 6.6, 0);
+      g.add(box);
+    }
+    g.add(bridge);
+  }
+  return g;
+}
+
+function makeSubmarineMesh(track: <T extends THREE.BufferGeometry | THREE.Material>(x: T) => T): THREE.Group {
+  const g = new THREE.Group();
+  const hullMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.38, metalness: 0.72 }));
+  const accentMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 }));
+  const hull = new THREE.Mesh(track(new THREE.CapsuleGeometry(2.6, 22, 8, 16)), hullMat);
+  hull.rotation.z = Math.PI / 2;
+  const sail = new THREE.Mesh(track(new THREE.BoxGeometry(5.5, 4.2, 2.2)), hullMat);
+  sail.position.set(2, 3.4, 0);
+  const periscope = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18, 0.18, 3.4, 8)), accentMat);
+  periscope.position.set(3.2, 6.2, 0);
+  const stripe = new THREE.Mesh(track(new THREE.CylinderGeometry(2.68, 2.68, 0.9, 16)), accentMat);
+  stripe.rotation.z = Math.PI / 2;
+  stripe.position.set(7.5, 0, 0);
+  const finL = new THREE.Mesh(track(new THREE.BoxGeometry(2.6, 0.3, 6.2)), hullMat);
+  finL.position.set(-10, 0, 0);
+  g.add(hull, sail, periscope, stripe, finL);
+  return g;
+}
+
+function makeAquaticAnimalMesh(
+  kind: 'dolphin' | 'whale' | 'turtle' | 'fish' | 'shark' | 'manta',
+  track: <T extends THREE.BufferGeometry | THREE.Material>(x: T) => T,
+): THREE.Group {
+  const g = new THREE.Group();
+  if (kind === 'whale') {
+    const mat = track(new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.42 }));
+    const body = new THREE.Mesh(track(new THREE.CapsuleGeometry(3.2, 13, 8, 14)), mat);
+    body.rotation.z = Math.PI / 2;
+    const tail = new THREE.Mesh(track(new THREE.BoxGeometry(2.2, 0.5, 7.2)), mat);
+    tail.position.set(-9.2, 0.2, 0);
+    g.add(body, tail);
+  } else if (kind === 'dolphin') {
+    const mat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.32 }));
+    const body = new THREE.Mesh(track(new THREE.CapsuleGeometry(0.75, 3.8, 6, 12)), mat);
+    body.rotation.z = Math.PI / 2;
+    const dorsal = new THREE.Mesh(track(new THREE.ConeGeometry(0.55, 1.3, 5)), mat);
+    dorsal.position.set(-0.2, 1.0, 0);
+    const tail = new THREE.Mesh(track(new THREE.BoxGeometry(0.6, 0.16, 1.8)), mat);
+    tail.position.set(-2.6, 0, 0);
+    g.add(body, dorsal, tail);
+  } else if (kind === 'shark') {
+    const mat = track(new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.38 }));
+    const body = new THREE.Mesh(track(new THREE.CapsuleGeometry(0.85, 5.2, 6, 12)), mat);
+    body.rotation.z = Math.PI / 2;
+    const dorsal = new THREE.Mesh(track(new THREE.ConeGeometry(0.65, 1.75, 5)), mat);
+    dorsal.position.set(-0.4, 1.2, 0);
+    const tail = new THREE.Mesh(track(new THREE.ConeGeometry(0.9, 1.8, 4)), mat);
+    tail.rotation.z = -Math.PI / 2;
+    tail.position.set(-3.4, 0, 0);
+    g.add(body, dorsal, tail);
+  } else if (kind === 'manta') {
+    const mat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45 }));
+    const wing = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 0.25, 5.8)), mat);
+    const tail = new THREE.Mesh(track(new THREE.CylinderGeometry(0.05, 0.12, 3.4, 5)), mat);
+    tail.rotation.z = Math.PI / 2;
+    tail.position.set(-3.2, 0, 0);
+    g.add(wing, tail);
+  } else if (kind === 'turtle') {
+    const shell = new THREE.Mesh(track(new THREE.SphereGeometry(1.4, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55)), track(new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.65 })));
+    shell.scale.set(1.2, 0.7, 1.0);
+    const head = new THREE.Mesh(track(new THREE.SphereGeometry(0.45, 8, 8)), track(new THREE.MeshStandardMaterial({ color: 0x4ade80, roughness: 0.6 })));
+    head.position.set(1.7, 0.2, 0);
+    g.add(shell, head);
+  } else {
+    const mat = track(new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.25, roughness: 0.35 }));
+    const body = new THREE.Mesh(track(new THREE.ConeGeometry(0.45, 1.4, 6)), mat);
+    body.rotation.z = Math.PI / 2;
+    const tail = new THREE.Mesh(track(new THREE.ConeGeometry(0.32, 0.6, 4)), mat);
+    tail.rotation.z = -Math.PI / 2;
+    tail.position.set(-0.9, 0, 0);
+    g.add(body, tail);
+  }
+  return g;
+}
+
+// Replaced legacy cup-and-ball scarecrow crowd with full articulated real human crowd in ./crowdHumans.ts
+
+export function buildIndiaStatesWorld(
+  textures: GameTextures,
+  shaderRegistry?: ShaderUniformHandles,
+): BuiltStatesRefs {
+  const group = new THREE.Group();
+  const globalDisposables: Array<{ dispose: () => void }> = [];
+  const trackGlobal = <T extends THREE.BufferGeometry | THREE.Material | THREE.Texture>(x: T): T => {
+    globalDisposables.push(x);
+    return x;
+  };
+
+  // Continuous local hub roads + railway bed (rendered dynamically following active chunks!)
+  const chunks = new Map<string, StateChunk>();
+  const baseObstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  const baseEnterableBuildings: EnterableBuildingData[] = [
+    // Immediate Srinagar City Center Armory (Gun Store), Pub & Regional Fruit Market!
+    { id: 'armory_jk', name: 'Kashmir Sports Armory & Gun Store', kind: 'armory', doorX: -54, doorZ: -12, doorYaw: 0, totalFloors: 2 },
+    { id: 'pub_jk', name: 'Dal Lounge & Pub', kind: 'pub', doorX: 54, doorZ: -12, doorYaw: 0, totalFloors: 2 },
+    { id: 'fruit_jk', name: 'Kashmir Apple & Saffron Fruit Market', kind: 'fruit_market', doorX: -6, doorZ: -16, doorYaw: 0, totalFloors: 1 },
+  ];
+
+  // Dynamic obstacle/building/dialogue/unit arrays mutated cleanly when chunks stream in/out
+  const obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [...baseObstacleBoxes];
+  const enterableBuildings: EnterableBuildingData[] = [...baseEnterableBuildings];
+  const stateNpcs: StateNpcRef[] = [];
+  const crowdPeople: CrowdPersonRef[] = [];
+  const activeCrowds: BuiltCrowdSystem[] = [];
+  const dialoguePairs: AmbientDialoguePair[] = [];
+  const activeMovingUnits: MovingMicroUnit[] = [];
+  let chunkVersion = 1;
+
+  // Mount full Micro-Level, Local Services, District Infrastructure & Primary/Secondary/Tertiary Ecosystem in Srinagar (J&K)!
+  const jkEco = buildEverydayWorldLayer(0, INDIAN_STATES[0], trackGlobal, textures, true, 'jk_srinagar', 'Srinagar');
+  group.add(jkEco.group);
+  baseObstacleBoxes.push(...jkEco.boxes);
+  const baseDialoguePairs: AmbientDialoguePair[] = [...jkEco.dialoguePairs];
+  const baseMovingUnits: MovingMicroUnit[] = [...jkEco.movingUnits];
+
+  // Distributed 36 civic buildings across J&K outer valleys (clear of Dal Lake & airports)
+  const jkCivic = buildCivicBuildingsForState(0, INDIAN_STATES[0], textures, shaderRegistry);
+  group.add(jkCivic.group);
+  baseObstacleBoxes.push(...jkCivic.boxes);
+  baseEnterableBuildings.push(...jkCivic.buildings);
+  globalDisposables.push(...jkCivic.disposables);
+
+  // Distributed food, shops, hotels, houseboat (on Dal Lake!), transport, utilities & instanced street structures in J&K
+  const jkCommerce = buildCommerceBuildingsForState(0, INDIAN_STATES[0], textures, shaderRegistry);
+  group.add(jkCommerce.group);
+  baseObstacleBoxes.push(...jkCommerce.boxes);
+  baseEnterableBuildings.push(...jkCommerce.buildings);
+  globalDisposables.push(...jkCommerce.disposables);
+
+  // Mount full ecosystem in Jammu City (J&K) as well (offset industrial belt east to stay clear of Airport & Jammu Tawi Station)!
+  const jkJammuEco = buildEverydayWorldLayer(
+    JAMMU_CITY_X,
+    INDIAN_STATES[0],
+    trackGlobal,
+    textures,
+    true,
+    'jk_jammu',
+    'Jammu City',
+    185,
+  );
+  group.add(jkJammuEco.group);
+  baseObstacleBoxes.push(...jkJammuEco.boxes);
+  baseDialoguePairs.push(...jkJammuEco.dialoguePairs);
+  baseMovingUnits.push(...jkJammuEco.movingUnits);
+
+  // Mount district/place micro-ecosystems across J&K highway towns & districts!
+  const jkTownSpecs: Array<{ x: number; z: number; district: string; place: string; scope: string; seed: number; compact: boolean }> = [
+    { x: 580, z: -26, district: 'Baramulla', place: 'Tangmarg', scope: 'jk_tangmarg', seed: 3, compact: true },
+    { x: GULMARG_PASS_X, z: 26, district: 'Baramulla', place: 'Gulmarg Pass', scope: 'jk_gulmarg', seed: 11, compact: false },
+    { x: 1160, z: 26, district: 'Anantnag', place: 'Pahalgam', scope: 'jk_pahalgam', seed: 17, compact: false },
+    { x: 1380, z: 26, district: 'Ramban', place: 'Banihal Pass', scope: 'jk_banihal', seed: 23, compact: true },
+    { x: 1560, z: 26, district: 'Udhampur', place: 'Patnitop Rd', scope: 'jk_udhampur', seed: 29, compact: false },
+    { x: 1740, z: -28, district: 'Reasi', place: 'Katra', scope: 'jk_katra', seed: 35, compact: true },
+    { x: 2260, z: 26, district: 'Jammu', place: 'Tawi Riverfront', scope: 'jk_tawi', seed: 41, compact: true },
+  ];
+  for (const town of jkTownSpecs) {
+    const tEco = buildDistrictPlaceLayer(
+      town.x,
+      town.z,
+      INDIAN_STATES[0],
+      town.district,
+      town.place,
+      town.scope,
+      trackGlobal,
+      textures,
+      town.seed,
+      town.compact,
+    );
+    group.add(tEco.group);
+    baseObstacleBoxes.push(...tEco.boxes);
+    baseDialoguePairs.push(...tEco.dialoguePairs);
+    baseMovingUnits.push(...tEco.movingUnits);
+  }
+
+  // Layers 5, 6 & 7 (Landforms, Water Bodies, Protected Ecology, State/National Institutions & Civic Systems Plaza) in Srinagar & Jammu City!
+  const jkMacroSrinagar = buildMacroWorldLayer(0, INDIAN_STATES[0], trackGlobal, textures, false, true);
+  group.add(jkMacroSrinagar.group);
+  baseObstacleBoxes.push(...jkMacroSrinagar.boxes);
+
+  const jkMacroJammu = buildMacroWorldLayer(JAMMU_CITY_X, INDIAN_STATES[0], trackGlobal, textures, false, true);
+  group.add(jkMacroJammu.group);
+  baseObstacleBoxes.push(...jkMacroJammu.boxes);
+
+  // Full articulated moving human crowds scaled from centralized 0.44B population config!
+  const jkCrowdSrinagar = buildRealHumanCrowd(0, INDIAN_STATES[0], trackGlobal, getCrowdCountForState('jk', 110), 'jk_srinagar');
+  const jkCrowdJammu = buildRealHumanCrowd(JAMMU_CITY_X, INDIAN_STATES[0], trackGlobal, getCrowdCountForState('jk', 95), 'jk_jammu');
+  const baseCrowds: BuiltCrowdSystem[] = [jkCrowdSrinagar, jkCrowdJammu];
+  group.add(jkCrowdSrinagar.group, jkCrowdJammu.group);
+
+  // Build visible street storefronts in Srinagar for Armory, Pub & Fruit Market right near spawn!
+  const addStarterStorefront = (x: number, z: number, color: number, accent: number) => {
+    const fg = new THREE.Group();
+    fg.position.set(x, 0, z);
+    const body = new THREE.Mesh(
+      trackGlobal(new THREE.BoxGeometry(10.5, 6.2, 8.2)),
+      trackGlobal(new THREE.MeshStandardMaterial({ color, map: textures.plasterMap, roughness: 0.72 })),
+    );
+    body.position.y = 3.1;
+    const awning = new THREE.Mesh(
+      trackGlobal(new THREE.BoxGeometry(11.0, 0.45, 2.4)),
+      trackGlobal(new THREE.MeshStandardMaterial({ color: accent, roughness: 0.4, emissive: accent, emissiveIntensity: 0.25 })),
+    );
+    awning.position.set(0, 3.6, 4.9);
+    const door = new THREE.Mesh(
+      trackGlobal(new THREE.BoxGeometry(2.8, 3.0, 0.22)),
+      trackGlobal(new THREE.MeshStandardMaterial({ color: 0xfde68a, emissive: accent, emissiveIntensity: 0.35 })),
+    );
+    door.position.set(0, 1.5, 4.18);
+    fg.add(body, awning, door);
+    group.add(fg);
+    addBoxCollider(baseObstacleBoxes, x, z, 5.4, 4.2);
+  };
+  addStarterStorefront(-54, -18, 0x334155, 0xf59e0b);
+  addStarterStorefront(54, -18, 0x1e1b4b, 0xd946ef);
+  addStarterStorefront(-6, -22, 0xfef3c7, 0x16a34a);
+
+  // Moving Ocean anchored below player X so coastal states, Arabian Sea & Bay of Bengal ALWAYS teem with life!
+  const oceanGroup = new THREE.Group();
+  const oceanMat = trackGlobal(
+    new THREE.MeshStandardMaterial({
+      color: 0x0284c7,
+      roughness: 0.16,
+      metalness: 0.38,
+      transparent: true,
+      opacity: 0.88,
+    }),
+  );
+  const oceanPlane = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 1800)), oceanMat);
+  oceanPlane.rotation.x = -Math.PI / 2;
+  oceanPlane.position.set(0, -0.18, OCEAN_START_Z + 900);
+  oceanGroup.add(oceanPlane);
+
+  // Sandy Coastal Shoreline Strip
+  const beachMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0xe9cfa0, roughness: 0.94 }));
+  const beach = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 62)), beachMat);
+  beach.rotation.x = -Math.PI / 2;
+  beach.position.set(0, -0.25, OCEAN_START_Z - 14);
+  oceanGroup.add(beach);
+
+  // Deep Ocean Seabed Floor (visible when diving underwater!)
+  const seabedMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0x0f2e3d, roughness: 0.98 }));
+  const seabed = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 1800)), seabedMat);
+  seabed.rotation.x = -Math.PI / 2;
+  seabed.position.set(0, -13.0, OCEAN_START_Z + 900);
+  oceanGroup.add(seabed);
+
+  // Underwater Coral Reefs & Swaying Kelp clusters across the seabed
+  const coralColors = [0xf43f5e, 0xf97316, 0xa855f7, 0x14b8a6, 0xfacc15];
+  const coralGeo = trackGlobal(new THREE.DodecahedronGeometry(1.6, 0));
+  const kelpGeo = trackGlobal(new THREE.BoxGeometry(0.35, 5.2, 0.14));
+  const kelpMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.85 }));
+  for (let ci = 0; ci < 36; ci++) {
+    const cx = -380 + (ci % 9) * 95 + (Math.sin(ci * 3.1) * 18);
+    const cz = OCEAN_START_Z + 48 + Math.floor(ci / 9) * 58;
+    const cMesh = new THREE.Mesh(
+      coralGeo,
+      trackGlobal(new THREE.MeshStandardMaterial({ color: coralColors[ci % coralColors.length], roughness: 0.72 })),
+    );
+    cMesh.scale.set(1.2 + (ci % 3) * 0.4, 0.7 + (ci % 2) * 0.5, 1.0);
+    cMesh.position.set(cx, -12.3, cz);
+    oceanGroup.add(cMesh);
+    const kMesh = new THREE.Mesh(kelpGeo, kelpMat);
+    kMesh.position.set(cx + 2.4, -10.4, cz + 1.5);
+    oceanGroup.add(kMesh);
+  }
+
+  // Ocean Entities: Ships, Deep Submarines, Dolphins, Whales, Sharks, Manta Rays, Turtles & Fish!
+  const oceanEntities: OceanEntityRef[] = [];
+  const spawnOceanEntity = (
+    kind: OceanEntityRef['kind'],
+    baseX: number,
+    baseZ: number,
+    baseY: number,
+    radius: number,
+    speed: number,
+    phase: number,
+  ) => {
+    const mesh =
+      kind === 'ship'
+        ? makeShipMesh(trackGlobal, phase > 1.5)
+        : kind === 'submarine'
+          ? makeSubmarineMesh(trackGlobal)
+          : makeAquaticAnimalMesh(kind, trackGlobal);
+    mesh.position.set(baseX, baseY, baseZ);
+    oceanGroup.add(mesh);
+    oceanEntities.push({ group: mesh, kind, baseX, baseZ, baseY, radius, speed, phase });
+  };
+
+  // Ships (cargo & cruise liners cruising on the surface)
+  spawnOceanEntity('ship', -120, OCEAN_START_Z + 170, -0.2, 160, 0.08, 0.2);
+  spawnOceanEntity('ship', 140, OCEAN_START_Z + 330, -0.2, 220, -0.06, 2.4);
+  // Submarines strictly DEEP UNDERWATER (y = -7.2m to -9.5m, never floating on surface!)
+  spawnOceanEntity('submarine', -20, OCEAN_START_Z + 185, -7.2, 130, 0.12, 0.8);
+  spawnOceanEntity('submarine', 190, OCEAN_START_Z + 320, -9.5, 175, -0.1, 3.1);
+  // Rich deep-water & surface aquatic species!
+  for (let i = 0; i < 6; i++) {
+    spawnOceanEntity('dolphin', -140 + i * 55, OCEAN_START_Z + 95 + (i % 3) * 35, -0.1, 42, 0.45 + (i % 2) * 0.15, i * 1.1);
+  }
+  spawnOceanEntity('whale', 40, OCEAN_START_Z + 280, -4.5, 95, 0.14, 1.5);
+  spawnOceanEntity('whale', -180, OCEAN_START_Z + 360, -6.2, 120, -0.12, 4.2);
+  for (let i = 0; i < 4; i++) {
+    spawnOceanEntity('shark', -110 + i * 72, OCEAN_START_Z + 140 + (i % 2) * 65, -4.2 - (i % 2) * 2.5, 58, 0.34, i * 1.7);
+  }
+  for (let i = 0; i < 5; i++) {
+    spawnOceanEntity('manta', -95 + i * 58, OCEAN_START_Z + 115 + (i % 3) * 42, -6.8 - (i % 2) * 1.8, 36, 0.28, i * 1.3);
+  }
+  for (let i = 0; i < 7; i++) {
+    spawnOceanEntity('turtle', -100 + i * 42, OCEAN_START_Z + 68 + (i % 3) * 32, -4.4 - (i % 3) * 1.8, 22, 0.25, i * 1.4);
+  }
+  for (let i = 0; i < 20; i++) {
+    spawnOceanEntity('fish', -130 + i * 15, OCEAN_START_Z + 52 + (i % 5) * 22, -3.6 - (i % 4) * 2.0, 18, 0.65, i * 0.7);
+  }
+
+  group.add(oceanGroup);
+
+  const rebuildActiveArrays = () => {
+    obstacleBoxes.length = 0;
+    obstacleBoxes.push(...baseObstacleBoxes);
+    enterableBuildings.length = 0;
+    enterableBuildings.push(...baseEnterableBuildings);
+    stateNpcs.length = 0;
+    crowdPeople.length = 0;
+    activeCrowds.length = 0;
+    activeCrowds.push(...baseCrowds);
+    for (const bc of baseCrowds) crowdPeople.push(...bc.people);
+    dialoguePairs.length = 0;
+    dialoguePairs.push(...baseDialoguePairs);
+    activeMovingUnits.length = 0;
+    activeMovingUnits.push(...baseMovingUnits);
+    for (const chunk of chunks.values()) {
+      obstacleBoxes.push(...chunk.boxes);
+      enterableBuildings.push(...chunk.buildings);
+      stateNpcs.push(...chunk.npcs);
+      activeCrowds.push(chunk.crowd);
+      crowdPeople.push(...chunk.crowd.people);
+      dialoguePairs.push(...chunk.dialoguePairs);
+      activeMovingUnits.push(...chunk.movingUnits);
+    }
+  };
+
+  const buildStateChunk = (st: IndianStateDef): StateChunk => {
+    const cg = new THREE.Group();
+    const disposables: Array<{ dispose: () => void }> = [];
+    const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+    const buildings: EnterableBuildingData[] = [];
+    const npcs: StateNpcRef[] = [];
+    const track = <T extends THREE.BufferGeometry | THREE.Material | THREE.Texture>(x: T): T => {
+      disposables.push(x);
+      return x;
+    };
+
+    const cx = st.centerX;
+
+    // Compact state terrain plate (fits cleanly beside neighboring states with zero empty gap!)
+    const terrain = new THREE.Mesh(
+      track(new THREE.PlaneGeometry(STATE_SPACING, 1740)),
+      track(new THREE.MeshStandardMaterial({ color: st.groundHex, map: textures.jammuTerrainMap, roughness: 0.94 })),
+    );
+    terrain.rotation.x = -Math.PI / 2;
+    terrain.position.set(cx, -0.36, -330);
+    cg.add(terrain);
+
+    // State National Highway & Twin Steel Railway Line segment
+    const hwyMat = track(new THREE.MeshStandardMaterial({ color: 0x3b4149, map: textures.asphaltMap, roughness: 0.88 }));
+    const hwy = new THREE.Mesh(track(new THREE.BoxGeometry(STATE_SPACING, 0.14, 18)), hwyMat);
+    hwy.position.set(cx, 0.04, 0);
+    cg.add(hwy);
+
+    const railBed = new THREE.Mesh(
+      track(new THREE.BoxGeometry(STATE_SPACING, 0.2, 8.6)),
+      track(new THREE.MeshStandardMaterial({ color: 0x5d574f, roughness: 0.96 })),
+    );
+    railBed.position.set(cx, 0.05, RAIL_TRACK_Z);
+    cg.add(railBed);
+    const steelMat = track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.9 }));
+    for (const dz of [-1.45, 1.45]) {
+      const rail = new THREE.Mesh(track(new THREE.BoxGeometry(STATE_SPACING, 0.24, 0.24)), steelMat);
+      rail.position.set(cx, 0.22, RAIL_TRACK_Z + dz);
+      cg.add(rail);
+    }
+
+    // Cross Avenue connecting Far North Belt -> Urban Hub -> Railway -> South Blvd -> Ocean Beach!
+    const ave = new THREE.Mesh(track(new THREE.BoxGeometry(14, 0.14, 1420)), hwyMat);
+    ave.position.set(cx, 0.045, -230);
+    cg.add(ave);
+
+    const addBuilding = (
+      x: number,
+      z: number,
+      w: number,
+      d: number,
+      h: number,
+      wallHex: number,
+      trimHex: number,
+      roofHex: number,
+      floors: number,
+      name: string,
+      kind?: EnterableBuildingData['kind'],
+    ) => {
+      const bg = new THREE.Group();
+      bg.position.set(x, 0, z);
+      const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(w + 1.2, 0.7, d + 1.2)), track(new THREE.MeshStandardMaterial({ color: trimHex, roughness: 0.48 })));
+      plinth.position.y = 0.35;
+      const body = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, d)), track(new THREE.MeshStandardMaterial({ color: wallHex, map: textures.plasterMap, roughness: 0.72 })));
+      body.position.y = h * 0.5;
+      const roof = new THREE.Mesh(track(new THREE.BoxGeometry(w + 0.8, 0.9, d + 0.8)), track(new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.6 })));
+      roof.position.y = h + 0.45;
+      const canopy = new THREE.Mesh(track(new THREE.BoxGeometry(5.6, 0.35, 2.8)), track(new THREE.MeshStandardMaterial({ color: trimHex, roughness: 0.45 })));
+      canopy.position.set(0, 3.8, d * 0.5 + 1.1);
+      const door = new THREE.Mesh(
+        track(new THREE.BoxGeometry(3.2, 3.2, 0.25)),
+        track(new THREE.MeshStandardMaterial({ color: 0xfde68a, emissive: trimHex, emissiveIntensity: 0.45 })),
+      );
+      door.position.set(0, 1.6, d * 0.5 + 0.12);
+      bg.add(plinth, body, roof, canopy, door);
+
+      const roofStyle = getBuildingRoofStyle(st);
+      if (roofStyle === 'chhatri_dome') {
+        const dome = new THREE.Mesh(
+          track(new THREE.SphereGeometry(Math.min(w, d) * 0.22, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.65)),
+          track(new THREE.MeshStandardMaterial({ color: trimHex, roughness: 0.35, metalness: 0.25 })),
+        );
+        dome.position.y = h + 1.0;
+        bg.add(dome);
+        if (w >= 20) {
+          for (const sx of [-w * 0.36, w * 0.36]) {
+            const chhatri = new THREE.Mesh(
+              track(new THREE.SphereGeometry(1.5, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6)),
+              track(new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.48 })),
+            );
+            chhatri.position.set(sx, h + 1.0, d * 0.28);
+            bg.add(chhatri);
+          }
+        }
+      } else if (roofStyle === 'sloped_tile') {
+        const sloped = new THREE.Mesh(
+          track(new THREE.ConeGeometry(Math.max(w, d) * 0.64, Math.min(5.2, 2.6 + h * 0.06), 4)),
+          track(new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.82 })),
+        );
+        sloped.rotation.y = Math.PI * 0.25;
+        sloped.scale.set(w / Math.max(w, d), 1, d / Math.max(w, d));
+        sloped.position.y = h + Math.min(5.2, 2.6 + h * 0.06) * 0.5 + 0.5;
+        bg.add(sloped);
+      } else if (roofStyle === 'pagoda_ridge') {
+        const eave1 = new THREE.Mesh(
+          track(new THREE.ConeGeometry(Math.max(w, d) * 0.66, 2.8, 4)),
+          track(new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.72 })),
+        );
+        eave1.rotation.y = Math.PI * 0.25;
+        eave1.position.y = h + 2.0;
+        const eave2 = new THREE.Mesh(
+          track(new THREE.ConeGeometry(Math.max(w, d) * 0.4, 2.6, 4)),
+          track(new THREE.MeshStandardMaterial({ color: trimHex, roughness: 0.42 })),
+        );
+        eave2.rotation.y = Math.PI * 0.25;
+        eave2.position.y = h + 4.3;
+        bg.add(eave1, eave2);
+      } else if (h >= 34) {
+        const crown = new THREE.Mesh(
+          track(new THREE.BoxGeometry(w * 0.76, 4.4, d * 0.76)),
+          track(new THREE.MeshStandardMaterial({ color: trimHex, roughness: 0.16, metalness: 0.78 })),
+        );
+        crown.position.y = h + 2.8;
+        const spire = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.18, 0.5, 9.0, 8)),
+          track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25, metalness: 0.85 })),
+        );
+        spire.position.y = h + 9.2;
+        bg.add(crown, spire);
+      }
+
+      const bandCount = Math.min(9, Math.max(2, Math.floor(h / 5.5)));
+      const winMat = track(new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.14, metalness: 0.75 }));
+      for (let i = 1; i <= bandCount; i++) {
+        const by = (h / (bandCount + 0.5)) * i;
+        const win = new THREE.Mesh(track(new THREE.BoxGeometry(w * 0.86, 1.3, d + 0.18)), winMat);
+        win.position.y = by - 0.8;
+        bg.add(win);
+      }
+      cg.add(bg);
+      addBoxCollider(boxes, x, z, w * 0.5 + 0.4, d * 0.5 + 0.4);
+      if (kind) {
+        buildings.push({
+          id: `${st.id}_${kind}_${Math.round(x)}_${Math.round(z)}`,
+          name,
+          kind,
+          doorX: x,
+          doorZ: z + d * 0.5 + 2.4,
+          doorYaw: 0,
+          totalFloors: floors,
+        });
+      }
+    };
+
+    // State Urban Hub: Airport + Railway Station + School + Hospital + University + Hotel + Bank + Skyscraper + Armory + Pub + Fruit Market!
+    addBuilding(cx, RAIL_TRACK_Z - 34, 44, 18, 14, st.wallHex, st.accentHex, st.roofHex, 15, `${st.stationName} Station`, 'station');
+    addBuilding(cx - 190, 180, 40, 22, 16, 0xe2e8f0, 0x0284c7, 0x0f172a, 16, st.airportName, 'airport');
+    // Airport Runway & Parked Aeroplane
+    const runway = new THREE.Mesh(track(new THREE.BoxGeometry(240, 0.2, 22)), hwyMat);
+    runway.position.set(cx - 190, 0.08, 132);
+    cg.add(runway);
+    const jet = new THREE.Group();
+    const jMat = track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.4 }));
+    const fuse = new THREE.Mesh(track(new THREE.CapsuleGeometry(1.8, 18, 6, 12)), jMat);
+    fuse.rotation.z = Math.PI / 2;
+    const wings = new THREE.Mesh(track(new THREE.BoxGeometry(5.5, 0.35, 22)), track(new THREE.MeshStandardMaterial({ color: st.accentHex, roughness: 0.3 })));
+    const tail = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 4.2, 0.4)), track(new THREE.MeshStandardMaterial({ color: st.accentHex, roughness: 0.3 })));
+    tail.position.set(-8.5, 2.2, 0);
+    jet.add(fuse, wings, tail);
+    jet.position.set(cx - 180, 2.4, 132);
+    cg.add(jet);
+
+    addBuilding(cx - 58, -76, 26, 20, 34, st.wallHex, st.accentHex, st.roofHex, 16, `${st.name} Public School`, 'school');
+    addBuilding(cx + 58, -76, 28, 22, 38, 0xeaf6f8, 0xef4444, 0x0f766e, 18, `${st.name} Central Hospital`, 'hospital');
+    addBuilding(cx - 112, -76, 30, 22, 42, st.wallHex, 0x6366f1, st.roofHex, 20, `${st.name} University`, 'university');
+    addBuilding(cx + 112, -76, 26, 22, 46, 0xfef3c7, 0xd97706, 0x78350f, 20, `${st.name} Royal Hotel`, 'hotel');
+    addBuilding(cx - 54, 76, 22, 18, 26, 0xe2e8f0, 0x0f766e, 0x0f172a, 15, `${st.name} National Bank`, 'bank');
+    addBuilding(cx + 56, 76, 24, 24, 70, 0xdbeafe, st.accentHex, 0x0f172a, 34, `${st.name} Skyline Tower`, 'skyscraper');
+
+    // Every State & UT has an Armory / Gun Store, Pub & Lounge, and Local Fruit Market!
+    addBuilding(cx - 102, 76, 18, 15, 10, 0x334155, 0xf59e0b, 0x1e293b, 2, `${st.capital} Armory & Gun Store`, 'armory');
+    addBuilding(cx + 104, 76, 18, 15, 10, 0x1e1b4b, 0xd946ef, 0x312e81, 2, `${st.capital} Neon Pub & Lounge`, 'pub');
+    addBuilding(cx, -44, 22, 14, 7, 0xfef3c7, 0x16a34a, st.roofHex, 1, `${st.capital} ${st.fruits[0]} Market`, 'fruit_market');
+
+    // Grand State Welcome Arch framing the main avenue right after landing!
+    const welcomeArch = makeStateWelcomeArch(st, track);
+    welcomeArch.position.set(cx, 0, 42);
+    cg.add(welcomeArch);
+
+    // ALL 35 Real-World-Inspired Named Monuments per State & UT (1,260+ nationwide!)
+    const stateMonuments = getMonumentsForState(st.id);
+    for (const mon of stateMonuments) {
+      const { group: monGroup, halfW, halfD } = makeMonumentMesh(mon, track);
+      // Offset district-level monuments slightly outward so village clusters remain spacious & unobstructed
+      const mx = cx + mon.offsetX + (mon.isSignature ? 0 : mon.offsetX >= 0 ? 55 : -55);
+      const mz = mon.offsetZ;
+      monGroup.position.set(mx, 0, mz);
+      cg.add(monGroup);
+      addBoxCollider(boxes, mx, mz, halfW * 0.72, halfD * 0.72);
+    }
+
+    const chunkDialoguePairs: AmbientDialoguePair[] = [];
+    const chunkMovingUnits: MovingMicroUnit[] = [];
+
+    // State-Specific Districts with 6 distinct regional houses, culturally dressed citizens, AND full micro-life/services/sanitation/talking pairs in EVERY district & place!
+    st.districts.forEach((dist, dIdx) => {
+      const dx = cx + (dIdx % 2 === 0 ? -125 : 125);
+      const dz = -155 - Math.floor(dIdx / 2) * 76;
+      for (let h = 0; h < 6; h++) {
+        const col = h % 3;
+        const row = Math.floor(h / 3);
+        const hx = dx + (col - 1) * 16;
+        const hz = dz + (row === 0 ? -12 : 12);
+        const houseGroup = makeRegionalHouseMesh(st, dIdx * 7 + h, track, textures);
+        houseGroup.position.set(hx, 0, hz);
+        houseGroup.rotation.y = row === 0 ? 0 : Math.PI;
+        cg.add(houseGroup);
+        addBoxCollider(boxes, hx, hz, 5.2, 4.4);
+        // Make EVERY regional district house enterable with a furnished interior!
+        const doorSide = row === 0 ? 1 : -1;
+        buildings.push({
+          id: `${st.id}_d${dIdx}_h${h}`,
+          name: `${dist.name} Home #${h + 1} (${st.name})`,
+          kind: 'house',
+          doorX: hx,
+          doorZ: hz + doorSide * 4.9,
+          doorYaw: row === 0 ? 0 : Math.PI,
+          totalFloors: (dIdx + h) % 2 === 0 ? 2 : 1,
+        });
+      }
+
+      // Mount full neighborhood ecosystem inside this district hub (primary place)
+      const primaryPlace = dist.places[0] ?? dist.name;
+      const distEco = buildDistrictPlaceLayer(
+        dx,
+        dz + 34,
+        st,
+        dist.name,
+        primaryPlace,
+        `${st.id}_d${dIdx}`,
+        track,
+        textures,
+        dIdx * 10 + 1,
+        false,
+      );
+      cg.add(distEco.group);
+      boxes.push(...distEco.boxes);
+      chunkDialoguePairs.push(...distEco.dialoguePairs);
+      chunkMovingUnits.push(...distEco.movingUnits);
+
+      // Mount compact neighborhood micro-ecosystem for EVERY additional named place in this district!
+      dist.places.slice(1).forEach((placeName, extraIdx) => {
+        const pIdx = extraIdx + 1;
+        const px = dx + (extraIdx % 2 === 0 ? -52 : 52);
+        const pz = dz + 38 + Math.floor(extraIdx / 2) * 28;
+        const placeEco = buildDistrictPlaceLayer(
+          px,
+          pz,
+          st,
+          dist.name,
+          placeName,
+          `${st.id}_d${dIdx}_p${pIdx}`,
+          track,
+          textures,
+          dIdx * 10 + pIdx * 3 + 2,
+          true,
+        );
+        cg.add(placeEco.group);
+        boxes.push(...placeEco.boxes);
+        chunkDialoguePairs.push(...placeEco.dialoguePairs);
+        chunkMovingUnits.push(...placeEco.movingUnits);
+      });
+
+      // Spawn 2 culturally dressed talkable citizens in every district!
+      const roles = ['Fruit Vendor', 'Shopkeeper', 'Local Guide', 'Teacher', 'Artisan'];
+      for (let k = 0; k < 2; k++) {
+        const pName = st.peopleNames[(dIdx + k) % st.peopleNames.length];
+        const npcRole = roles[(dIdx + k) % roles.length];
+        const npcGroup = makeCulturalPersonMesh(st, dIdx * 3 + k, track);
+        const nx = dx + (k === 0 ? -6 : 6);
+        const nz = dz + 24;
+        npcGroup.position.set(nx, 0.04, nz);
+        cg.add(npcGroup);
+        npcs.push({
+          id: `${st.id}_npc_${dIdx}_${k}`,
+          name: pName,
+          role: npcRole,
+          x: nx,
+          z: nz,
+          stateId: st.id,
+          districtName: dist.name,
+          group: npcGroup,
+          phase: dIdx * 1.4 + k * 0.8,
+        });
+      }
+    });
+
+    // Also place 6 culturally dressed talkable citizens right along the state main avenue!
+    const hubRoles = ['Bus Conductor', 'Fruit Seller', 'Pub Host', 'Armory Clerk', 'Tour Guide', 'Local Tailor'];
+    for (let i = 0; i < 6; i++) {
+      const pName = st.peopleNames[(i + 1) % st.peopleNames.length];
+      const role = hubRoles[i % hubRoles.length];
+      const nx = cx - 32 + i * 13;
+      const nz = i < 3 ? -18 : 22;
+      const npcGroup = makeCulturalPersonMesh(st, i + 1, track);
+      npcGroup.position.set(nx, 0.04, nz);
+      cg.add(npcGroup);
+      npcs.push({
+        id: `${st.id}_hub_npc_${i}`,
+        name: pName,
+        role,
+        x: nx,
+        z: nz,
+        stateId: st.id,
+        districtName: st.districts[0].name,
+        group: npcGroup,
+        phase: i * 0.9,
+      });
+    }
+
+    // Full Micro-Level, Local Services, Town Infrastructure & Primary/Secondary/Tertiary Economic Ecosystem in every state capital!
+    const eco = buildEverydayWorldLayer(cx, st, track, textures, false, `${st.id}_cap`, st.capital);
+    cg.add(eco.group);
+    boxes.push(...eco.boxes);
+    chunkDialoguePairs.push(...eco.dialoguePairs);
+    chunkMovingUnits.push(...eco.movingUnits);
+
+    // Layers 5, 6 & 7: Natural/Geographical Features, State/National Institutions & Civic/Digital/Cultural Systems Plaza!
+    const macro = buildMacroWorldLayer(cx, st, track, textures, st.id === 'delhi', false);
+    cg.add(macro.group);
+    boxes.push(...macro.boxes);
+
+    // Distributed 36 civic buildings across every sector of the state (37 in Ladakh with Buddhist Monastery!)
+    const stateCivic = buildCivicBuildingsForState(cx, st, textures, shaderRegistry);
+    cg.add(stateCivic.group);
+    boxes.push(...stateCivic.boxes);
+    buildings.push(...stateCivic.buildings);
+    disposables.push(...stateCivic.disposables);
+
+    // Distributed food, shops, hotels, water-only houseboat, metro (if hasMetro), utilities & instanced street props
+    const stateCommerce = buildCommerceBuildingsForState(cx, st, textures, shaderRegistry);
+    cg.add(stateCommerce.group);
+    boxes.push(...stateCommerce.boxes);
+    buildings.push(...stateCommerce.buildings);
+    disposables.push(...stateCommerce.disposables);
+
+    // Full articulated moving human crowd scaled to state's share of 0.44B population!
+    const crowd = buildRealHumanCrowd(cx, st, track, getCrowdCountForState(st.id, 95), st.id);
+    cg.add(crowd.group);
+
+    return {
+      state: st,
+      group: cg,
+      boxes,
+      buildings,
+      npcs,
+      crowd,
+      dialoguePairs: chunkDialoguePairs,
+      movingUnits: chunkMovingUnits,
+      disposables,
+    };
+  };
+
+  // Stream ONLY current + immediate adjacent states (skips J&K index 0 city which cityBuilder owns!)
+  const updateStreaming = (playerX: number, _playerZ: number, dt: number, elapsed: number, timeOfDay = 12, playerSpeed = 0) => {
+    // Keep ocean smoothly centered below the player X across the entire continent!
+    oceanGroup.position.x = playerX;
+
+    // Match ocean color cleanly to day vs night sky (dark indigo-black at night!)
+    const hNorm = ((timeOfDay % 24) + 24) % 24;
+    const oceanDay = THREE.MathUtils.clamp(
+      hNorm >= 6.0 && hNorm <= 16.2 ? 1 : hNorm > 16.2 && hNorm < 18.2 ? 1 - (hNorm - 16.2) / 2.0 : hNorm >= 4.8 && hNorm < 6.0 ? (hNorm - 4.8) / 1.2 : 0,
+      0,
+      1,
+    );
+    oceanMat.color.setHex(0x030c18).lerp(new THREE.Color(0x0284c7), oceanDay);
+    oceanMat.metalness = 0.14 + 0.18 * oceanDay;
+
+    // Animate Ships, Submarines, Dolphins, Whales, Turtles & Schooling Fish!
+    for (const ent of oceanEntities) {
+      ent.phase += ent.speed * dt;
+      const ox = ent.baseX + Math.sin(ent.phase) * ent.radius;
+      const oz = ent.baseZ + Math.cos(ent.phase * 0.7) * (ent.radius * 0.35);
+      ent.group.position.x = ox;
+      ent.group.position.z = oz;
+      if (ent.kind === 'submarine') {
+        // Keep submarines strictly submerged deep underwater (-5.8m to -10.8m)
+        ent.group.position.y = Math.min(-5.8, ent.baseY + Math.sin(elapsed * 0.35 + ent.baseX) * 1.2);
+      } else if (ent.kind === 'dolphin') {
+        ent.group.position.y = Math.max(-0.5, Math.sin(elapsed * 3.0 + ent.baseX) * 1.8);
+        ent.group.rotation.z = Math.cos(elapsed * 3.0 + ent.baseX) * 0.35;
+      } else if (ent.kind === 'ship') {
+        ent.group.position.y = ent.baseY + Math.sin(elapsed * 1.1 + ent.baseX) * 0.25;
+      } else if (ent.kind === 'shark' || ent.kind === 'manta') {
+        ent.group.position.y = ent.baseY + Math.sin(elapsed * 1.2 + ent.baseX) * 0.6;
+      } else if (ent.kind === 'fish') {
+        ent.group.position.y = ent.baseY + Math.sin(elapsed * 4 + ent.baseX) * 0.22;
+      }
+      ent.group.rotation.y = Math.cos(ent.phase) >= 0 ? 0 : Math.PI;
+    }
+
+    // Stream current + immediate adjacent states using compact WORLD_CONFIG.streamRadius
+    const wanted = new Set<string>();
+    for (const st of INDIAN_STATES) {
+      if (st.id === 'jk') continue;
+      if (Math.abs(st.centerX - playerX) <= WORLD_CONFIG.streamRadius) {
+        wanted.add(st.id);
+      }
+    }
+
+    let dirty = false;
+    for (const [id, chunk] of chunks.entries()) {
+      if (!wanted.has(id)) {
+        group.remove(chunk.group);
+        chunk.crowd.dispose();
+        for (const d of chunk.disposables) d.dispose();
+        chunks.delete(id);
+        dirty = true;
+      }
+    }
+    for (const id of wanted) {
+      if (!chunks.has(id)) {
+        const st = INDIAN_STATES.find((s) => s.id === id);
+        if (st) {
+          const ch = buildStateChunk(st);
+          chunks.set(id, ch);
+          group.add(ch.group);
+          dirty = true;
+        }
+      }
+    }
+    if (dirty) {
+      rebuildActiveArrays();
+      chunkVersion++;
+    }
+
+    // Subtle idle bob + live animated lip movement on nearby talking local citizens!
+    for (const npc of stateNpcs) {
+      npc.group.scale.y = (npc.group.userData.baseHeightY as number | undefined) ?? npc.group.scale.y;
+      if (npc.group.userData.baseHeightY === undefined) {
+        npc.group.userData.baseHeightY = npc.group.scale.y;
+      }
+      const dist = Math.hypot(npc.x - playerX, npc.z - _playerZ);
+      animateCharacterLips(npc.group, dist < 24, elapsed, npc.phase);
+    }
+
+    // Animate full articulated walking/shopping/commuting/talking human crowds near the player!
+    for (const cr of activeCrowds) {
+      cr.update(dt, elapsed, playerX, _playerZ, timeOfDay, playerSpeed);
+    }
+
+    // Animate moving garbage collection vans & street sweepers across Srinagar + active states!
+    for (const u of activeMovingUnits) {
+      u.phase += u.speed * dt;
+      const offset = Math.sin(u.phase) * u.span;
+      if (u.axis === 'x') {
+        u.group.position.x = u.baseX + offset;
+        u.group.rotation.y = Math.cos(u.phase) >= 0 ? 0 : Math.PI;
+      } else {
+        u.group.position.z = u.baseZ + offset;
+        u.group.rotation.y = Math.cos(u.phase) >= 0 ? -Math.PI / 2 : Math.PI / 2;
+      }
+      if (u.kind === 'sweeper') {
+        u.group.rotation.z = Math.sin(elapsed * 5.2 + u.phase) * 0.06;
+      }
+    }
+  };
+
+  // Pre-warm nearby chunk around Punjab/Jammu corridor + initial arrays
+  void NATIONAL_RAIL_END_X;
+  rebuildActiveArrays();
+  updateStreaming(0, 0, 0.016, 0);
+
+  return {
+    group,
+    obstacleBoxes,
+    enterableBuildings,
+    stateNpcs,
+    crowdPeople,
+    dialoguePairs,
+    oceanEntities,
+    updateStreaming,
+    getChunkVersion: () => chunkVersion,
+    getActiveChunkCount: () => chunks.size,
+    dispose: () => {
+      for (const bc of baseCrowds) bc.dispose();
+      for (const ch of chunks.values()) {
+        ch.crowd.dispose();
+        for (const d of ch.disposables) d.dispose();
+      }
+      chunks.clear();
+      for (const d of globalDisposables) d.dispose();
+    },
+  };
+}

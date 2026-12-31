@@ -1,0 +1,6 @@
+{
+  "name": "Unruled",
+  "description": "Unruled — a 3D open-world driving and life simulation with furnished homes, interactive in-game computers and phones, and regional exploration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
