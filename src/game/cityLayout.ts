@@ -940,7 +940,7 @@ function generateCityBuildings(): BuildingPlacement[] {
 
   fillBlock(16, -82, 4, 3, 8.8, 10.6, true);
   fillBlock(-32, -82, 4, 3, 8.8, 10.6, true);
-  fillBlock(16, 82, 4, 3, 8.8, 10.6, true);
+  // Block (16, 82) reserved for the Srinagar Civic Tower Construction Site!
   fillBlock(-80, -28, 3, 3, 10.5, 11.2, false);
   fillBlock(-32, 82, 4, 3, 8.8, 10.8, false);
   fillBlock(-126, -82, 2, 3, 10.4, 11.2, false);
@@ -1165,7 +1165,7 @@ export function getCityLayout(stageNumber: number): CityLayout {
     timeTotal: Math.max(240, 420 - loopTier * 15),
     shiftBonusBase: 480 + cycle * 90 + loopTier * 140,
     spawn: { x: -18.0, z: 4.5, yaw: Math.PI / 2 },
-    jcbSpawn: { x: -6.0, z: -1.5, yaw: Math.PI / 2 },
+    jcbSpawn: { x: 16.0, z: 68.5, yaw: 0 },
     roads: ROADS,
     lakes: LAKES,
     parks: PARKS,

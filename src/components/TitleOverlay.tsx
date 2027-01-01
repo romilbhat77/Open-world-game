@@ -109,7 +109,7 @@ export function TitleOverlay({
             onClick={onStart}
             className="min-h-[46px] cursor-pointer rounded-lg bg-[#e8a849] px-7 py-2.5 text-base font-semibold text-[#16222c] shadow-lg transition-transform duration-150 hover:bg-[#f0b75e] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f7f2e8]"
           >
-            {highestStage > 1 ? 'Continue Shift' : 'Play'}
+            {highestStage > 1 ? 'Continue' : 'Play'}
           </button>
         </div>
       </div>

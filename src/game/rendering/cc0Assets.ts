@@ -9,6 +9,10 @@ export interface Cc0AssetBundle {
   brickRough: THREE.Texture | null;
   dirtDiff: THREE.Texture | null;
   dirtNor: THREE.Texture | null;
+  pavingDiff: THREE.Texture | null;
+  pavingNor: THREE.Texture | null;
+  pavingRough: THREE.Texture | null;
+  barkNor: THREE.Texture | null;
   dispose: () => void;
 }
 
@@ -34,6 +38,10 @@ export async function loadPolyHavenCc0Assets(
     brickRough: null,
     dirtDiff: null,
     dirtNor: null,
+    pavingDiff: null,
+    pavingNor: null,
+    pavingRough: null,
+    barkNor: null,
     dispose: () => {
       bundle.envTarget?.dispose();
       bundle.brickDiff?.dispose();
@@ -41,6 +49,10 @@ export async function loadPolyHavenCc0Assets(
       bundle.brickRough?.dispose();
       bundle.dirtDiff?.dispose();
       bundle.dirtNor?.dispose();
+      bundle.pavingDiff?.dispose();
+      bundle.pavingNor?.dispose();
+      bundle.pavingRough?.dispose();
+      bundle.barkNor?.dispose();
     },
   };
 
@@ -102,6 +114,14 @@ export async function loadPolyHavenCc0Assets(
   bundle.dirtDiff = await loadTex('/assets/cc0/dirt_diff_1k.jpg', true, 8, 8);
   await pause(350);
   bundle.dirtNor = await loadTex('/assets/cc0/dirt_nor_1k.jpg', false, 8, 8);
+  await pause(350);
+  bundle.pavingDiff = await loadTex('/assets/cc0/paving_stones_diff_1k.jpg', true, 14, 1.8);
+  await pause(350);
+  bundle.pavingNor = await loadTex('/assets/cc0/paving_stones_nor_1k.jpg', false, 14, 1.8);
+  await pause(350);
+  bundle.pavingRough = await loadTex('/assets/cc0/paving_stones_rough_1k.jpg', false, 14, 1.8);
+  await pause(350);
+  bundle.barkNor = await loadTex('/assets/cc0/tree_bark_nor_1k.jpg', false, 2, 3);
 
   return bundle;
 }

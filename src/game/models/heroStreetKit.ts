@@ -977,13 +977,31 @@ export function buildHeroStreetKit(
       brickMat.roughnessMap = bundle.brickRough;
       brickMat.needsUpdate = true;
     }
-    if (bundle.dirtDiff) {
+    if (bundle.pavingDiff) {
+      stoneCurbMat.color.setHex(0xffffff);
+      stoneCurbMat.map = bundle.pavingDiff;
+      stoneCurbMat.needsUpdate = true;
+    } else if (bundle.dirtDiff) {
       stoneCurbMat.map = bundle.dirtDiff;
       stoneCurbMat.needsUpdate = true;
     }
-    if (bundle.dirtNor) {
+    if (bundle.pavingNor) {
+      stoneCurbMat.normalMap = bundle.pavingNor;
+      stoneCurbMat.normalScale.set(1.35, 1.35);
+      stoneCurbMat.needsUpdate = true;
+    } else if (bundle.dirtNor) {
       stoneCurbMat.normalMap = bundle.dirtNor;
       stoneCurbMat.needsUpdate = true;
+    }
+    if (bundle.pavingRough) {
+      stoneCurbMat.roughnessMap = bundle.pavingRough;
+      stoneCurbMat.roughness = 0.95;
+      stoneCurbMat.needsUpdate = true;
+    }
+    if (bundle.barkNor) {
+      barkMat.normalMap = bundle.barkNor;
+      barkMat.normalScale.set(1.4, 1.4);
+      barkMat.needsUpdate = true;
     }
   };
 

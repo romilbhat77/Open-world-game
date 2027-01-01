@@ -27,6 +27,7 @@ interface GameHudProps {
   onResetKeybinds?: () => void;
   onSetHandAction?: (action: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap') => void;
   onDropHeldItem?: () => void;
+  onConstructionAction?: (action: 'pickup' | 'build', pile?: 'bricks' | 'sand' | 'stones') => void;
 }
 
 function formatClock(sec: number): string {
@@ -55,6 +56,7 @@ export function GameHud({
   onResetKeybinds,
   onSetHandAction,
   onDropHeldItem,
+  onConstructionAction,
 }: GameHudProps) {
   const [selectedQuizChoice, setSelectedQuizChoice] = useState<number | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -107,7 +109,6 @@ export function GameHud({
   const interactKeyLabel = formatKeyCode(activeKeybinds.interact);
   const rescueElapsed = snap.rescueElapsedSec ?? 0;
 
-  const pct = Math.min(100, snap.clearedPct);
   const inside = Boolean(snap.insideBuildingName);
   const multiFloor = inside && snap.totalFloors >= 2;
   const activeLesson =
@@ -170,7 +171,14 @@ export function GameHud({
                                           ? `Enter ${snap.nearbyBuildingName}`
                                           : canEnterVehicle
                                             ? `Drive ${snap.nearbyVehicleName}`
-                                            : null;
+                                            : !inside && snap.playerMode === 'on_foot' && snap.construction?.nearPile
+                                              ? `Pick up ${snap.construction.nearPile === 'bricks' ? 'Bricks' : snap.construction.nearPile === 'sand' ? 'Sand' : 'Stones'}`
+                                              : !inside &&
+                                                  snap.playerMode === 'on_foot' &&
+                                                  snap.construction?.nearBuildPad &&
+                                                  snap.construction.nearSiteStage < snap.construction.nearSiteMaxStage
+                                                ? `Build ${snap.construction.nextStageLabel}`
+                                                : null;
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-4 sm:p-5">
@@ -473,6 +481,75 @@ export function GameHud({
           {snap.heldItemName && (
             <div className="rounded-xl border border-[#fde68a]/45 bg-[#16222c]/92 px-3 py-1 text-center text-xs font-semibold text-[#fef3c7] shadow-md">
               Holding: {snap.heldItemName}
+            </div>
+          )}
+          {snap.construction && (
+            <div className="pointer-events-auto w-[300px] max-w-[90vw] rounded-xl border border-[#f59e0b]/55 bg-[#131e28]/94 px-3.5 py-2.5 text-[#f8fafc] shadow-xl">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate text-[10px] font-bold uppercase tracking-wider text-[#fbbf24]">
+                    {snap.construction.nearSiteName
+                      ? `${snap.construction.nearSiteState} · Site ${snap.construction.completedSites}/${snap.construction.totalSites}`
+                      : `Materials · Sites ${snap.construction.completedSites}/${snap.construction.totalSites}`}
+                  </div>
+                  {snap.construction.nearSiteName && (
+                    <div className="truncate text-xs font-bold text-[#f8fafc]">
+                      {snap.construction.nearSiteName}
+                    </div>
+                  )}
+                </div>
+                {snap.construction.nearSiteName && (
+                  <span className="shrink-0 rounded bg-[#273645] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#fde68a]">
+                    {snap.construction.nearSiteStage}/{snap.construction.nearSiteMaxStage}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-1.5 text-center font-mono text-[10px]">
+                <div className="rounded border border-[#f97316]/40 bg-[#1f1612] px-1.5 py-1 text-[#fdba74]">
+                  Bricks <span className="font-bold text-white">{snap.construction.bricks}</span>
+                </div>
+                <div className="rounded border border-[#eab308]/40 bg-[#1e1b10] px-1.5 py-1 text-[#fde047]">
+                  Sand <span className="font-bold text-white">{snap.construction.sand}</span>
+                </div>
+                <div className="rounded border border-[#94a3b8]/40 bg-[#1a2029] px-1.5 py-1 text-[#cbd5e1]">
+                  Stones <span className="font-bold text-white">{snap.construction.stones}</span>
+                </div>
+              </div>
+              {snap.construction.nearSiteName && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {(['bricks', 'sand', 'stones'] as const).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => onConstructionAction?.('pickup', kind)}
+                      className="flex-1 cursor-pointer rounded border border-[#f4efe6]/20 bg-[#1e2c38] px-1.5 py-1 text-[10px] font-semibold text-[#e2e8f0] hover:border-[#fbbf24] hover:bg-[#283a4a]"
+                    >
+                      + {kind === 'bricks' ? 'Bricks' : kind === 'sand' ? 'Sand' : 'Stones'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {snap.construction.nearSiteName &&
+                snap.construction.nearSiteStage < snap.construction.nearSiteMaxStage && (
+                  <button
+                    type="button"
+                    onClick={() => onConstructionAction?.('build')}
+                    disabled={
+                      snap.construction.bricks < snap.construction.stageCost.bricks ||
+                      snap.construction.sand < snap.construction.stageCost.sand ||
+                      snap.construction.stones < snap.construction.stageCost.stones
+                    }
+                    className="mt-1.5 w-full cursor-pointer rounded-lg bg-[#f59e0b] px-2.5 py-1.5 text-[11px] font-bold text-[#111827] hover:bg-[#fbbf24] disabled:cursor-not-allowed disabled:bg-[#334155] disabled:text-[#94a3b8]"
+                  >
+                    Build {snap.construction.nextStageLabel} ({snap.construction.stageCost.bricks}/{snap.construction.stageCost.sand}/{snap.construction.stageCost.stones})
+                  </button>
+                )}
+              {snap.construction.nearSiteName &&
+                snap.construction.nearSiteStage >= snap.construction.nearSiteMaxStage && (
+                  <div className="mt-1.5 rounded-lg border border-[#4ade80]/50 bg-[#14532d]/80 px-2 py-1 text-center text-[10px] font-bold text-[#bbf7d0]">
+                    Building Completed
+                  </div>
+                )}
             </div>
           )}
         </div>

@@ -197,9 +197,9 @@ export function buildSkyCelestials(): SkyCelestials {
           float horiz = pow(1.0 - elev, 3.2);
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
 
-          // Rayleigh crisp winter sky gradient
-          vec3 dayZenith = vec3(0.20, 0.42, 0.74);
-          vec3 dayHorizon = vec3(0.76, 0.84, 0.92);
+          // Rayleigh crisp clear-day sky gradient matched to DaySkyHDRI069A reference
+          vec3 dayZenith = vec3(0.11, 0.36, 0.72);
+          vec3 dayHorizon = vec3(0.66, 0.81, 0.94);
           vec3 daySky = mix(dayZenith, dayHorizon, horiz);
 
           // Warm golden-amber sunset/dawn scattering near sun azimuth
@@ -217,18 +217,33 @@ export function buildSkyCelestials(): SkyCelestials {
           col = mix(col, duskSky, uDuskFactor * 0.78);
 
           // Mie forward-scattering solar aureole & crisp sun core glow
-          float mieHalo = pow(sunDot, 16.0) * 0.28 + pow(sunDot, 140.0) * 0.85;
-          vec3 sunTint = mix(vec3(1.0, 0.94, 0.82), vec3(1.0, 0.56, 0.28), uDuskFactor);
+          float mieHalo = pow(sunDot, 12.0) * 0.32 + pow(sunDot, 160.0) * 0.95;
+          vec3 sunTint = mix(vec3(1.0, 0.96, 0.86), vec3(1.0, 0.56, 0.28), uDuskFactor);
           col += sunTint * mieHalo * max(uDayFactor, uDuskFactor * 0.85);
 
-          // Subtle high-altitude winter cirrus cloud wisps
-          if (dir.y > 0.06) {
-            vec2 cuv = dir.xz / (dir.y + 0.18) * 1.45;
-            float n = vnoise(cuv) * 0.6 + vnoise(cuv * 2.3 + vec2(3.7, -1.9)) * 0.4;
-            float cirrus = smoothstep(0.56, 0.84, n) * smoothstep(0.06, 0.28, dir.y) * (1.0 - smoothstep(0.75, 1.0, dir.y) * 0.35);
-            vec3 cloudCol = mix(vec3(0.95, 0.97, 1.0), vec3(0.98, 0.72, 0.54), uDuskFactor * 0.75);
-            cloudCol = mix(cloudCol, vec3(0.11, 0.15, 0.24), uNightFactor * 0.85);
-            col = mix(col, cloudCol, cirrus * 0.34);
+          // Sunlit puffy cumulus cloud clusters + high cirrus wisps (matching DaySkyHDRI069A)
+          if (dir.y > 0.03) {
+            vec2 cuv = dir.xz / (dir.y + 0.22) * 1.15;
+            float n1 = vnoise(cuv * 1.15 + vec2(1.3, -2.1));
+            float n2 = vnoise(cuv * 2.4 + vec2(-4.2, 3.3));
+            float n3 = vnoise(cuv * 5.2 + vec2(2.7, 1.4));
+            float cumulusShape = n1 * 0.56 + n2 * 0.30 + n3 * 0.14;
+            float cumulusMask = smoothstep(0.57, 0.77, cumulusShape) * smoothstep(0.03, 0.16, dir.y) * (1.0 - smoothstep(0.72, 1.0, dir.y) * 0.25);
+
+            // Soft sunlit top vs cool sky-blue shadow base
+            float litSample = vnoise((cuv + uSunDir.xz * 0.09) * 1.15 + vec2(1.3, -2.1)) * 0.65 + n2 * 0.35;
+            float shade = clamp(0.45 + (cumulusShape - litSample) * 2.4 + pow(sunDot, 4.0) * 0.35, 0.18, 1.0);
+            vec3 cloudLit = mix(vec3(1.0, 1.0, 1.0), vec3(1.0, 0.74, 0.54), uDuskFactor * 0.75);
+            vec3 cloudShadow = mix(vec3(0.64, 0.74, 0.86), vec3(0.56, 0.36, 0.34), uDuskFactor * 0.7);
+            vec3 cloudCol = mix(cloudShadow, cloudLit, shade);
+            cloudCol = mix(cloudCol, vec3(0.11, 0.15, 0.24), uNightFactor * 0.88);
+            col = mix(col, cloudCol, cumulusMask * 0.86);
+
+            // Faint wispy cirrus streaks behind cumulus
+            vec2 wuv = dir.xz / (dir.y + 0.18) * 1.85;
+            float cirrusN = vnoise(wuv) * 0.6 + vnoise(wuv * 2.3 + vec2(3.7, -1.9)) * 0.4;
+            float cirrus = smoothstep(0.62, 0.88, cirrusN) * smoothstep(0.08, 0.30, dir.y) * (1.0 - cumulusMask);
+            col = mix(col, mix(vec3(0.95, 0.98, 1.0), vec3(0.12, 0.16, 0.25), uNightFactor), cirrus * 0.22);
           }
 
           // Blend slightly below horizon smoothly into atmospheric haze

@@ -31,7 +31,11 @@ export type VehicleKind =
   | 'army_jeep'
   | 'armored_apc'
   | 'helicopter'
-  | 'boat';
+  | 'boat'
+  | 'dump_truck'
+  | 'road_roller'
+  | 'concrete_mixer'
+  | 'bulldozer';
 
 export type BuildingKind =
   | 'house'
@@ -544,6 +548,21 @@ export interface HudSnapshot {
   keybinds?: KeybindMap;
   handAction?: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap';
   heldItemName?: string | null;
+  construction?: {
+    bricks: number;
+    sand: number;
+    stones: number;
+    nearSiteName: string | null;
+    nearSiteState: string | null;
+    nearSiteStage: number;
+    nearSiteMaxStage: number;
+    nearPile: 'bricks' | 'sand' | 'stones' | null;
+    nearBuildPad: boolean;
+    stageCost: { bricks: number; sand: number; stones: number };
+    nextStageLabel: string;
+    totalSites: number;
+    completedSites: number;
+  } | null;
   gameDay: number;
   seasonLabel: 'Winter' | 'Spring Thaw' | 'Summer';
   snowMeltPct: number;

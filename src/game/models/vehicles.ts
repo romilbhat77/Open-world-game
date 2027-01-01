@@ -216,6 +216,10 @@ const VEHICLE_SPECS: Record<
     isApc?: boolean;
     isBus?: boolean;
     isMatador?: boolean;
+    isDumpTruck?: boolean;
+    isConcreteMixer?: boolean;
+    isRoadRoller?: boolean;
+    isBulldozer?: boolean;
     luxuryBrand?: 'audi' | 'mercedes' | 'bmw';
   }
 > = {
@@ -414,6 +418,62 @@ const VEHICLE_SPECS: Record<
     wheelW: 0.4,
     isApc: true,
   },
+  dump_truck: {
+    name: 'Heavy Dump Truck',
+    bodyColor: 0xe69f17,
+    accentColor: 0x262b31,
+    length: 7.4,
+    width: 2.6,
+    height: 1.05,
+    cabinLen: 2.1,
+    cabinHeight: 1.25,
+    cabinZ: 2.45,
+    wheelR: 0.58,
+    wheelW: 0.42,
+    isDumpTruck: true,
+  },
+  concrete_mixer: {
+    name: 'Concrete Mixer Truck',
+    bodyColor: 0xe8ecf0,
+    accentColor: 0xd97706,
+    length: 7.6,
+    width: 2.58,
+    height: 1.0,
+    cabinLen: 2.0,
+    cabinHeight: 1.22,
+    cabinZ: 2.55,
+    wheelR: 0.56,
+    wheelW: 0.4,
+    isConcreteMixer: true,
+  },
+  road_roller: {
+    name: 'Road Roller Compactor',
+    bodyColor: 0xf4b41a,
+    accentColor: 0x1f2937,
+    length: 4.5,
+    width: 2.28,
+    height: 0.92,
+    cabinLen: 1.65,
+    cabinHeight: 1.25,
+    cabinZ: -0.6,
+    wheelR: 0.62,
+    wheelW: 0.48,
+    isRoadRoller: true,
+  },
+  bulldozer: {
+    name: 'Crawler Bulldozer',
+    bodyColor: 0xefb11d,
+    accentColor: 0x22272e,
+    length: 5.2,
+    width: 2.6,
+    height: 1.02,
+    cabinLen: 1.85,
+    cabinHeight: 1.22,
+    cabinZ: -0.45,
+    wheelR: 0.5,
+    wheelW: 0.58,
+    isBulldozer: true,
+  },
 };
 
 export function getVehicleDisplayName(kind: VehicleKind): string {
@@ -436,7 +496,12 @@ export function getVehicleCollisionRadius(kind: VehicleKind): number {
       return 2.25;
     case 'army_truck':
     case 'armored_apc':
-      return 2.35;
+    case 'dump_truck':
+    case 'concrete_mixer':
+      return 2.45;
+    case 'bulldozer':
+    case 'road_roller':
+      return 2.15;
     case 'jcb':
     case 'ambulance':
     case 'van':
@@ -665,7 +730,8 @@ export function createRoadVehicle(
   const baseY = spec.wheelR * 0.72;
   const beltH = spec.height;
   const roofH = spec.height + spec.cabinHeight;
-  const useCurvedBody = !isMilitary && !spec.isPickup && !spec.isAmbulance && !spec.isVan;
+  const isConstruction = Boolean(spec.isDumpTruck || spec.isConcreteMixer || spec.isRoadRoller || spec.isBulldozer);
+  const useCurvedBody = !isMilitary && !isConstruction && !spec.isPickup && !spec.isAmbulance && !spec.isVan;
 
   const bodyY = spec.wheelR + spec.height * 0.5 - 0.05;
   const cabTopY = bodyY + spec.height * 0.5 + spec.cabinHeight * 0.5;
@@ -1203,6 +1269,129 @@ export function createRoadVehicle(
     }
   }
 
+  // Bespoke heavy construction machine silhouettes!
+  if (spec.isDumpTruck) {
+    const bedMat = track(new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.65, metalness: 0.55 }));
+    const sandMat = track(new THREE.MeshStandardMaterial({ color: 0xd4aa63, roughness: 0.96 }));
+    const bedFloor = new THREE.Mesh(track(new THREE.BoxGeometry(spec.width * 0.96, 0.24, 4.4)), bedMat);
+    bedFloor.position.set(0, baseY + beltH + 0.08, -1.25);
+    const tailGate = new THREE.Mesh(track(new THREE.BoxGeometry(spec.width * 0.96, 1.18, 0.18)), bedMat);
+    tailGate.position.set(0, baseY + beltH + 0.7, -3.38);
+    const headBoard = new THREE.Mesh(track(new THREE.BoxGeometry(spec.width * 0.96, 1.48, 0.2)), bedMat);
+    headBoard.position.set(0, baseY + beltH + 0.85, 0.95);
+    for (const dir of [-1, 1]) {
+      const side = new THREE.Mesh(track(new THREE.BoxGeometry(0.18, 1.2, 4.4)), bedMat);
+      side.position.set(dir * (spec.width * 0.44), baseY + beltH + 0.72, -1.25);
+      exteriorShell.add(side);
+      // Structural steel ribs
+      for (const rz of [-2.7, -1.75, -0.8, 0.15]) {
+        const rib = new THREE.Mesh(track(new THREE.BoxGeometry(0.24, 1.22, 0.12)), trimMat);
+        rib.position.set(dir * (spec.width * 0.45), baseY + beltH + 0.72, rz);
+        exteriorShell.add(rib);
+      }
+    }
+    // Heaped sand cargo mound inside tipper bed
+    const mound = new THREE.Mesh(track(new THREE.CylinderGeometry(0.85, 1.15, 3.6, 10)), sandMat);
+    mound.rotation.x = Math.PI / 2;
+    mound.scale.set(1.0, 1.0, 0.48);
+    mound.position.set(0, baseY + beltH + 1.08, -1.25);
+    // Amber rotating roof beacon
+    const beacon = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.12, 0.14, 0.2, 10)),
+      track(new THREE.MeshStandardMaterial({ color: 0xffa500, emissive: 0xff8c00, emissiveIntensity: 2.2 })),
+    );
+    beacon.position.set(0, baseY + roofH + 0.12, spec.cabinZ);
+    exteriorShell.add(bedFloor, tailGate, headBoard, mound, beacon);
+  }
+
+  if (spec.isConcreteMixer) {
+    const drumWhite = track(new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.35, metalness: 0.25 }));
+    const drumOrange = track(new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.42, metalness: 0.2 }));
+    const drumGroup = new THREE.Group();
+    drumGroup.name = 'mixer_drum';
+    drumGroup.position.set(0, baseY + beltH + 1.05, -1.15);
+    drumGroup.rotation.x = -0.22;
+    const body = new THREE.Mesh(track(new THREE.CylinderGeometry(1.02, 1.02, 2.35, 18)), drumWhite);
+    body.rotation.x = Math.PI / 2;
+    const noseCone = new THREE.Mesh(track(new THREE.ConeGeometry(1.02, 1.25, 18)), drumOrange);
+    noseCone.rotation.x = Math.PI / 2;
+    noseCone.position.z = 1.8;
+    const rearCone = new THREE.Mesh(track(new THREE.ConeGeometry(1.02, 1.35, 18)), drumWhite);
+    rearCone.rotation.x = -Math.PI / 2;
+    rearCone.position.z = -1.85;
+    const stripe = new THREE.Mesh(track(new THREE.TorusGeometry(1.03, 0.085, 6, 20)), drumOrange);
+    stripe.position.z = -0.35;
+    const stripe2 = new THREE.Mesh(track(new THREE.TorusGeometry(1.03, 0.085, 6, 20)), drumOrange);
+    stripe2.position.z = 0.55;
+    drumGroup.add(body, noseCone, rearCone, stripe, stripe2);
+    // Steel cradle frame & rear pour chute
+    const cradle = new THREE.Mesh(track(new THREE.BoxGeometry(1.4, 0.5, 3.6)), trimMat);
+    cradle.position.set(0, baseY + beltH + 0.25, -1.2);
+    const chute = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.16, 1.35)), drumOrange);
+    chute.position.set(0, baseY + beltH + 0.65, -3.55);
+    chute.rotation.x = 0.35;
+    const beacon = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.12, 0.14, 0.2, 10)),
+      track(new THREE.MeshStandardMaterial({ color: 0xffa500, emissive: 0xff8c00, emissiveIntensity: 2.2 })),
+    );
+    beacon.position.set(0, baseY + roofH + 0.12, spec.cabinZ);
+    exteriorShell.add(drumGroup, cradle, chute, beacon);
+  }
+
+  if (spec.isRoadRoller) {
+    const steelDrumMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.32, metalness: 0.88 }));
+    // Massive wide front steel compactor drum + yoke frame
+    const drum = new THREE.Mesh(track(new THREE.CylinderGeometry(0.76, 0.76, 2.28, 22)), steelDrumMat);
+    drum.rotation.z = Math.PI / 2;
+    drum.position.set(0, 0.76, 1.65);
+    drum.castShadow = true;
+    const yoke = new THREE.Mesh(track(new THREE.BoxGeometry(2.44, 0.22, 0.92)), paintMat);
+    yoke.position.set(0, 1.36, 1.55);
+    const beacon = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.11, 0.13, 0.22, 10)),
+      track(new THREE.MeshStandardMaterial({ color: 0xffa500, emissive: 0xff8c00, emissiveIntensity: 2.4 })),
+    );
+    beacon.position.set(0, baseY + roofH + 0.12, spec.cabinZ);
+    const exhaust = new THREE.Mesh(track(new THREE.CylinderGeometry(0.06, 0.06, 0.95, 8)), trimMat);
+    exhaust.position.set(0.62, baseY + beltH + 0.55, 0.55);
+    exteriorShell.add(drum, yoke, beacon, exhaust);
+  }
+
+  if (spec.isBulldozer) {
+    const trackMat = track(new THREE.MeshStandardMaterial({ color: 0x1e2228, roughness: 0.9, metalness: 0.35 }));
+    const bladeSteel = track(new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.38, metalness: 0.85 }));
+    // Twin armored crawler track pods
+    for (const s of [-1, 1]) {
+      const pod = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.84, 3.6)), trackMat);
+      pod.position.set(s * 1.18, 0.44, -0.15);
+      pod.castShadow = true;
+      const roller = new THREE.Mesh(track(new THREE.CylinderGeometry(0.42, 0.42, 0.58, 12)), trackMat);
+      roller.rotation.z = Math.PI / 2;
+      roller.position.set(s * 1.18, 0.44, 1.62);
+      const rollerR = roller.clone();
+      rollerR.position.z = -1.92;
+      // Hydraulic push arm connecting tracks to front blade
+      const arm = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, 0.24, 1.55)), paintMat);
+      arm.position.set(s * 1.05, 0.52, 1.95);
+      exteriorShell.add(pod, roller, rollerR, arm);
+    }
+    // Wide curved steel front dozer blade + cutting lip
+    const blade = new THREE.Mesh(track(new THREE.BoxGeometry(3.45, 1.28, 0.28)), paintMat);
+    blade.position.set(0, 0.72, 2.75);
+    blade.rotation.x = -0.16;
+    blade.castShadow = true;
+    const edge = new THREE.Mesh(track(new THREE.BoxGeometry(3.48, 0.22, 0.34)), bladeSteel);
+    edge.position.set(0, 0.14, 2.86);
+    const exhaust = new THREE.Mesh(track(new THREE.CylinderGeometry(0.065, 0.065, 1.05, 8)), trackMat);
+    exhaust.position.set(0.58, baseY + beltH + 0.58, 0.82);
+    const beacon = new THREE.Mesh(
+      track(new THREE.CylinderGeometry(0.11, 0.13, 0.22, 10)),
+      track(new THREE.MeshStandardMaterial({ color: 0xffa500, emissive: 0xff8c00, emissiveIntensity: 2.4 })),
+    );
+    beacon.position.set(0, baseY + roofH + 0.12, spec.cabinZ);
+    exteriorShell.add(blade, edge, exhaust, beacon);
+  }
+
   // Visible seated driver inside cab (shown whenever AI traffic or booked Chalo driver drives!)
   const driverGroup = createSeatedDriver(track);
   driverGroup.position.set(
@@ -1318,9 +1507,13 @@ export function createRoadVehicle(
   const wheels: THREE.Mesh[] = [];
   const frontWheelPivots: THREE.Group[] = [];
   const zOffsets =
-    spec.isArmyTruck || spec.isApc || spec.isBus
-      ? [spec.length * 0.34, -0.35, -spec.length * 0.34]
-      : [spec.length * 0.32, -spec.length * 0.32];
+    spec.isBulldozer
+      ? []
+      : spec.isRoadRoller
+        ? [-spec.length * 0.28]
+        : spec.isArmyTruck || spec.isApc || spec.isBus || spec.isDumpTruck || spec.isConcreteMixer
+          ? [spec.length * 0.34, -0.35, -spec.length * 0.34]
+          : [spec.length * 0.32, -spec.length * 0.32];
   const xOff = spec.width * 0.46;
 
   const spokeGeo = track(new THREE.BoxGeometry(spec.wheelW + 0.04, spec.wheelR * 1.18, 0.048));

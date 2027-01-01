@@ -133,6 +133,14 @@ export function getVehiclePhysicsProps(kind: VehicleKind): RigidBodyProps {
   switch (kind) {
     case 'jcb':
       return { mass: 7800, restitution: 0.14, surfaceFriction: 0.9, linearDamping: 0.65, angularDamping: 2.8, halfW: 1.55, halfD: 3.1, height: 3.1 };
+    case 'dump_truck':
+      return { mass: 12500, restitution: 0.1, surfaceFriction: 0.88, linearDamping: 0.56, angularDamping: 2.5, halfW: 1.45, halfD: 3.85, height: 3.25 };
+    case 'concrete_mixer':
+      return { mass: 13200, restitution: 0.1, surfaceFriction: 0.86, linearDamping: 0.58, angularDamping: 2.6, halfW: 1.42, halfD: 3.95, height: 3.45 };
+    case 'road_roller':
+      return { mass: 9600, restitution: 0.08, surfaceFriction: 0.98, linearDamping: 0.72, angularDamping: 3.2, halfW: 1.32, halfD: 2.4, height: 2.75 };
+    case 'bulldozer':
+      return { mass: 14800, restitution: 0.08, surfaceFriction: 0.99, linearDamping: 0.75, angularDamping: 3.4, halfW: 1.62, halfD: 2.8, height: 2.9 };
     case 'bus':
       return { mass: 11200, restitution: 0.12, surfaceFriction: 0.85, linearDamping: 0.45, angularDamping: 2.2, halfW: 1.4, halfD: 4.5, height: 3.2 };
     case 'army_truck':

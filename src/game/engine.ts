@@ -51,6 +51,17 @@ import {
 } from './indiaStates';
 import { getPrimaryLanguageForState, WORLD_INDIA_POPULATION_LABEL } from './indiaSystemsData';
 import { buildKashmirCity, BuiltCityRefs } from './models/cityBuilder';
+import {
+  buildConstructionSitesSystem,
+  BuiltConstructionSitesSystem,
+  ConstructionProgressSave,
+  getConstructionSites,
+  loadConstructionSave,
+  MaterialKind,
+  saveConstructionSave,
+  STAGE_COST,
+  STAGE_LABELS,
+} from './models/constructionSites';
 import { createGoldenBellMesh } from './models/environment';
 import { buildHeroStreetKit, HeroStreetSystem } from './models/heroStreetKit';
 import { buildIndiaStatesWorld, BuiltStatesRefs } from './models/indiaStatesBuilder';
@@ -448,6 +459,8 @@ export class SnowplowGameEngine {
   private nearbyVehicle: DrivableVehicle | null = null;
   private pedestrians: PedestrianEntity[] = [];
   private bells: BellEntity[] = [];
+  private constructionSys: BuiltConstructionSitesSystem | null = null;
+  private constructionSave: ConstructionProgressSave = loadConstructionSave();
 
   // Module 1: Deterministic fixed-timestep physics (60 Hz) & rigid-body state
   private physicsLoop = new FixedTimestepLoop(FIXED_DT);
@@ -704,6 +717,16 @@ export class SnowplowGameEngine {
       }
       this.cc0Assets = bundle;
       this.heroStreet?.applyCc0Maps(bundle);
+      if (bundle.barkNor && this.cityRefs) {
+        this.cityRefs.group.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.color.getHex() === 0x4b3628) {
+            mesh.material.normalMap = bundle.barkNor;
+            mesh.material.normalScale.set(1.35, 1.35);
+            mesh.material.needsUpdate = true;
+          }
+        });
+      }
     });
 
     // Live CubeCamera for cockpit rear-view & side mirror reflections
@@ -1056,6 +1079,13 @@ export class SnowplowGameEngine {
       }
     }
     this.jcbRig.beaconGroup.rotation.y += dt * 5.4;
+    this.constructionSys?.update(dt);
+    for (const v of this.vehicles) {
+      if (v.kind === 'concrete_mixer') {
+        const drum = v.bodyPivot.getObjectByName('mixer_drum');
+        if (drum) drum.rotation.x += dt * (Math.abs(v.speed) > 0.5 ? 2.4 : 0.7);
+      }
+    }
 
     if (this.activeInterior) {
       if (this.activeInterior.fireLight) {
@@ -2165,24 +2195,16 @@ export class SnowplowGameEngine {
         }
         this.bodySquash = THREE.MathUtils.damp(this.bodySquash, 1.0, 10, dt);
 
-        if (isJcb) {
-          const halfW = (3.2 + (bladeLv - 1) * 0.75) * 0.65;
-          const cleared = this.clearSnowTilesUnderJCB(v, halfW);
-          if (cleared > 0) {
-            audioSnowContact = Math.min(1, cleared * 0.34);
-            this.bucketFill = Math.min(1, this.bucketFill + cleared * 0.14);
-          } else {
-            this.bucketFill = Math.max(0, this.bucketFill - dt * (this.isBoosting ? 0.42 : 0.16));
-          }
-          this.jcbRig.setBucketFill(this.bucketFill);
-          this.jcbRig.bladePivot.position.y = cleared > 0 ? 0.028 * Math.sin(this.elapsedClock * 34) : 0;
+        if (isJcb && v.id === 'jcb_hero') {
+          this.jcbRig.setBucketFill(0);
+          this.jcbRig.bladePivot.position.y = Math.abs(v.speed) > 0.5 ? 0.014 * Math.sin(this.elapsedClock * 18) : 0;
 
-          this.smokeSpawnTimer += dt * (this.isBoosting ? 24 : 8 + Math.abs(v.speed) * 0.9);
+          this.smokeSpawnTimer += dt * (this.isBoosting ? 20 : 6 + Math.abs(v.speed) * 0.7);
           while (this.smokeSpawnTimer >= 1) {
             this.smokeSpawnTimer -= 1;
             for (const tip of this.jcbRig.exhaustTipsLocal) {
               _vec3A.copy(tip).applyAxisAngle(_vec3C.set(0, 1, 0), v.yaw);
-              this.spawnSmoke(v.x + _vec3A.x, _vec3A.y, v.z + _vec3A.z, this.isBoosting ? 0.58 : 0.34, 1.25);
+              this.spawnSmoke(v.x + _vec3A.x, _vec3A.y, v.z + _vec3A.z, this.isBoosting ? 0.52 : 0.3, 1.15);
             }
           }
         }
@@ -3639,6 +3661,9 @@ export class SnowplowGameEngine {
     if (this.indiaStatesRefs) {
       for (const b of this.indiaStatesRefs.obstacleBoxes) this.combinedObstacles.push(b);
     }
+    if (this.constructionSys) {
+      for (const b of this.constructionSys.obstacleBoxes) this.combinedObstacles.push(b);
+    }
     for (const b of this.tollPlazas.boxes) this.combinedObstacles.push(b);
     for (const b of this.coastalWorld.boxes) this.combinedObstacles.push(b);
   }
@@ -3876,9 +3901,14 @@ export class SnowplowGameEngine {
       this.snowTileMesh.dispose();
       this.snowTileMesh = null;
     }
+    if (this.constructionSys) {
+      this.scene.remove(this.constructionSys.group);
+      this.constructionSys.dispose();
+      this.constructionSys = null;
+    }
     for (const v of this.vehicles) {
       this.scene.remove(v.root);
-      if (v.kind !== 'jcb') v.dispose();
+      if (v.id !== 'jcb_hero') v.dispose();
     }
     this.vehicles = [];
     for (const p of this.pedestrians) {
@@ -4014,64 +4044,12 @@ export class SnowplowGameEngine {
         }
       }
 
-      // Populate plowable InstancedMesh road-snow slabs on central city avenues & bridges!
-      if (!r.hasSnow) continue;
-      const startX = Math.floor((r.cx - r.w * 0.5 + 1.0) / TILE_STEP) * TILE_STEP;
-      const endX = r.cx + r.w * 0.5 - 0.8;
-      const startZ = Math.floor((r.cz - r.d * 0.5 + 1.0) / TILE_STEP) * TILE_STEP;
-      const endZ = r.cz + r.d * 0.5 - 0.8;
-
-      for (let tx = startX; tx <= endX; tx += TILE_STEP) {
-        for (let tz = startZ; tz <= endZ; tz += TILE_STEP) {
-          const key = `${Math.round(tx / TILE_STEP)},${Math.round(tz / TILE_STEP)}`;
-          if (seenTile.has(key)) continue;
-          seenTile.add(key);
-
-          const isStarterClear = Math.hypot(tx - this.layout.spawn.x, tz - this.layout.spawn.z) < 5.5;
-          const idx = this.snowTiles.length;
-          const tile: SnowTile = {
-            x: tx,
-            z: tz,
-            baseY: Math.max(0.122, roadY),
-            cleared: isStarterClear,
-            isDeep: Math.sin(tx * 0.08) * Math.cos(tz * 0.07) > 0.45,
-          };
-          this.snowTiles.push(tile);
-          if (isStarterClear) this.clearedTileCount++;
-
-          const bk = `${Math.floor(tx / 4)},${Math.floor(tz / 4)}`;
-          const arr = this.tileBuckets.get(bk);
-          if (arr) arr.push(idx);
-          else this.tileBuckets.set(bk, [idx]);
-        }
-      }
+      // Old plowable road-snow shift slabs removed so open-world roads stay clean for driving.
+      // Winter snow remains on the terrain, drifts, roofs, and falling weather particles.
     }
-
-    // Build single-draw-call road snow tile InstancedMesh (`frustumCulled = false` -> NEVER disappears!)
-    this.snowTileMesh = new THREE.InstancedMesh(this.snowTileGeo, this.snowTileMat, this.snowTiles.length);
-    this.snowTileMesh.frustumCulled = false;
-    this.snowTileMesh.receiveShadow = true;
-    for (let i = 0; i < this.snowTiles.length; i++) {
-      const t = this.snowTiles[i];
-      if (t.cleared) {
-        _dummy.position.set(t.x, -500, t.z);
-        _dummy.scale.setScalar(0);
-      } else {
-        const h = t.isDeep ? 1.45 : 1.0 + Math.abs(Math.sin(t.x * 0.14 + t.z * 0.11)) * 0.3;
-        const halfH = 0.11 * h;
-        // Bottom sits cleanly at t.baseY + 0.032 (zero z-fighting against asphalt or lane stripes!)
-        _dummy.position.set(t.x, t.baseY + 0.032 + halfH, t.z);
-        _dummy.scale.set(1, h, 1);
-      }
-      _dummy.rotation.set(0, 0, 0);
-      _dummy.updateMatrix();
-      this.snowTileMesh.setMatrixAt(i, _dummy.matrix);
-      _colorTmp.setHex(t.isDeep ? 0xdbeaf8 : 0xf4f9ff);
-      this.snowTileMesh.setColorAt(i, _colorTmp);
-    }
-    this.snowTileMesh.instanceMatrix.needsUpdate = true;
-    if (this.snowTileMesh.instanceColor) this.snowTileMesh.instanceColor.needsUpdate = true;
-    this.scene.add(this.snowTileMesh);
+    this.snowTiles = [];
+    this.clearedTileCount = 0;
+    this.snowTileMesh = null;
 
     // Single-draw-call InstancedMesh for ALL yellow dashed lane markings across the entire map!
     if (dashTransforms.length > 0) {
@@ -4151,6 +4129,11 @@ export class SnowplowGameEngine {
     this.scene.add(this.indiaStatesRefs.group);
     this.indiaStatesRefs.updateStreaming(this.layout.spawn.x, this.layout.spawn.z, 0.016, 0, this.timeOfDay, 0);
 
+    // Build 10 active construction sites across Indian states (bricks, sand, stones + 5-stage buildings)
+    this.constructionSys = buildConstructionSitesSystem(getConstructionSites(), this.constructionSave.stages);
+    this.scene.add(this.constructionSys.group);
+    this.lastCityLoaded = false;
+
     // Spawn Hero Yellow JCB parked right near the open-world start!
     this.jcbRig.updateUpgrades(this.save.upgrades);
     this.jcbRig.setBucketFill(0);
@@ -4214,6 +4197,10 @@ export class SnowplowGameEngine {
       armored_apc: 30.0,
       helicopter: 78.0,
       boat: 22.0,
+      dump_truck: 24.0,
+      concrete_mixer: 22.0,
+      road_roller: 15.0,
+      bulldozer: 14.0,
     };
     for (const vs of this.layout.vehicles) {
       const rig: GenericVehicleRig = createRoadVehicle(vs.kind, this.textures, vs.color);
@@ -4288,6 +4275,103 @@ export class SnowplowGameEngine {
       veh.root.rotation.y = veh.yaw;
       this.scene.add(veh.root);
       this.vehicles.push(veh);
+    }
+
+    // Spawn usable heavy construction machines parked at every construction site across India!
+    if (this.constructionSys) {
+      for (const site of this.constructionSys.sites) {
+        for (const m of site.machines) {
+          if (m.kind === 'jcb') {
+            const rig = createPlowTruck(this.textures);
+            const veh: DrivableVehicle = {
+              id: m.id,
+              kind: 'jcb',
+              name: 'Yellow JCB',
+              root: rig.root,
+              bodyPivot: rig.bodyPivot,
+              wheels: rig.wheels,
+              frontWheelPivots: rig.frontWheelPivots,
+              headlightGlowLeft: rig.headlightGlowLeft,
+              headlightGlowRight: rig.headlightGlowRight,
+              x: m.x,
+              y: 0.125,
+              z: m.z,
+              yaw: m.yaw,
+              speed: 0,
+              radius: getVehicleCollisionRadius('jcb'),
+              wheelSpin: 0,
+              steerAngle: 0,
+              maxSpeedBase: 16.0,
+              gripBase: 1.0,
+              isTraffic: false,
+              dispose: () => rig.dispose(),
+            };
+            veh.rigidBody = createRigidBody(veh.id, veh.x, veh.y, veh.z, veh.yaw, getVehiclePhysicsProps('jcb'));
+            veh.root.add(createContactShadowDisc(this.textures.contactShadow, 2.35, 3.65, 0.64, -0.095));
+            veh.root.position.set(veh.x, veh.y, veh.z);
+            veh.root.rotation.y = veh.yaw;
+            this.scene.add(veh.root);
+            this.vehicles.push(veh);
+          } else {
+            const colorHex =
+              m.kind === 'dump_truck'
+                ? 0xeab308
+                : m.kind === 'concrete_mixer'
+                  ? 0xf8fafc
+                  : m.kind === 'road_roller'
+                    ? 0xf59e0b
+                    : 0xd97706;
+            const rig: GenericVehicleRig = createRoadVehicle(m.kind, this.textures, colorHex);
+            if (rig.driverGroup) rig.driverGroup.visible = false;
+            const veh: DrivableVehicle = {
+              id: m.id,
+              kind: m.kind,
+              name: getVehicleDisplayName(m.kind),
+              root: rig.root,
+              bodyPivot: rig.bodyPivot,
+              exteriorShell: rig.exteriorShell,
+              cockpit: rig.cockpit,
+              boundingRadius: rig.boundingRadius,
+              visualCenterY: rig.visualCenterY,
+              wheels: rig.wheels,
+              frontWheelPivots: rig.frontWheelPivots,
+              headlightGlowLeft: rig.headlightGlowLeft,
+              headlightGlowRight: rig.headlightGlowRight,
+              headlightMat: rig.headlightMat,
+              brakeLightMat: rig.brakeLightMat,
+              leftSignalMat: rig.leftSignalMat,
+              rightSignalMat: rig.rightSignalMat,
+              x: m.x,
+              y: 0.125,
+              z: m.z,
+              yaw: m.yaw,
+              speed: 0,
+              radius: getVehicleCollisionRadius(m.kind),
+              wheelSpin: 0,
+              steerAngle: 0,
+              maxSpeedBase: speedMap[m.kind],
+              gripBase: 1.05,
+              isTraffic: false,
+              dispose: rig.dispose,
+            };
+            const props = getVehiclePhysicsProps(m.kind);
+            veh.rigidBody = createRigidBody(veh.id, veh.x, veh.y, veh.z, veh.yaw, props);
+            veh.root.add(
+              createContactShadowDisc(
+                this.textures.contactShadow,
+                props.halfW * 1.42,
+                props.halfD * 1.24,
+                0.62,
+                -0.095,
+              ),
+            );
+            veh.root.position.set(veh.x, veh.y, veh.z);
+            veh.root.rotation.y = veh.yaw;
+            this.scene.add(veh.root);
+            this.vehicles.push(veh);
+          }
+        }
+      }
     }
 
     // Apply metallic micro-flake & Fresnel clearcoat shader to all drivable vehicle body paint
@@ -4402,7 +4486,7 @@ export class SnowplowGameEngine {
       this.cityRefs?.group,
       this.heroStreet?.group,
       this.streetDetails?.group,
-      this.snowTileMesh,
+      this.constructionSys?.group,
       this.driverRig?.root,
       ...this.vehicles.map((v) => v.root),
       ...this.pedestrians.map((p) => p.rig.root),
@@ -4979,6 +5063,25 @@ export class SnowplowGameEngine {
         this.enterBuilding(targetB);
       });
       return;
+    }
+
+    // Construction site material pickup / build interaction on foot
+    if (this.playerMode === 'on_foot') {
+      const cState = this.getNearbyConstructionState();
+      if (cState?.nearPile) {
+        this.performConstructionAction('pickup', cState.nearPile);
+        return;
+      }
+      if (
+        cState?.nearBuildPad &&
+        cState.nearSiteStage < cState.nearSiteMaxStage &&
+        cState.bricks >= STAGE_COST.bricks &&
+        cState.sand >= STAGE_COST.sand &&
+        cState.stones >= STAGE_COST.stones
+      ) {
+        this.performConstructionAction('build');
+        return;
+      }
     }
 
     // Exit Vehicle with door-open animation!
@@ -6235,6 +6338,138 @@ export class SnowplowGameEngine {
     this.touchBoost = boost;
   }
 
+  private getNearbyConstructionState(): HudSnapshot['construction'] {
+    if (!this.constructionSys || this.insideBuilding) return null;
+    const focus = this.getPlayerFocus();
+    const totalSites = this.constructionSys.sites.length;
+    let completedSites = 0;
+    let nearestSite = this.constructionSys.sites[0] ?? null;
+    let nearestDist = Infinity;
+    for (const s of this.constructionSys.sites) {
+      const st = Math.max(0, Math.min(4, this.constructionSave.stages[s.id] ?? 0));
+      if (st >= 4) completedSites++;
+      const d = Math.hypot(s.cx - focus.x, s.cz - focus.z);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestSite = s;
+      }
+    }
+    const carryingAny =
+      this.constructionSave.bricks > 0 ||
+      this.constructionSave.sand > 0 ||
+      this.constructionSave.stones > 0;
+    if (!nearestSite || (nearestDist > 34 && !carryingAny)) return null;
+
+    const showSite = nearestDist <= 34;
+    let nearPile: MaterialKind | null = null;
+    let nearBuildPad = false;
+    let nearSiteStage = 0;
+    if (showSite) {
+      nearSiteStage = Math.max(0, Math.min(4, this.constructionSave.stages[nearestSite.id] ?? 0));
+      for (const kind of ['bricks', 'sand', 'stones'] as MaterialKind[]) {
+        const p = nearestSite.piles[kind];
+        if (Math.hypot(p.x - focus.x, p.z - focus.z) <= 5.5) {
+          nearPile = kind;
+          break;
+        }
+      }
+      const bp = nearestSite.buildPad;
+      if (Math.hypot(bp.x - focus.x, bp.z - focus.z) <= bp.radius + 2.5) {
+        nearBuildPad = true;
+      }
+    }
+    return {
+      bricks: this.constructionSave.bricks,
+      sand: this.constructionSave.sand,
+      stones: this.constructionSave.stones,
+      nearSiteName: showSite ? nearestSite.name : null,
+      nearSiteState: showSite ? nearestSite.stateName : null,
+      nearSiteStage,
+      nearSiteMaxStage: 4,
+      nearPile,
+      nearBuildPad,
+      stageCost: { ...STAGE_COST },
+      nextStageLabel: nearSiteStage < 4 ? STAGE_LABELS[nearSiteStage + 1] : STAGE_LABELS[4],
+      totalSites,
+      completedSites,
+    };
+  }
+
+  public performConstructionAction(action: 'pickup' | 'build', explicitPile?: MaterialKind): void {
+    if (!this.constructionSys || this.insideBuilding) return;
+    const focus = this.getPlayerFocus();
+    let nearestSite = this.constructionSys.sites[0] ?? null;
+    let nearestDist = Infinity;
+    for (const s of this.constructionSys.sites) {
+      const d = Math.hypot(s.cx - focus.x, s.cz - focus.z);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearestSite = s;
+      }
+    }
+    if (!nearestSite || nearestDist > 34) return;
+
+    if (action === 'pickup') {
+      const kind: MaterialKind | null =
+        explicitPile ??
+        (['bricks', 'sand', 'stones'] as MaterialKind[]).find(
+          (k) => Math.hypot(nearestSite!.piles[k].x - focus.x, nearestSite!.piles[k].z - focus.z) <= 6.0,
+        ) ??
+        null;
+      if (!kind) return;
+      const inMachine =
+        this.playerMode === 'vehicle' &&
+        this.activeVehicle &&
+        (this.activeVehicle.kind === 'jcb' ||
+          this.activeVehicle.kind === 'dump_truck' ||
+          this.activeVehicle.kind === 'concrete_mixer' ||
+          this.activeVehicle.kind === 'road_roller' ||
+          this.activeVehicle.kind === 'bulldozer');
+      const amount = inMachine ? 12 : 4;
+      this.constructionSave[kind] += amount;
+      saveConstructionSave(this.constructionSave);
+      const label = kind === 'bricks' ? 'Bricks' : kind === 'sand' ? 'Sand' : 'Stones';
+      const color = kind === 'bricks' ? '#f97316' : kind === 'sand' ? '#fde047' : '#cbd5e1';
+      this.spawnPopup(`+${amount} ${label}`, focus.x, 2.8, focus.z, color);
+      this.audio.playUpgradeBuy();
+      this.emitSnapshot();
+      return;
+    }
+
+    const curStage = Math.max(0, Math.min(4, this.constructionSave.stages[nearestSite.id] ?? 0));
+    if (curStage >= 4) return;
+    if (
+      this.constructionSave.bricks < STAGE_COST.bricks ||
+      this.constructionSave.sand < STAGE_COST.sand ||
+      this.constructionSave.stones < STAGE_COST.stones
+    ) {
+      this.spawnPopup(`Need ${STAGE_COST.bricks} Bricks, ${STAGE_COST.sand} Sand, ${STAGE_COST.stones} Stones`, focus.x, 2.8, focus.z, '#fb7185');
+      this.emitSnapshot();
+      return;
+    }
+
+    this.constructionSave.bricks -= STAGE_COST.bricks;
+    this.constructionSave.sand -= STAGE_COST.sand;
+    this.constructionSave.stones -= STAGE_COST.stones;
+    const nextStage = curStage + 1;
+    this.constructionSave.stages[nearestSite.id] = nextStage;
+    saveConstructionSave(this.constructionSave);
+    this.constructionSys.setSiteStage(nearestSite.id, nextStage);
+
+    const reward = nextStage >= 4 ? 1000 : 250;
+    this.save.coins += reward;
+    persistSaveData(this.save);
+    this.spawnPopup(
+      nextStage >= 4 ? `Completed! +${reward} coins` : `${STAGE_LABELS[nextStage]}! +${reward}`,
+      nearestSite.buildPad.x,
+      4.5,
+      nearestSite.buildPad.z,
+      nextStage >= 4 ? '#4ade80' : '#fbbf24',
+    );
+    this.audio.playUpgradeBuy();
+    this.emitSnapshot();
+  }
+
   private emitSnapshot(): void {
     const focus = this.insideBuilding
       ? { x: this.returnOutdoorX, z: this.returnOutdoorZ, yaw: this.footYaw }
@@ -6451,6 +6686,7 @@ export class SnowplowGameEngine {
       activeAirDensityKgM3: this.activeAirDensityKgM3,
       activeGear: this.activeGear,
       activeRpm: this.activeRpm,
+      construction: this.getNearbyConstructionState(),
       texelStats: this.textures.getTexelStats(
         QUALITY_PRESETS[this.qualityPreset].anisotropy,
         Math.min(16, this.renderer.capabilities.getMaxAnisotropy()),
@@ -6681,7 +6917,7 @@ export class SnowplowGameEngine {
     this.audio.dispose();
     this.jcbRig.dispose();
     this.driverRig.dispose();
-    for (const v of this.vehicles) if (v.kind !== 'jcb') v.dispose();
+    for (const v of this.vehicles) if (v.id !== 'jcb_hero') v.dispose();
     for (const p of this.pedestrians) p.rig.dispose();
     for (const b of this.bells) b.dispose();
     this.ecsPoliceRigs.forEach((rig) => rig.dispose());
@@ -6702,6 +6938,8 @@ export class SnowplowGameEngine {
     delete (window as unknown as Record<string, unknown>).__UNRULED_DEBUG__;
     this.indiaStatesRefs?.dispose();
     this.indiaStatesRefs = null;
+    this.constructionSys?.dispose();
+    this.constructionSys = null;
     this.snowTileMesh?.dispose();
     this.snowTileGeo.dispose();
     this.snowTileMat.dispose();

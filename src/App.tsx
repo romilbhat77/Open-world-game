@@ -347,6 +347,7 @@ export default function App() {
             onResetKeybinds={() => engineRef.current?.resetKeybinds()}
             onSetHandAction={(action) => engineRef.current?.setHandAction(action)}
             onDropHeldItem={() => engineRef.current?.dropHeldItem()}
+            onConstructionAction={(action, pile) => engineRef.current?.performConstructionAction(action, pile)}
           />
           <GamePhone
             snap={snap}

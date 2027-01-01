@@ -816,7 +816,6 @@ export const SnapchatApp: React.FC<SnapchatAppProps> = ({ currentPlace, onCaptur
   const [snapImg, setSnapImg] = useState<string | null>(null);
   const [filter, setFilter] = useState('sunset');
   const [caption, setCaption] = useState('');
-  const [streak, setStreak] = useState(1);
   const [msg, setMsg] = useState<string | null>(null);
 
   const loadStories = useCallback(async () => {
@@ -848,7 +847,7 @@ export const SnapchatApp: React.FC<SnapchatAppProps> = ({ currentPlace, onCaptur
           kind: 'snap',
           author: '@you',
           place: currentPlace || 'New Delhi',
-          caption: caption.trim() || `Streak 🔥 from ${currentPlace || 'Delhi'}`,
+          caption: caption.trim() || `Story from ${currentPlace || 'Delhi'}`,
           imageUrl: compressed,
           filter,
         }),
@@ -859,7 +858,6 @@ export const SnapchatApp: React.FC<SnapchatAppProps> = ({ currentPlace, onCaptur
         return;
       }
       setStories((prev) => [d.post!, ...prev]);
-      setStreak((s) => s + 1);
       setSnapImg(null);
       setCaption('');
       setMsg('Posted to My Story!');
@@ -872,9 +870,6 @@ export const SnapchatApp: React.FC<SnapchatAppProps> = ({ currentPlace, onCaptur
     <div className="flex flex-col gap-2" onKeyDown={(e) => e.stopPropagation()}>
       <div className="flex items-center justify-between">
         <span className="text-xs font-bold text-[#facc15]">👻 Snapchat</span>
-        <span className="rounded bg-[#422006] px-2 py-0.5 font-mono text-[9px] font-bold tabular-nums text-[#facc15]">
-          🔥 {streak} streak
-        </span>
       </div>
 
       {viewing ? (

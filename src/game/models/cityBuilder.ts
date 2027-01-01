@@ -2427,6 +2427,9 @@ function generateCityTrees(
     for (const st of layout.railwayStations) {
       if (Math.hypot(x - st.x, z - st.z) < 42) return true;
     }
+    // Exclude Srinagar & Jammu construction yards
+    if (Math.abs(x - 16) < 24 && Math.abs(z - 82) < 22) return true;
+    if (Math.abs(x - (layout.jammuCity.cx + 205)) < 28 && Math.abs(z - 146) < 25) return true;
     return false;
   };
 
