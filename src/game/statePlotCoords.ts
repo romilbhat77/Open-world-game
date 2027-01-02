@@ -184,14 +184,14 @@ export function getCommercePlotsForState(
     marketplace: { dx: -565, dz: 395, yaw: Math.PI },
     wedding_hall: { dx: -285, dz: 395, yaw: Math.PI },
     call_center: { dx: -45, dz: 395, yaw: Math.PI },
-    metro_station: { dx: 210, dz: 395, yaw: Math.PI },
-    parking_garage: { dx: 455, dz: 395, yaw: Math.PI },
-    hotel_osm: { dx: 635, dz: 395, yaw: Math.PI },
+    metro_station: { dx: 175, dz: 395, yaw: Math.PI },
+    parking_garage: { dx: 355, dz: 485, yaw: Math.PI },
+    hotel_osm: { dx: 642, dz: 250, yaw: Math.PI },
 
     petrol_pump: { dx: -635, dz: 298, yaw: Math.PI },
     ev_charging: { dx: -565, dz: 298, yaw: Math.PI },
     taxi_stand: { dx: -505, dz: 298, yaw: Math.PI },
-    helipad: { dx: 595, dz: 300, yaw: 0 },
+    helipad: { dx: 595, dz: 275, yaw: 0 },
 
     houseboat: state.id === 'jk'
       ? { dx: 76, dz: -34, yaw: 0, worldAbs: true, waterY: -0.18 }
@@ -200,6 +200,10 @@ export function getCommercePlotsForState(
 
   if (state.id === 'jk') {
     const jkOverrides: Record<string, CommercePlacementPlot> = {
+      parking_garage: { dx: 355, dz: 485, yaw: Math.PI },
+      hotel_osm: { dx: 642, dz: 250, yaw: Math.PI },
+      metro_station: { dx: 175, dz: 395, yaw: Math.PI },
+      helipad: { dx: 595, dz: 275, yaw: 0 },
       power_substation: { dx: 920, dz: -260, yaw: -Math.PI / 2 },
       water_pumping_station: { dx: 920, dz: -190, yaw: -Math.PI / 2 },
       water_tower: { dx: 920, dz: -125, yaw: -Math.PI / 2 },

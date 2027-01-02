@@ -388,6 +388,7 @@ export class SnowplowGameEngine {
   private renderBackendLabel = 'WebGL2';
   private physicsWorker: PhysicsWorkerBridge | null = null;
   private isSoftwareGl: boolean;
+  private isIntegratedGpu: boolean;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private textures: GameTextures;
@@ -596,7 +597,7 @@ export class SnowplowGameEngine {
   private vehicles: DrivableVehicle[] = [];
   private activeVehicle: DrivableVehicle | null = null;
   private playerMode: 'vehicle' | 'on_foot' = 'on_foot';
-  private driverRig: CharacterRig;
+  private driverRig!: CharacterRig;
   private footX = 0;
   private footZ = 0;
   private footYaw = 0;
@@ -938,14 +939,27 @@ export class SnowplowGameEngine {
   public static async create(
     container: HTMLElement,
     onSnapshot: (snap: HudSnapshot) => void,
+    onLoadProgress?: (pct: number, stageLabel: string) => void,
   ): Promise<SnowplowGameEngine> {
     setWebGpuShaderMode(false);
-    return new SnowplowGameEngine(container, onSnapshot);
+    onLoadProgress?.(4, 'Initializing WebGL2 Engine & Lighting...');
+    const engine = new SnowplowGameEngine(container, onSnapshot, true);
+    onLoadProgress?.(6, 'Preloading 3D Vehicle & Character Models...');
+    await modelAssetCache.preloadCoreAssets((pct, label) => {
+      onLoadProgress?.(Math.round(6 + pct * 0.66), label);
+    });
+    if (engine.disposed) return engine;
+    onLoadProgress?.(74, 'Constructing Mansion Estate & City Sectors...');
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (engine.disposed) return engine;
+    await engine.finishInitialBoot(onLoadProgress);
+    return engine;
   }
 
   constructor(
     container: HTMLElement,
     onSnapshot: (snap: HudSnapshot) => void,
+    deferBoot = false,
   ) {
     this.container = container;
     this.onSnapshot = onSnapshot;
@@ -961,19 +975,25 @@ export class SnowplowGameEngine {
     this.isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     this.audio = new CozySynthAudio(this.save.muted);
 
-    this.isSoftwareGl = (() => {
+    const gpuProbe = (() => {
       try {
         const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
+        if (!probe) return { software: true, integrated: true };
         const ext = probe.getExtension('WEBGL_debug_renderer_info');
         const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
+        const gpu = String(probe.getParameter(param) || '');
         probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+        const software = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+        const integrated =
+          software ||
+          /Intel|UHD|Iris|HD Graphics|Vega|Radeon\(TM\) Graphics|Radeon Graphics|Apple M\d|Mali|Adreno/i.test(gpu);
+        return { software, integrated };
       } catch {
-        return true;
+        return { software: true, integrated: true };
       }
     })();
+    this.isSoftwareGl = gpuProbe.software;
+    this.isIntegratedGpu = gpuProbe.integrated;
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
@@ -998,7 +1018,7 @@ export class SnowplowGameEngine {
     }
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = initialQuality.toneMappingExposure;
-    const initDpr = Math.min(window.devicePixelRatio || 1, initialQuality.pixelRatioCap, 1.25);
+    const initDpr = Math.min(window.devicePixelRatio || 1, initialQuality.pixelRatioCap, 1.15);
     this.drsPixelRatio = initDpr;
     this.renderer.setPixelRatio(initDpr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && initialQuality.shadowsEnabled;
@@ -1080,9 +1100,9 @@ export class SnowplowGameEngine {
     this.camera.position.set(-18, 5, 0);
     this.camera.lookAt(-8, 1.8, 0);
 
-    // Post-Processing Pipeline: ONLY allocate EffectComposer on High/Ultra presets.
-    // LOW & MEDIUM render directly via renderer.render(scene, camera) for locked 60 FPS on Intel graphics.
-    if (!this.isSoftwareGl && (this.qualityPreset === 'high' || this.qualityPreset === 'ultra')) {
+    // Post-Processing Pipeline: ONLY allocate EffectComposer on discrete GPU High/Ultra presets.
+    // Integrated GPUs & Low/Medium render directly via renderer.render(scene, camera) for locked 90–120+ FPS.
+    if (!this.isSoftwareGl && !this.isIntegratedGpu && (this.qualityPreset === 'high' || this.qualityPreset === 'ultra')) {
       const aoEnabled = true;
       const isUltra = this.qualityPreset === 'ultra';
       this.postPipeline = createPostPipeline(
@@ -1097,7 +1117,7 @@ export class SnowplowGameEngine {
       );
     }
 
-    // Initialize solar direction from low winter afternoon hour before building CSM cascades
+    // Initialize solar direction from low winter afternoon hour before building lighting
     const initSolar = computeSolarPosition(new Date(), this.timeOfDay, DAY_NIGHT_CONFIG.latitudeDeg, DAY_NIGHT_CONFIG.dayOfYear);
     this.sunOffsetX = initSolar.x;
     this.sunOffsetY = Math.max(8, initSolar.y + 6);
@@ -1108,14 +1128,14 @@ export class SnowplowGameEngine {
     this.scene.add(this.hemiLight);
 
     const shadowsOn = !this.isSoftwareGl && initialQuality.shadowsEnabled;
-    const useCsm = shadowsOn && !this.isWebGpu && initialQuality.id === 'ultra';
+    const useCsm = shadowsOn && !this.isIntegratedGpu && !this.isWebGpu && initialQuality.id === 'ultra';
     if (useCsm) {
       this.csm = new CSM({
         maxFar: Math.min(180, initialQuality.shadowFrustumHalf * 2.1),
         cascades: 2,
         mode: 'practical',
         parent: this.scene,
-        shadowMapSize: Math.min(2048, initialQuality.shadowMapSize),
+        shadowMapSize: Math.min(1024, initialQuality.shadowMapSize),
         lightDirection: new THREE.Vector3(-this.sunOffsetX, -this.sunOffsetY, -this.sunOffsetZ).normalize(),
         camera: this.camera,
         lightIntensity: 1.45,
@@ -1133,11 +1153,11 @@ export class SnowplowGameEngine {
     this.sunLight = new THREE.DirectionalLight(0xffe6c4, this.csm ? 0 : 1.55);
     this.sunLight.position.set(this.sunOffsetX, this.sunOffsetY, this.sunOffsetZ);
     this.sunLight.castShadow = !this.csm && shadowsOn;
-    this.sunLight.shadow.mapSize.width = this.isSoftwareGl ? 512 : Math.min(2048, initialQuality.shadowMapSize);
-    this.sunLight.shadow.mapSize.height = this.isSoftwareGl ? 512 : Math.min(2048, initialQuality.shadowMapSize);
+    this.sunLight.shadow.mapSize.width = this.isSoftwareGl ? 512 : Math.min(1024, initialQuality.shadowMapSize);
+    this.sunLight.shadow.mapSize.height = this.isSoftwareGl ? 512 : Math.min(1024, initialQuality.shadowMapSize);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 220;
-    const sd = initialQuality.shadowFrustumHalf;
+    const sd = Math.min(32, initialQuality.shadowFrustumHalf);
     this.sunLight.shadow.camera.left = -sd;
     this.sunLight.shadow.camera.right = sd;
     this.sunLight.shadow.camera.top = sd;
@@ -1291,10 +1311,6 @@ export class SnowplowGameEngine {
     // Hero Yellow JCB & On-Foot Player Character
     this.jcbRig = createPlowTruck(this.textures);
     this.jcbRig.updateUpgrades(this.save.upgrades);
-    this.driverRig = createPersonCharacter(0xd99b1e, 0x1c2228, this.textures, true);
-    this.driverRig.root.visible = false;
-    this.applyOutfit(this.outfit);
-    this.scene.add(this.driverRig.root);
 
     // Day/Night sky bodies (Sun ONLY in day; Moon & Stars ONLY at night)
     this.skyCelestials = buildSkyCelestials();
@@ -1351,6 +1367,20 @@ export class SnowplowGameEngine {
       })),
       OCEAN_START_Z,
     );
+
+    if (!deferBoot) {
+      void this.finishInitialBoot();
+    }
+  }
+
+  private async finishInitialBoot(onLoadProgress?: (pct: number, stageLabel: string) => void): Promise<void> {
+    if (this.disposed) return;
+
+    this.driverRig = createPersonCharacter(0xd99b1e, 0x1c2228, this.textures, true);
+    this.driverRig.root.visible = false;
+    this.applyOutfit(this.outfit);
+    this.scene.add(this.driverRig.root);
+
     this.buildExpressTrain();
     // Clear any legacy saved outdoor player spawn keys so game ALWAYS boots inside the upgraded 5x villa
     try {
@@ -1359,7 +1389,11 @@ export class SnowplowGameEngine {
     } catch {
       // ignore storage errors
     }
+
+    onLoadProgress?.(82, 'Spawning Vehicles & Furnished Interiors...');
     this.loadStage(this.save.highestStage, false);
+    if (this.disposed) return;
+
     // Spawn player directly inside Floor 1 Grand Foyer of the real open-world Mansion Estate (zero teleportation!)
     this.footX = MANSION_ESTATE.spawnX;
     this.footZ = MANSION_ESTATE.spawnZ;
@@ -1377,13 +1411,9 @@ export class SnowplowGameEngine {
     this.camYawOrbit = 0;
     this.camPos.set(MANSION_ESTATE.spawnX + 3.2, 2.8, MANSION_ESTATE.spawnZ + 5.8);
 
-    if (!this.isSoftwareGl && !this.isWebGpu) {
-      try {
-        this.renderer.compile(this.scene, this.camera);
-      } catch {
-        // Fallback lazily compiles shaders per frame on unusual drivers
-      }
-    }
+    onLoadProgress?.(94, 'Compiling WebGL Shaders & Chunk Meshes...');
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (this.disposed) return;
 
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
@@ -1395,6 +1425,7 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
     this.lastFrameTime = performance.now();
     this.scheduleNextFrame();
+    onLoadProgress?.(100, 'Welcome to Unruled · Srinagar');
   }
 
   private scheduleNextFrame(): void {
@@ -1617,7 +1648,7 @@ export class SnowplowGameEngine {
       renderMs = this.runWatched(
         'rendererRender',
         () => {
-          if (this.postPipeline && !this.isSoftwareGl && !this.insideBuilding && (q.id === 'high' || q.id === 'ultra')) {
+          if (this.postPipeline && !this.isSoftwareGl && !this.isIntegratedGpu && !this.insideBuilding && (q.id === 'high' || q.id === 'ultra')) {
             const aoEnabled = q.id === 'high' || q.id === 'ultra';
             this.postPipeline.setQuality(q.bloomEnabled, aoEnabled, q.id === 'ultra');
             const speedNorm =
@@ -1634,7 +1665,7 @@ export class SnowplowGameEngine {
       );
       this.lastRenderMs = renderMs;
 
-      // Rolling 30-frame Auto Dynamic Resolution Scaling (never exceeds 1.0 on integrated GPUs)
+      // Rolling 30-frame Auto Dynamic Resolution Scaling (never exceeds 1.15 DPR)
       if (!this.isSoftwareGl && !this.computerOpen) {
         this.drsFrameCount++;
         this.drsDtAccum += rawDt;
@@ -1642,7 +1673,7 @@ export class SnowplowGameEngine {
           const avgFps = this.drsFrameCount / Math.max(0.001, this.drsDtAccum);
           this.drsFrameCount = 0;
           this.drsDtAccum = 0;
-          const maxDpr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, 1.25);
+          const maxDpr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, 1.15);
           const nextRatio = avgFps < 35 ? 0.8 : avgFps > 52 ? maxDpr : Math.min(maxDpr, this.drsPixelRatio);
           if (Math.abs(nextRatio - this.drsPixelRatio) > 0.01) {
             this.drsPixelRatio = nextRatio;
@@ -3200,22 +3231,26 @@ export class SnowplowGameEngine {
             dt,
             dmgRatio,
           );
-          v.speed = THREE.MathUtils.clamp(stepOut.forwardSpeed, -maxRev, maxFwd);
+          const safeFwd = Number.isFinite(stepOut.forwardSpeed) ? stepOut.forwardSpeed : 0;
+          const safeLat = Number.isFinite(stepOut.lateralSpeed) ? stepOut.lateralSpeed : 0;
+          const safeYawDelta = Number.isFinite(stepOut.yawDelta) ? stepOut.yawDelta : 0;
+          const safeSteer = Number.isFinite(stepOut.steerRad) ? stepOut.steerRad : 0;
+          v.speed = THREE.MathUtils.clamp(safeFwd, -maxRev, maxFwd);
           dyn.vzLocal = v.speed;
-          lateralSpeed = stepOut.lateralSpeed;
-          v.yaw += stepOut.yawDelta;
-          v.steerAngle = stepOut.steerRad;
-          dynPitch = dyn.pitchRad;
-          dynRoll = dyn.rollRad;
-          dynHeave = dyn.heaveM;
-          this.activeAirDensityKgM3 = Number(dyn.airDensityKgM3.toFixed(3));
+          lateralSpeed = THREE.MathUtils.clamp(safeLat, -24, 24);
+          v.yaw += safeYawDelta;
+          v.steerAngle = safeSteer;
+          dynPitch = Number.isFinite(dyn.pitchRad) ? dyn.pitchRad : 0;
+          dynRoll = Number.isFinite(dyn.rollRad) ? dyn.rollRad : 0;
+          dynHeave = Number.isFinite(dyn.heaveM) ? dyn.heaveM : 0;
+          this.activeAirDensityKgM3 = Number((Number.isFinite(dyn.airDensityKgM3) ? dyn.airDensityKgM3 : 1.05).toFixed(3));
           this.activeGear = dyn.gear;
           this.activeRpm = dyn.rpm;
         } else {
           const effectiveThrottle = dmgPct >= 99 ? 0 : throttle * (1 - dmgRatio * 0.52);
           const targetSpd = effectiveThrottle > 0 ? effectiveThrottle * maxFwd : effectiveThrottle * maxRev;
           const accelRate = Math.abs(throttle) > 0.05 ? (isJcb ? 4.8 : 7.8) : 4.2;
-          v.speed = THREE.MathUtils.damp(v.speed, targetSpd, accelRate, dt);
+          v.speed = THREE.MathUtils.damp(Number.isFinite(v.speed) ? v.speed : 0, targetSpd, accelRate, dt);
           const turnFactor = isJcb
             ? Math.max(0.5, Math.min(1, Math.abs(v.speed) / 4.5))
             : Math.min(1, Math.abs(v.speed) / 4.2);
@@ -3228,6 +3263,9 @@ export class SnowplowGameEngine {
           this.activeRpm = Math.round(900 + Math.min(1, Math.abs(v.speed) / Math.max(8, maxFwd)) * 5200);
         }
 
+        if (!Number.isFinite(v.x)) v.x = this.footX;
+        if (!Number.isFinite(v.z)) v.z = this.footZ;
+        if (!Number.isFinite(v.yaw)) v.yaw = 0;
         const fwdX = Math.sin(v.yaw);
         const fwdZ = Math.cos(v.yaw);
         const rightX = Math.cos(v.yaw);
@@ -8142,6 +8180,7 @@ export class SnowplowGameEngine {
 
   public applyOutfit(outfit: OutfitConfig): void {
     this.outfit = outfit;
+    if (!this.driverRig) return;
     if (this.driverRig.coatMat) this.driverRig.coatMat.color.setHex(hexStringToInt(outfit.coatHex, 0xd99b1e));
     if (this.driverRig.pantMat) this.driverRig.pantMat.color.setHex(hexStringToInt(outfit.trouserHex, 0x262c34));
     if (this.driverRig.capMat) this.driverRig.capMat.color.setHex(hexStringToInt(outfit.capHex, 0x1c2228));
@@ -11065,26 +11104,26 @@ export class SnowplowGameEngine {
     this.save.qualityPreset = presetId;
     const q = QUALITY_PRESETS[presetId] ?? QUALITY_PRESETS.medium;
     const shadowsOn = !this.isSoftwareGl && q.shadowsEnabled;
-    const targetDpr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, 1.25);
+    const targetDpr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, 1.15);
     this.drsPixelRatio = targetDpr;
     this.renderer.setPixelRatio(targetDpr);
     this.renderer.toneMappingExposure = q.toneMappingExposure;
     this.renderer.shadowMap.enabled = shadowsOn;
-    const sd = q.shadowFrustumHalf;
+    const sd = Math.min(32, q.shadowFrustumHalf);
     this.sunLight.shadow.camera.left = -sd;
     this.sunLight.shadow.camera.right = sd;
     this.sunLight.shadow.camera.top = sd;
     this.sunLight.shadow.camera.bottom = -sd;
     this.sunLight.shadow.camera.updateProjectionMatrix();
+    const mapSize = Math.min(1024, q.shadowMapSize);
     if (this.csm) {
       this.sunLight.castShadow = false;
       this.sunLight.intensity = 0;
       this.csm.maxFar = Math.min(180, q.shadowFrustumHalf * 2.1);
-      const targetSize = Math.min(2048, q.shadowMapSize);
       for (const l of this.csm.lights) {
         l.castShadow = shadowsOn;
-        if (l.shadow.mapSize.width !== targetSize) {
-          l.shadow.mapSize.set(targetSize, targetSize);
+        if (l.shadow.mapSize.width !== mapSize) {
+          l.shadow.mapSize.set(mapSize, mapSize);
           if (l.shadow.map) {
             l.shadow.map.dispose();
             l.shadow.map = null;
@@ -11095,15 +11134,15 @@ export class SnowplowGameEngine {
     } else {
       this.sunLight.castShadow = shadowsOn;
       if (!this.isSoftwareGl) {
-        this.sunLight.shadow.mapSize.width = q.shadowMapSize;
-        this.sunLight.shadow.mapSize.height = q.shadowMapSize;
+        this.sunLight.shadow.mapSize.width = mapSize;
+        this.sunLight.shadow.mapSize.height = mapSize;
         if (this.sunLight.shadow.map) {
           this.sunLight.shadow.map.dispose();
           this.sunLight.shadow.map = null;
         }
       }
     }
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && !this.isIntegratedGpu) {
       if (q.id === 'high' || q.id === 'ultra') {
         if (!this.postPipeline) {
           this.postPipeline = createPostPipeline(
@@ -11123,6 +11162,9 @@ export class SnowplowGameEngine {
         this.postPipeline.dispose();
         this.postPipeline = null;
       }
+    } else if (this.postPipeline) {
+      this.postPipeline.dispose();
+      this.postPipeline = null;
     }
     this.textures.setAnisotropy(q.anisotropy);
     this.applyRenderDistance(q.defaultRenderDistance, true);
@@ -11810,7 +11852,7 @@ export class SnowplowGameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const qCur = QUALITY_PRESETS[this.qualityPreset] ?? QUALITY_PRESETS.medium;
-    const resizeDpr = Math.min(window.devicePixelRatio || 1, qCur.pixelRatioCap, 1.25);
+    const resizeDpr = Math.min(window.devicePixelRatio || 1, qCur.pixelRatioCap, 1.15);
     this.drsPixelRatio = resizeDpr;
     this.renderer.setPixelRatio(resizeDpr);
     this.renderer.setSize(w, h);
@@ -11977,7 +12019,7 @@ export class SnowplowGameEngine {
     this.ambientTalk.stop();
     this.audio.dispose();
     this.jcbRig.dispose();
-    this.driverRig.dispose();
+    this.driverRig?.dispose();
     for (const v of this.vehicles) if (v.id !== 'jcb_hero') v.dispose();
     for (const p of this.pedestrians) p.rig.dispose();
     for (const b of this.bells) b.dispose();

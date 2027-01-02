@@ -18,7 +18,7 @@ export interface Cc0AssetBundle {
 
 /**
  * Streams verified CC0 Poly Haven HDRI and PBR texture maps served locally
- * from /assets/cc0/ (downloaded from Poly Haven under CC0 1.0 Universal license).
+ * from ./assets/cc0/ (downloaded from Poly Haven under CC0 1.0 Universal license).
  * Gracefully falls back if a file fails to load so the game never blocks or errors.
  */
 export async function loadPolyHavenCc0Assets(
@@ -81,7 +81,7 @@ export async function loadPolyHavenCc0Assets(
   const loadHdr = () =>
     new Promise<THREE.WebGLRenderTarget | null>((resolve) => {
       rgbeLoader.load(
-        '/assets/cc0/sky_1k.hdr',
+        './assets/cc0/sky_1k.hdr',
         (hdrTex) => {
           try {
             hdrTex.mapping = THREE.EquirectangularReflectionMapping;
@@ -111,23 +111,23 @@ export async function loadPolyHavenCc0Assets(
   if (await waitAndCheck(2800)) return bundle;
   await loadHdr();
   if (await waitAndCheck(700)) return bundle;
-  bundle.brickDiff = await loadTex('/assets/cc0/red_brick_diff_1k.jpg', true, 2, 2);
+  bundle.brickDiff = await loadTex('./assets/cc0/red_brick_diff_1k.jpg', true, 2, 2);
   if (await waitAndCheck(700)) return bundle;
-  bundle.brickNor = await loadTex('/assets/cc0/red_brick_nor_1k.jpg', false, 2, 2);
+  bundle.brickNor = await loadTex('./assets/cc0/red_brick_nor_1k.jpg', false, 2, 2);
   if (await waitAndCheck(700)) return bundle;
-  bundle.brickRough = await loadTex('/assets/cc0/red_brick_rough_1k.jpg', false, 2, 2);
+  bundle.brickRough = await loadTex('./assets/cc0/red_brick_rough_1k.jpg', false, 2, 2);
   if (await waitAndCheck(700)) return bundle;
-  bundle.dirtDiff = await loadTex('/assets/cc0/dirt_diff_1k.jpg', true, 8, 8);
+  bundle.dirtDiff = await loadTex('./assets/cc0/dirt_diff_1k.jpg', true, 8, 8);
   if (await waitAndCheck(700)) return bundle;
-  bundle.dirtNor = await loadTex('/assets/cc0/dirt_nor_1k.jpg', false, 8, 8);
+  bundle.dirtNor = await loadTex('./assets/cc0/dirt_nor_1k.jpg', false, 8, 8);
   if (await waitAndCheck(700)) return bundle;
-  bundle.pavingDiff = await loadTex('/assets/cc0/paving_stones_diff_1k.jpg', true, 14, 1.8);
+  bundle.pavingDiff = await loadTex('./assets/cc0/paving_stones_diff_1k.jpg', true, 14, 1.8);
   if (await waitAndCheck(700)) return bundle;
-  bundle.pavingNor = await loadTex('/assets/cc0/paving_stones_nor_1k.jpg', false, 14, 1.8);
+  bundle.pavingNor = await loadTex('./assets/cc0/paving_stones_nor_1k.jpg', false, 14, 1.8);
   if (await waitAndCheck(700)) return bundle;
-  bundle.pavingRough = await loadTex('/assets/cc0/paving_stones_rough_1k.jpg', false, 14, 1.8);
+  bundle.pavingRough = await loadTex('./assets/cc0/paving_stones_rough_1k.jpg', false, 14, 1.8);
   if (await waitAndCheck(700)) return bundle;
-  bundle.barkNor = await loadTex('/assets/cc0/tree_bark_nor_1k.jpg', false, 2, 3);
+  bundle.barkNor = await loadTex('./assets/cc0/tree_bark_nor_1k.jpg', false, 2, 3);
 
   return bundle;
 }
@@ -165,8 +165,8 @@ export function loadMixamoCompatibleGltf(url: string, targetHeightM = 1.72): Pro
         root.traverse((child) => {
           if ((child as THREE.Mesh).isMesh) {
             const m = child as THREE.Mesh;
-            m.castShadow = true;
-            m.receiveShadow = true;
+            m.castShadow = false;
+            m.receiveShadow = false;
             const mat = m.material as THREE.MeshStandardMaterial | undefined;
             if (mat && 'envMapIntensity' in mat) {
               mat.envMapIntensity = 0.85;

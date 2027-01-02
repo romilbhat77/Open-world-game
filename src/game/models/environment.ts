@@ -356,7 +356,7 @@ export function buildVillageProps(
 
     const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(4.3, 0.42, 3.5)), stoneBaseMat);
     plinth.position.y = 0.21;
-    plinth.castShadow = true;
+    plinth.castShadow = false;
     plinth.receiveShadow = true;
     cabin.add(plinth);
 
@@ -387,7 +387,7 @@ export function buildVillageProps(
       const aw = new THREE.Mesh(track(new THREE.BoxGeometry(3.6, 0.14, 1.05)), awMat);
       aw.position.set(0, 1.95, 2.02);
       aw.rotation.x = 0.28;
-      aw.castShadow = true;
+      aw.castShadow = false;
       cabin.add(aw);
     }
 
@@ -445,7 +445,7 @@ export function buildVillageProps(
     // Brick chimney + snow lip
     const chimney = new THREE.Mesh(track(new THREE.BoxGeometry(0.66, 1.55, 0.66)), brickMat);
     chimney.position.set(1.05, roofBaseY + 1.15, -0.6);
-    chimney.castShadow = true;
+    chimney.castShadow = false;
     cabin.add(chimney);
     const chimCap = new THREE.Mesh(track(new THREE.BoxGeometry(0.82, 0.18, 0.82)), snowCapMat);
     chimCap.position.set(1.05, roofBaseY + 1.98, -0.6);
@@ -488,7 +488,7 @@ export function buildVillageProps(
     const kiosk = new THREE.Group();
     const base = new THREE.Mesh(track(new THREE.CylinderGeometry(2.6, 2.9, 0.44, 8)), stoneBaseMat);
     base.position.y = 0.22;
-    base.castShadow = true;
+    base.castShadow = false;
     base.receiveShadow = true;
     kiosk.add(base);
 
@@ -506,7 +506,7 @@ export function buildVillageProps(
       const a = (i / 6) * Math.PI * 2;
       const p = new THREE.Mesh(postGeo, woodDarkMat);
       p.position.set(Math.cos(a) * 1.78, 1.6, Math.sin(a) * 1.78);
-      p.castShadow = true;
+      p.castShadow = false;
       kiosk.add(p);
     }
 
@@ -515,7 +515,7 @@ export function buildVillageProps(
       track(new THREE.MeshStandardMaterial({ color: 0x963b33, roughness: 0.72 })),
     );
     kRoof.position.y = 3.25;
-    kRoof.castShadow = true;
+    kRoof.castShadow = false;
     kiosk.add(kRoof);
     const kSnow = new THREE.Mesh(track(new THREE.ConeGeometry(2.55, 0.78, 8)), snowCapMat);
     kSnow.position.y = 3.82;
@@ -578,15 +578,15 @@ export function buildVillageProps(
     const s = sm.scale ?? 1;
     const b1 = new THREE.Mesh(track(new THREE.SphereGeometry(0.46, 12, 10)), snowCapMat);
     b1.position.y = 0.42;
-    b1.castShadow = true;
+    b1.castShadow = false;
     man.add(b1);
     const b2 = new THREE.Mesh(track(new THREE.SphereGeometry(0.34, 12, 10)), snowCapMat);
     b2.position.y = 0.96;
-    b2.castShadow = true;
+    b2.castShadow = false;
     man.add(b2);
     const b3 = new THREE.Mesh(track(new THREE.SphereGeometry(0.24, 12, 10)), snowCapMat);
     b3.position.y = 1.4;
-    b3.castShadow = true;
+    b3.castShadow = false;
     man.add(b3);
 
     const scarf = new THREE.Mesh(track(new THREE.TorusGeometry(0.22, 0.055, 8, 14)), scarfMat);
@@ -680,8 +680,8 @@ export function buildVillageProps(
     boughs1.setColorAt(i, color);
     boughs2.setColorAt(i, color);
   }
-  boughs1.castShadow = true;
-  boughs2.castShadow = true;
+  boughs1.castShadow = false;
+  boughs2.castShadow = false;
   boughs1.receiveShadow = true;
   boughs2.receiveShadow = true;
   trunks.computeBoundingSphere();

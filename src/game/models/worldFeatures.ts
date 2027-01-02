@@ -433,7 +433,7 @@ export function buildTollPlazas(): TollPlazaSystem {
     // Overhead canopy roof across full highway width
     const canopy = new THREE.Mesh(track(new THREE.BoxGeometry(7.6, 1.1, 21.5)), roofMat);
     canopy.position.set(0, 6.2, 0);
-    canopy.castShadow = true;
+    canopy.castShadow = false;
     const trim = new THREE.Mesh(track(new THREE.BoxGeometry(7.9, 0.36, 21.8)), stripeMat);
     trim.position.set(0, 5.55, 0);
 
@@ -442,7 +442,7 @@ export function buildTollPlazas(): TollPlazaSystem {
     for (const bz of [-8.8, 8.8]) {
       const booth = new THREE.Mesh(boothGeo, boothMat);
       booth.position.set(0, 1.5, bz);
-      booth.castShadow = true;
+      booth.castShadow = false;
       pg.add(booth);
       const pillar = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 5.6, 0.65)), pillarMat);
       pillar.position.set(0, 2.8, bz);
@@ -588,7 +588,7 @@ export function buildJungleWildlife(): JungleWildlifeSystem {
 
     const torso = new THREE.Mesh(track(new THREE.BoxGeometry(specs.w, specs.h, specs.len)), bodyMat);
     torso.position.y = specs.legH + specs.h * 0.42;
-    torso.castShadow = true;
+    torso.castShadow = false;
     ag.add(torso);
 
     const head = new THREE.Mesh(
@@ -596,7 +596,7 @@ export function buildJungleWildlife(): JungleWildlifeSystem {
       bodyMat,
     );
     head.position.set(0, specs.legH + specs.h * 0.78, specs.len * 0.56);
-    head.castShadow = true;
+    head.castShadow = false;
     ag.add(head);
 
     if (kind === 'deer') {
@@ -642,7 +642,7 @@ export function buildJungleWildlife(): JungleWildlifeSystem {
     ]) {
       const lm = new THREE.Mesh(legGeo, legMat);
       lm.position.set(lx, specs.legH, lz);
-      lm.castShadow = true;
+      lm.castShadow = false;
       ag.add(lm);
       legs.push(lm);
     }

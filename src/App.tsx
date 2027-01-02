@@ -5,6 +5,7 @@ import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { GamePhone } from './components/GamePhone';
 import { LibraryReaderModal } from './components/LibraryReaderModal';
+import { LoadingScreen } from './components/LoadingScreen';
 import { NpcChatModal } from './components/NpcChatModal';
 import { QualitySettingsModal } from './components/QualitySettingsModal';
 import { ShopMenuModal } from './components/ShopMenuModal';
@@ -203,6 +204,11 @@ export default function App() {
   const engineRef = useRef<SnowplowGameEngine | null>(null);
   const [snap, setSnap] = useState<HudSnapshot>(createInitialSnapshot);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [loadProgress, setLoadProgress] = useState<{ pct: number; stage: string }>({
+    pct: 2,
+    stage: 'Initializing Unruled Engine...',
+  });
+  const [engineReady, setEngineReady] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [phoneReq, setPhoneReq] = useState<{ app: 'maps' | 'home'; seq: number } | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -274,9 +280,20 @@ export default function App() {
 
     let engine: SnowplowGameEngine | null = null;
     let cancelled = false;
-    void SnowplowGameEngine.create(container, (next) => {
-      if (!cancelled) setSnap(next);
-    })
+    void SnowplowGameEngine.create(
+      container,
+      (next) => {
+        if (!cancelled) setSnap(next);
+      },
+      (pct, stage) => {
+        if (!cancelled) {
+          setLoadProgress((prev) => ({
+            pct: Math.max(prev.pct, pct),
+            stage,
+          }));
+        }
+      },
+    )
       .then((instance) => {
         if (cancelled) {
           instance.dispose();
@@ -292,6 +309,8 @@ export default function App() {
         });
         engine.applyOutfit(loadOutfit());
         engineRef.current = engine;
+        setLoadProgress({ pct: 100, stage: 'Welcome to Unruled · Srinagar' });
+        setEngineReady(true);
       })
       .catch(() => {
         if (!cancelled) setBootError('Unable to start the 3D scene on this device.');
@@ -342,6 +361,14 @@ export default function App() {
     <main className="relative h-screen w-screen overflow-hidden bg-[#16222c]">
       {/* Isolated WebGL canvas mount — sibling overlays never unmount the renderer */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
+
+      {!bootError && (
+        <LoadingScreen
+          progress={loadProgress.pct}
+          stageLabel={loadProgress.stage}
+          ready={engineReady}
+        />
+      )}
 
       {bootError && (
         <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#16222c] p-6 text-center text-[#f4efe6]">

@@ -2228,7 +2228,7 @@ export function buildBuildingInterior(
     // Asynchronously pull real imported oak tree clones from public/assets/models/oak_forest_-_256_trees_pack_low-poly.glb
     let disposedVilla = false;
     void modelAssetCache
-      .loadCachedGlbGroup('/assets/models/oak_forest_-_256_trees_pack_low-poly.glb')
+      .loadCachedGlbGroup('./assets/models/oak_forest_-_256_trees_pack_low-poly.glb')
       .then((packRoot) => {
         if (disposedVilla) return;
         const candidates: THREE.Object3D[] = [];

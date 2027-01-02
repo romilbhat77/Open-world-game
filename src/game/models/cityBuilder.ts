@@ -2860,7 +2860,7 @@ export function buildKashmirCity(
   const mergedCityGeos = mergeStaticByMaterial(group, {
     sectorSize: 160,
     skipRoots: dynamicRoots,
-    shadowRadiusThreshold: 1.35,
+    shadowRadiusThreshold: 2.4,
     namePrefix: 'city_static',
   });
   for (const mg of mergedCityGeos) disposables.push(mg);

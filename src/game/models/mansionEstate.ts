@@ -191,7 +191,7 @@ function buildEstateHorseMesh(
   const barrel = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.42, 1.15, 6, 14)), coatMat);
   barrel.rotation.x = Math.PI / 2;
   barrel.position.set(0, 1.36, 0);
-  barrel.castShadow = true;
+  barrel.castShadow = false;
   g.add(barrel);
 
   const chest = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.44, 12, 10)), coatMat);

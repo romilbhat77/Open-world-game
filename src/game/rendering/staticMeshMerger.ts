@@ -24,7 +24,7 @@ const _relMatrix = new THREE.Matrix4();
  * Returns true if a mesh is a thin pole, wire, railing, trim, or small prop
  * whose castShadow should be disabled for crisp, fast Intel-safe shadows.
  */
-export function isThinOrSmallProp(mesh: THREE.Mesh, radiusThreshold = 1.2): boolean {
+export function isThinOrSmallProp(mesh: THREE.Mesh, radiusThreshold = 2.4): boolean {
   const geo = mesh.geometry;
   if (!geo) return true;
   if (!geo.boundingSphere) geo.computeBoundingSphere();
@@ -82,7 +82,7 @@ export function mergeStaticByMaterial(
   const sectorSize = options.sectorSize ?? 140;
   const skipRoots = options.skipRoots;
   const skipMaterials = options.skipMaterials;
-  const shadowRadiusThreshold = options.shadowRadiusThreshold ?? 1.25;
+  const shadowRadiusThreshold = options.shadowRadiusThreshold ?? 2.4;
   const namePrefix = options.namePrefix ?? 'merged_static';
 
   root.updateMatrixWorld(true);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { VehicleKind } from '../types';
 
@@ -18,61 +19,61 @@ export interface VehicleAssetSpec {
 
 export const ALL_VEHICLE_SPECS: VehicleAssetSpec[] = [
   // Cycles (~1.8m)
-  { fileName: 'pf_city-bicycle-5b67d1.glb', url: '/assets/vehicles/pf_city-bicycle-5b67d1.glb', physicsClass: 'cycle', targetLength: 1.8, displayName: 'City Bicycle', kindEquivalent: 'scooter' },
-  { fileName: 'pf_flower-bicycle-284d0e.glb', url: '/assets/vehicles/pf_flower-bicycle-284d0e.glb', physicsClass: 'cycle', targetLength: 1.8, displayName: 'Flower Cruiser', kindEquivalent: 'scooter' },
-  { fileName: 'pf_food-delivery-bicycle-d5761f.glb', url: '/assets/vehicles/pf_food-delivery-bicycle-d5761f.glb', physicsClass: 'cycle', targetLength: 1.8, displayName: 'Delivery Cycle', kindEquivalent: 'scooter' },
-  { fileName: 'pf_kid-s-bmx-bike-cec43e.glb', url: '/assets/vehicles/pf_kid-s-bmx-bike-cec43e.glb', physicsClass: 'cycle', targetLength: 1.6, displayName: 'BMX Sport Bike', kindEquivalent: 'scooter' },
-  { fileName: 'pf_amsterdam-bakfiets-cargo-bike-2e7a88.glb', url: '/assets/vehicles/pf_amsterdam-bakfiets-cargo-bike-2e7a88.glb', physicsClass: 'cycle', targetLength: 2.2, displayName: 'Cargo Trike', kindEquivalent: 'scooter' },
+  { fileName: 'pf_city-bicycle-5b67d1.glb', url: './assets/vehicles/pf_city-bicycle-5b67d1.glb', physicsClass: 'cycle', targetLength: 1.8, displayName: 'City Bicycle', kindEquivalent: 'scooter' },
+  { fileName: 'pf_flower-bicycle-284d0e.glb', url: './assets/vehicles/pf_flower-bicycle-284d0e.glb', physicsClass: 'cycle', targetLength: 1.8, displayName: 'Flower Cruiser', kindEquivalent: 'scooter' },
+  { fileName: 'pf_food-delivery-bicycle-d5761f.glb', url: './assets/vehicles/pf_food-delivery-bicycle-d5761f.glb', physicsClass: 'cycle', targetLength: 1.8, displayName: 'Delivery Cycle', kindEquivalent: 'scooter' },
+  { fileName: 'pf_kid-s-bmx-bike-cec43e.glb', url: './assets/vehicles/pf_kid-s-bmx-bike-cec43e.glb', physicsClass: 'cycle', targetLength: 1.6, displayName: 'BMX Sport Bike', kindEquivalent: 'scooter' },
+  { fileName: 'pf_amsterdam-bakfiets-cargo-bike-2e7a88.glb', url: './assets/vehicles/pf_amsterdam-bakfiets-cargo-bike-2e7a88.glb', physicsClass: 'cycle', targetLength: 2.2, displayName: 'Cargo Trike', kindEquivalent: 'scooter' },
 
   // Scooters (~1.9m)
-  { fileName: 'pf_classic-italian-scooter-1960s-f41fe3.glb', url: '/assets/vehicles/pf_classic-italian-scooter-1960s-f41fe3.glb', physicsClass: 'scooter', targetLength: 1.9, displayName: 'Chetak Classic Scooter', kindEquivalent: 'scooter' },
-  { fileName: 'pf_delivery-moped-1aa2ce.glb', url: '/assets/vehicles/pf_delivery-moped-1aa2ce.glb', physicsClass: 'scooter', targetLength: 1.9, displayName: 'Swiggy Delivery Moped', kindEquivalent: 'scooter' },
-  { fileName: 'pf_hover-scooter-c9d027.glb', url: '/assets/vehicles/pf_hover-scooter-c9d027.glb', physicsClass: 'scooter', targetLength: 1.8, displayName: 'Ather Electric Scooter', kindEquivalent: 'scooter' },
-  { fileName: 'pf_parked-electric-moped-eeb1e5.glb', url: '/assets/vehicles/pf_parked-electric-moped-eeb1e5.glb', physicsClass: 'scooter', targetLength: 1.85, displayName: 'Ola S1 Pro Electric', kindEquivalent: 'scooter' },
+  { fileName: 'pf_classic-italian-scooter-1960s-f41fe3.glb', url: './assets/vehicles/pf_classic-italian-scooter-1960s-f41fe3.glb', physicsClass: 'scooter', targetLength: 1.9, displayName: 'Chetak Classic Scooter', kindEquivalent: 'scooter' },
+  { fileName: 'pf_delivery-moped-1aa2ce.glb', url: './assets/vehicles/pf_delivery-moped-1aa2ce.glb', physicsClass: 'scooter', targetLength: 1.9, displayName: 'Swiggy Delivery Moped', kindEquivalent: 'scooter' },
+  { fileName: 'pf_hover-scooter-c9d027.glb', url: './assets/vehicles/pf_hover-scooter-c9d027.glb', physicsClass: 'scooter', targetLength: 1.8, displayName: 'Ather Electric Scooter', kindEquivalent: 'scooter' },
+  { fileName: 'pf_parked-electric-moped-eeb1e5.glb', url: './assets/vehicles/pf_parked-electric-moped-eeb1e5.glb', physicsClass: 'scooter', targetLength: 1.85, displayName: 'Ola S1 Pro Electric', kindEquivalent: 'scooter' },
 
   // Motorcycles (~2.1m)
-  { fileName: 'pf_touring-motorcycle-3b1ad3.glb', url: '/assets/vehicles/pf_touring-motorcycle-3b1ad3.glb', physicsClass: 'motorcycle', targetLength: 2.2, displayName: 'Royal Enfield Classic 350', kindEquivalent: 'motorbike' },
-  { fileName: 'pf_motorcycle-and-sidecar-7d39b8.glb', url: '/assets/vehicles/pf_motorcycle-and-sidecar-7d39b8.glb', physicsClass: 'motorcycle', targetLength: 2.3, displayName: 'Sidecar Cruiser', kindEquivalent: 'motorbike' },
-  { fileName: 'pf_manila-motorcycle-tricycle-b241d1.glb', url: '/assets/vehicles/pf_manila-motorcycle-tricycle-b241d1.glb', physicsClass: 'motorcycle', targetLength: 2.4, displayName: 'Indian Auto-Rickshaw', kindEquivalent: 'motorbike' },
+  { fileName: 'pf_touring-motorcycle-3b1ad3.glb', url: './assets/vehicles/pf_touring-motorcycle-3b1ad3.glb', physicsClass: 'motorcycle', targetLength: 2.2, displayName: 'Royal Enfield Classic 350', kindEquivalent: 'motorbike' },
+  { fileName: 'pf_motorcycle-and-sidecar-7d39b8.glb', url: './assets/vehicles/pf_motorcycle-and-sidecar-7d39b8.glb', physicsClass: 'motorcycle', targetLength: 2.3, displayName: 'Sidecar Cruiser', kindEquivalent: 'motorbike' },
+  { fileName: 'pf_manila-motorcycle-tricycle-b241d1.glb', url: './assets/vehicles/pf_manila-motorcycle-tricycle-b241d1.glb', physicsClass: 'motorcycle', targetLength: 2.4, displayName: 'Indian Auto-Rickshaw', kindEquivalent: 'motorbike' },
 
   // Luxury & Street Cars (~4.6m)
-  { fileName: 'car_ferrari_supercar.glb', url: '/assets/vehicles/car_ferrari_supercar.glb', physicsClass: 'car', targetLength: 4.6, displayName: 'Ferrari F8 Supercar', kindEquivalent: 'audi' },
-  { fileName: 'car_luxury_concept.glb', url: '/assets/vehicles/car_luxury_concept.glb', physicsClass: 'car', targetLength: 4.8, displayName: 'Mercedes Vision Concept', kindEquivalent: 'mercedes' },
-  { fileName: 'car_classic_coupe.glb', url: '/assets/vehicles/car_classic_coupe.glb', physicsClass: 'car', targetLength: 4.6, displayName: 'BMW M8 Gran Coupe', kindEquivalent: 'bmw' },
-  { fileName: 'suv_luxury_patrol.glb', url: '/assets/vehicles/suv_luxury_patrol.glb', physicsClass: 'car', targetLength: 4.9, displayName: 'Mahindra Scorpio SUV', kindEquivalent: 'suv' },
-  { fileName: 'pf_police-cruiser-a2d25e.glb', url: '/assets/vehicles/pf_police-cruiser-a2d25e.glb', physicsClass: 'car', targetLength: 4.85, displayName: 'Police Patrol Interceptor', kindEquivalent: 'sedan' },
-  { fileName: 'pf_police-patrol-car-1ad7b3.glb', url: '/assets/vehicles/pf_police-patrol-car-1ad7b3.glb', physicsClass: 'car', targetLength: 4.85, displayName: 'Highway Police Cruiser', kindEquivalent: 'sedan' },
-  { fileName: 'pf_amsterdam-black-taxi-4483ef.glb', url: '/assets/vehicles/pf_amsterdam-black-taxi-4483ef.glb', physicsClass: 'car', targetLength: 4.75, displayName: 'City Black Taxi', kindEquivalent: 'taxi' },
-  { fileName: 'pf_berlin-ivory-taxi-8b5577.glb', url: '/assets/vehicles/pf_berlin-ivory-taxi-8b5577.glb', physicsClass: 'car', targetLength: 4.75, displayName: 'Airport Yellow Taxi', kindEquivalent: 'taxi' },
-  { fileName: 'pf_boxy-sedan-70s-7d55f7.glb', url: '/assets/vehicles/pf_boxy-sedan-70s-7d55f7.glb', physicsClass: 'car', targetLength: 4.65, displayName: 'Ambassador Classic Sedan', kindEquivalent: 'sedan' },
-  { fileName: 'pf_family-crossover-suv-42027f.glb', url: '/assets/vehicles/pf_family-crossover-suv-42027f.glb', physicsClass: 'car', targetLength: 4.65, displayName: 'Tata Safari SUV', kindEquivalent: 'suv' },
-  { fileName: 'pf_rounded-1950s-sedan-and-3c5eb8.glb', url: '/assets/vehicles/pf_rounded-1950s-sedan-and-3c5eb8.glb', physicsClass: 'car', targetLength: 4.7, displayName: 'Premier Padmini Vintage', kindEquivalent: 'sedan' },
-  { fileName: 'pf_wedge-coupe-80s-9f8b5e.glb', url: '/assets/vehicles/pf_wedge-coupe-80s-9f8b5e.glb', physicsClass: 'car', targetLength: 4.55, displayName: 'Sports Wedge Coupe', kindEquivalent: 'sedan' },
-  { fileName: 'pf_wheeled-city-coupe-5c381e.glb', url: '/assets/vehicles/pf_wheeled-city-coupe-5c381e.glb', physicsClass: 'car', targetLength: 4.4, displayName: 'Maruti Swift City Coupe', kindEquivalent: 'sedan' },
-  { fileName: 'pf_camper-trailer-b2f706.glb', url: '/assets/vehicles/pf_camper-trailer-b2f706.glb', physicsClass: 'car', targetLength: 4.6, displayName: 'Overland Camper', kindEquivalent: 'pickup' },
+  { fileName: 'car_ferrari_supercar.glb', url: './assets/vehicles/car_ferrari_supercar.glb', physicsClass: 'car', targetLength: 4.6, displayName: 'Ferrari F8 Supercar', kindEquivalent: 'audi' },
+  { fileName: 'car_luxury_concept.glb', url: './assets/vehicles/car_luxury_concept.glb', physicsClass: 'car', targetLength: 4.8, displayName: 'Mercedes Vision Concept', kindEquivalent: 'mercedes' },
+  { fileName: 'car_classic_coupe.glb', url: './assets/vehicles/car_classic_coupe.glb', physicsClass: 'car', targetLength: 4.6, displayName: 'BMW M8 Gran Coupe', kindEquivalent: 'bmw' },
+  { fileName: 'suv_luxury_patrol.glb', url: './assets/vehicles/suv_luxury_patrol.glb', physicsClass: 'car', targetLength: 4.9, displayName: 'Mahindra Scorpio SUV', kindEquivalent: 'suv' },
+  { fileName: 'pf_police-cruiser-a2d25e.glb', url: './assets/vehicles/pf_police-cruiser-a2d25e.glb', physicsClass: 'car', targetLength: 4.85, displayName: 'Police Patrol Interceptor', kindEquivalent: 'sedan' },
+  { fileName: 'pf_police-patrol-car-1ad7b3.glb', url: './assets/vehicles/pf_police-patrol-car-1ad7b3.glb', physicsClass: 'car', targetLength: 4.85, displayName: 'Highway Police Cruiser', kindEquivalent: 'sedan' },
+  { fileName: 'pf_amsterdam-black-taxi-4483ef.glb', url: './assets/vehicles/pf_amsterdam-black-taxi-4483ef.glb', physicsClass: 'car', targetLength: 4.75, displayName: 'City Black Taxi', kindEquivalent: 'taxi' },
+  { fileName: 'pf_berlin-ivory-taxi-8b5577.glb', url: './assets/vehicles/pf_berlin-ivory-taxi-8b5577.glb', physicsClass: 'car', targetLength: 4.75, displayName: 'Airport Yellow Taxi', kindEquivalent: 'taxi' },
+  { fileName: 'pf_boxy-sedan-70s-7d55f7.glb', url: './assets/vehicles/pf_boxy-sedan-70s-7d55f7.glb', physicsClass: 'car', targetLength: 4.65, displayName: 'Ambassador Classic Sedan', kindEquivalent: 'sedan' },
+  { fileName: 'pf_family-crossover-suv-42027f.glb', url: './assets/vehicles/pf_family-crossover-suv-42027f.glb', physicsClass: 'car', targetLength: 4.65, displayName: 'Tata Safari SUV', kindEquivalent: 'suv' },
+  { fileName: 'pf_rounded-1950s-sedan-and-3c5eb8.glb', url: './assets/vehicles/pf_rounded-1950s-sedan-and-3c5eb8.glb', physicsClass: 'car', targetLength: 4.7, displayName: 'Premier Padmini Vintage', kindEquivalent: 'sedan' },
+  { fileName: 'pf_wedge-coupe-80s-9f8b5e.glb', url: './assets/vehicles/pf_wedge-coupe-80s-9f8b5e.glb', physicsClass: 'car', targetLength: 4.55, displayName: 'Sports Wedge Coupe', kindEquivalent: 'sedan' },
+  { fileName: 'pf_wheeled-city-coupe-5c381e.glb', url: './assets/vehicles/pf_wheeled-city-coupe-5c381e.glb', physicsClass: 'car', targetLength: 4.4, displayName: 'Maruti Swift City Coupe', kindEquivalent: 'sedan' },
+  { fileName: 'pf_camper-trailer-b2f706.glb', url: './assets/vehicles/pf_camper-trailer-b2f706.glb', physicsClass: 'car', targetLength: 4.6, displayName: 'Overland Camper', kindEquivalent: 'pickup' },
 
   // Heavy Trucks, Buses & Transit (~7.5m - 14m)
-  { fileName: 'truck_heavy_delivery.glb', url: '/assets/vehicles/truck_heavy_delivery.glb', physicsClass: 'heavy', targetLength: 7.8, displayName: 'Tata 1613 Heavy Truck', kindEquivalent: 'dump_truck' },
-  { fileName: 'pf_apron-passenger-bus-c46aef.glb', url: '/assets/vehicles/pf_apron-passenger-bus-c46aef.glb', physicsClass: 'heavy', targetLength: 12.8, displayName: 'Air India Airport Shuttle Bus', kindEquivalent: 'bus' },
-  { fileName: 'pf_amsterdam-electric-city-bus-d3fa94.glb', url: '/assets/vehicles/pf_amsterdam-electric-city-bus-d3fa94.glb', physicsClass: 'heavy', targetLength: 12.2, displayName: 'DTC Electric Metro Bus', kindEquivalent: 'bus' },
-  { fileName: 'pf_ambulance-van-29919a.glb', url: '/assets/vehicles/pf_ambulance-van-29919a.glb', physicsClass: 'heavy', targetLength: 6.2, displayName: '108 Emergency Ambulance', kindEquivalent: 'ambulance' },
-  { fileName: 'pf_black-hire-minivan-7994f2.glb', url: '/assets/vehicles/pf_black-hire-minivan-7994f2.glb', physicsClass: 'heavy', targetLength: 5.6, displayName: 'Toyota Innova Tourist Van', kindEquivalent: 'van' },
-  { fileName: 'pf_boxy-delivery-van-a3ceae.glb', url: '/assets/vehicles/pf_boxy-delivery-van-a3ceae.glb', physicsClass: 'heavy', targetLength: 6.2, displayName: 'Tata Matador Express Van', kindEquivalent: 'matador' },
-  { fileName: 'pf_camper-van-8d10e2.glb', url: '/assets/vehicles/pf_camper-van-8d10e2.glb', physicsClass: 'heavy', targetLength: 5.8, displayName: 'Force Traveler Expedition Van', kindEquivalent: 'van' },
-  { fileName: 'pf_beijing-subway-train-car-dfc958.glb', url: '/assets/vehicles/pf_beijing-subway-train-car-dfc958.glb', physicsClass: 'heavy', targetLength: 19.0, displayName: 'Vande Bharat Express Coach', kindEquivalent: 'bus' },
-  { fileName: 'pf_berlin-s-bahn-train-4a453a.glb', url: '/assets/vehicles/pf_berlin-s-bahn-train-4a453a.glb', physicsClass: 'heavy', targetLength: 18.5, displayName: 'Indian Railways Express Coach', kindEquivalent: 'bus' },
-  { fileName: 'pf_brake-coach-f83456.glb', url: '/assets/vehicles/pf_brake-coach-f83456.glb', physicsClass: 'heavy', targetLength: 18.0, displayName: 'Northern Railways Guard Coach', kindEquivalent: 'bus' },
-  { fileName: 'pf_city-tram-0d092d.glb', url: '/assets/vehicles/pf_city-tram-0d092d.glb', physicsClass: 'heavy', targetLength: 9.5, displayName: 'Kolkata Heritage Tram', kindEquivalent: 'bus' },
-  { fileName: 'pf_istanbul-t1-street-tram-ec54fa.glb', url: '/assets/vehicles/pf_istanbul-t1-street-tram-ec54fa.glb', physicsClass: 'heavy', targetLength: 18.0, displayName: 'Metro Light Rail Transit', kindEquivalent: 'bus' },
-  { fileName: 'pf_stagecoach-94db88.glb', url: '/assets/vehicles/pf_stagecoach-94db88.glb', physicsClass: 'heavy', targetLength: 4.8, displayName: 'Heritage Regal Carriage', kindEquivalent: 'pickup' },
-  { fileName: 'milk_truck.glb', url: '/assets/models/milk_truck.glb', physicsClass: 'heavy', targetLength: 7.2, displayName: 'Amul Dairy Tanker Truck', kindEquivalent: 'concrete_mixer' },
+  { fileName: 'truck_heavy_delivery.glb', url: './assets/vehicles/truck_heavy_delivery.glb', physicsClass: 'heavy', targetLength: 7.8, displayName: 'Tata 1613 Heavy Truck', kindEquivalent: 'dump_truck' },
+  { fileName: 'pf_apron-passenger-bus-c46aef.glb', url: './assets/vehicles/pf_apron-passenger-bus-c46aef.glb', physicsClass: 'heavy', targetLength: 12.8, displayName: 'Air India Airport Shuttle Bus', kindEquivalent: 'bus' },
+  { fileName: 'pf_amsterdam-electric-city-bus-d3fa94.glb', url: './assets/vehicles/pf_amsterdam-electric-city-bus-d3fa94.glb', physicsClass: 'heavy', targetLength: 12.2, displayName: 'DTC Electric Metro Bus', kindEquivalent: 'bus' },
+  { fileName: 'pf_ambulance-van-29919a.glb', url: './assets/vehicles/pf_ambulance-van-29919a.glb', physicsClass: 'heavy', targetLength: 6.2, displayName: '108 Emergency Ambulance', kindEquivalent: 'ambulance' },
+  { fileName: 'pf_black-hire-minivan-7994f2.glb', url: './assets/vehicles/pf_black-hire-minivan-7994f2.glb', physicsClass: 'heavy', targetLength: 5.6, displayName: 'Toyota Innova Tourist Van', kindEquivalent: 'van' },
+  { fileName: 'pf_boxy-delivery-van-a3ceae.glb', url: './assets/vehicles/pf_boxy-delivery-van-a3ceae.glb', physicsClass: 'heavy', targetLength: 6.2, displayName: 'Tata Matador Express Van', kindEquivalent: 'matador' },
+  { fileName: 'pf_camper-van-8d10e2.glb', url: './assets/vehicles/pf_camper-van-8d10e2.glb', physicsClass: 'heavy', targetLength: 5.8, displayName: 'Force Traveler Expedition Van', kindEquivalent: 'van' },
+  { fileName: 'pf_beijing-subway-train-car-dfc958.glb', url: './assets/vehicles/pf_beijing-subway-train-car-dfc958.glb', physicsClass: 'heavy', targetLength: 19.0, displayName: 'Vande Bharat Express Coach', kindEquivalent: 'bus' },
+  { fileName: 'pf_berlin-s-bahn-train-4a453a.glb', url: './assets/vehicles/pf_berlin-s-bahn-train-4a453a.glb', physicsClass: 'heavy', targetLength: 18.5, displayName: 'Indian Railways Express Coach', kindEquivalent: 'bus' },
+  { fileName: 'pf_brake-coach-f83456.glb', url: './assets/vehicles/pf_brake-coach-f83456.glb', physicsClass: 'heavy', targetLength: 18.0, displayName: 'Northern Railways Guard Coach', kindEquivalent: 'bus' },
+  { fileName: 'pf_city-tram-0d092d.glb', url: './assets/vehicles/pf_city-tram-0d092d.glb', physicsClass: 'heavy', targetLength: 9.5, displayName: 'Kolkata Heritage Tram', kindEquivalent: 'bus' },
+  { fileName: 'pf_istanbul-t1-street-tram-ec54fa.glb', url: './assets/vehicles/pf_istanbul-t1-street-tram-ec54fa.glb', physicsClass: 'heavy', targetLength: 18.0, displayName: 'Metro Light Rail Transit', kindEquivalent: 'bus' },
+  { fileName: 'pf_stagecoach-94db88.glb', url: './assets/vehicles/pf_stagecoach-94db88.glb', physicsClass: 'heavy', targetLength: 4.8, displayName: 'Heritage Regal Carriage', kindEquivalent: 'pickup' },
+  { fileName: 'milk_truck.glb', url: './assets/models/milk_truck.glb', physicsClass: 'heavy', targetLength: 7.2, displayName: 'Amul Dairy Tanker Truck', kindEquivalent: 'concrete_mixer' },
 
   // Aircraft (Helicopters & Airplanes)
-  { fileName: 'helicopter_executive.glb', url: '/assets/vehicles/helicopter_executive.glb', physicsClass: 'aircraft', targetLength: 8.5, displayName: 'HAL Dhruv Executive Helicopter', kindEquivalent: 'helicopter' },
-  { fileName: 'helicopter_quad_rotor.glb', url: '/assets/vehicles/helicopter_quad_rotor.glb', physicsClass: 'aircraft', targetLength: 5.2, displayName: 'Surveillance Drone Quadcopter', kindEquivalent: 'helicopter' },
-  { fileName: 'pf_air-ambulance-helicopter-ed9acc.glb', url: '/assets/vehicles/pf_air-ambulance-helicopter-ed9acc.glb', physicsClass: 'aircraft', targetLength: 8.8, displayName: 'Indian Air Rescue Helicopter', kindEquivalent: 'helicopter' },
-  { fileName: 'airplane_boeing_737.glb', url: '/assets/vehicles/airplane_boeing_737.glb', physicsClass: 'aircraft', targetLength: 28.0, displayName: 'Air India Boeing 737 Commercial Jet', kindEquivalent: 'helicopter' },
-  { fileName: 'airplane_vip_twinprop.glb', url: '/assets/vehicles/airplane_vip_twinprop.glb', physicsClass: 'aircraft', targetLength: 14.5, displayName: 'VIP Executive Twin-Prop Plane', kindEquivalent: 'helicopter' },
+  { fileName: 'helicopter_executive.glb', url: './assets/vehicles/helicopter_executive.glb', physicsClass: 'aircraft', targetLength: 8.5, displayName: 'HAL Dhruv Executive Helicopter', kindEquivalent: 'helicopter' },
+  { fileName: 'helicopter_quad_rotor.glb', url: './assets/vehicles/helicopter_quad_rotor.glb', physicsClass: 'aircraft', targetLength: 5.2, displayName: 'Surveillance Drone Quadcopter', kindEquivalent: 'helicopter' },
+  { fileName: 'pf_air-ambulance-helicopter-ed9acc.glb', url: './assets/vehicles/pf_air-ambulance-helicopter-ed9acc.glb', physicsClass: 'aircraft', targetLength: 8.8, displayName: 'Indian Air Rescue Helicopter', kindEquivalent: 'helicopter' },
+  { fileName: 'airplane_boeing_737.glb', url: './assets/vehicles/airplane_boeing_737.glb', physicsClass: 'aircraft', targetLength: 28.0, displayName: 'Air India Boeing 737 Commercial Jet', kindEquivalent: 'helicopter' },
+  { fileName: 'airplane_vip_twinprop.glb', url: './assets/vehicles/airplane_vip_twinprop.glb', physicsClass: 'aircraft', targetLength: 14.5, displayName: 'VIP Executive Twin-Prop Plane', kindEquivalent: 'helicopter' },
 ];
 
 export interface HumanModelAssetSpec {
@@ -84,12 +85,12 @@ export interface HumanModelAssetSpec {
 }
 
 export const HUMAN_MODEL_SPECS: HumanModelAssetSpec[] = [
-  { id: 'soldier', url: '/assets/characters/human_male_soldier.glb', displayName: 'Indian Army Officer', isSoldier: true },
-  { id: 'michelle', url: '/assets/characters/human_female_michelle.glb', displayName: 'Michelle Local Resident', isFemale: true },
-  { id: 'boy_player', url: '/assets/characters/ready_player_me_male_avatar__vrchatgame.glb', displayName: 'Clothed Male Avatar' },
-  { id: 'female_ready', url: '/assets/characters/ready_player_me_female_character.glb', displayName: 'Priya College Scholar', isFemale: true },
-  { id: 'female_ready2', url: '/assets/characters/ready_player_me_female_character (1).glb', displayName: 'Ananya Software Engineer', isFemale: true },
-  { id: 'harry', url: '/assets/characters/ready_player_me_harry_potter.glb', displayName: 'Aarav University Student' },
+  { id: 'soldier', url: './assets/characters/human_male_soldier.glb', displayName: 'Indian Army Officer', isSoldier: true },
+  { id: 'michelle', url: './assets/characters/human_female_michelle.glb', displayName: 'Michelle Local Resident', isFemale: true },
+  { id: 'boy_player', url: './assets/characters/ready_player_me_male_avatar__vrchatgame.glb', displayName: 'Clothed Male Avatar' },
+  { id: 'female_ready', url: './assets/characters/ready_player_me_female_character.glb', displayName: 'Priya College Scholar', isFemale: true },
+  { id: 'female_ready2', url: './assets/characters/ready_player_me_female_character (1).glb', displayName: 'Ananya Software Engineer', isFemale: true },
+  { id: 'harry', url: './assets/characters/ready_player_me_harry_potter.glb', displayName: 'Aarav University Student' },
 ];
 
 export interface ClonedVehicleResult {
@@ -148,6 +149,7 @@ const _tmpQuatC = new THREE.Quaternion();
 const _tmpQuatD = new THREE.Quaternion();
 
 class ModelAssetCacheManager {
+  private loadingManager: THREE.LoadingManager;
   private gltfLoader: GLTFLoader;
   private dracoLoader: DRACOLoader;
   private fbxLoader: FBXLoader;
@@ -384,15 +386,27 @@ class ModelAssetCacheManager {
   private fbxLoaded = false;
   private fbxPromise: Promise<THREE.AnimationClip[]> | null = null;
 
-  private static readonly MAX_CONCURRENT_LOADS = 2;
-  private static readonly MIN_LOAD_GAP_MS = 240;
   private static readonly RETRY_COOLDOWN_MS = 30_000;
 
+  private bootMode = false;
   private activeLoads = 0;
   private lastLoadDispatchAt = 0;
   private queueTimerScheduled = false;
   private loadQueue: Array<() => void> = [];
   private failedUrlCooldown = new Map<string, number>();
+
+  private get maxConcurrentLoads(): number {
+    return this.bootMode ? 6 : 2;
+  }
+
+  private get minLoadGapMs(): number {
+    return this.bootMode ? 0 : 240;
+  }
+
+  public setBootMode(active: boolean): void {
+    this.bootMode = active;
+    if (active) this.pumpQueue();
+  }
 
   // Staggered GLB swap queue: executes at most 1 pre-loaded model attachment per 20 frames
   // Never performs SkeletonUtils.clone() or canvas.getContext('2d') texture downscaling during live play
@@ -405,6 +419,7 @@ class ModelAssetCacheManager {
   private fallbackGlassMat: THREE.MeshStandardMaterial | null = null;
   private fallbackLightGeo: THREE.BoxGeometry | null = null;
   private warmupStarted = false;
+  private preloadPromise: Promise<void> | null = null;
 
   public setLiveGameplay(active: boolean): void {
     this.liveGameplay = active;
@@ -577,9 +592,11 @@ class ModelAssetCacheManager {
   }
 
   private pumpQueue(): void {
-    while (this.activeLoads < ModelAssetCacheManager.MAX_CONCURRENT_LOADS && this.loadQueue.length > 0) {
+    const maxLoads = this.maxConcurrentLoads;
+    const minGap = this.minLoadGapMs;
+    while (this.activeLoads < maxLoads && this.loadQueue.length > 0) {
       const now = performance.now();
-      const waitMs = Math.max(0, ModelAssetCacheManager.MIN_LOAD_GAP_MS - (now - this.lastLoadDispatchAt));
+      const waitMs = Math.max(0, minGap - (now - this.lastLoadDispatchAt));
       if (waitMs > 0) {
         if (!this.queueTimerScheduled) {
           this.queueTimerScheduled = true;
@@ -661,19 +678,20 @@ class ModelAssetCacheManager {
   }
 
   constructor() {
-    this.dracoLoader = new DRACOLoader();
+    this.loadingManager = new THREE.LoadingManager();
+    this.dracoLoader = new DRACOLoader(this.loadingManager);
     try {
-      this.dracoLoader.setDecoderPath('/draco/');
+      this.dracoLoader.setDecoderPath('./draco/');
     } catch {
       this.dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
     }
 
-    this.gltfLoader = new GLTFLoader();
+    this.gltfLoader = new GLTFLoader(this.loadingManager);
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
-    this.fbxLoader = new FBXLoader();
+    this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+    this.fbxLoader = new FBXLoader(this.loadingManager);
 
-    // Do NOT fire un-gated mid-gameplay GLB fetches from a constructor setTimeout.
-    // Core vehicle/character models are warmed explicitly once via warmStartupPool().
+    // Core vehicle/character models are preloaded via preloadCoreAssets() at startup.
   }
 
   public warmStartupPool(): void {
@@ -682,32 +700,93 @@ class ModelAssetCacheManager {
     void this.preloadCoreAssets();
   }
 
-  public async preloadCoreAssets(): Promise<void> {
-    // Preload ALL 6 human character prototypes so every NPC attaches immediately with visible skinned meshes
-    for (const spec of HUMAN_MODEL_SPECS) {
-      await this.loadHumanModel(spec).catch(() => null);
-    }
+  public preloadCoreAssets(onProgress?: (pct: number, stageLabel: string) => void): Promise<void> {
+    if (this.preloadPromise) return this.preloadPromise;
+    this.warmupStarted = true;
 
-    const coreVehicleNames = [
-      'car_ferrari_supercar.glb',
-      'car_luxury_concept.glb',
-      'car_classic_coupe.glb',
-      'suv_luxury_patrol.glb',
-      'pf_wedge-coupe-80s-9f8b5e.glb',
-      'pf_amsterdam-black-taxi-4483ef.glb',
-      'pf_berlin-ivory-taxi-8b5577.glb',
-      'pf_police-cruiser-a2d25e.glb',
-      'pf_classic-italian-scooter-1960s-f41fe3.glb',
-      'pf_touring-motorcycle-3b1ad3.glb',
-      'pf_city-bicycle-5b67d1.glb',
-    ];
+    const run = async () => {
+      const coreVehicleNames = [
+        // Mansion garage & underground basement supercars (all 15 pads)
+        'car_ferrari_supercar.glb',
+        'car_luxury_concept.glb',
+        'car_classic_coupe.glb',
+        'suv_luxury_patrol.glb',
+        'pf_wedge-coupe-80s-9f8b5e.glb',
+        'pf_wheeled-city-coupe-5c381e.glb',
+        'pf_rounded-1950s-sedan-and-3c5eb8.glb',
+        'pf_family-crossover-suv-42027f.glb',
+        'pf_boxy-sedan-70s-7d55f7.glb',
+        'pf_amsterdam-black-taxi-4483ef.glb',
+        'pf_berlin-ivory-taxi-8b5577.glb',
+        // City traffic, police, emergency, buses, bikes & scooters
+        'pf_police-cruiser-a2d25e.glb',
+        'pf_police-patrol-car-1ad7b3.glb',
+        'pf_camper-trailer-b2f706.glb',
+        'pf_ambulance-van-29919a.glb',
+        'pf_black-hire-minivan-7994f2.glb',
+        'pf_boxy-delivery-van-a3ceae.glb',
+        'pf_camper-van-8d10e2.glb',
+        'pf_apron-passenger-bus-c46aef.glb',
+        'pf_amsterdam-electric-city-bus-d3fa94.glb',
+        'truck_heavy_delivery.glb',
+        'milk_truck.glb',
+        'pf_classic-italian-scooter-1960s-f41fe3.glb',
+        'pf_delivery-moped-1aa2ce.glb',
+        'pf_hover-scooter-c9d027.glb',
+        'pf_parked-electric-moped-eeb1e5.glb',
+        'pf_touring-motorcycle-3b1ad3.glb',
+        'pf_motorcycle-and-sidecar-7d39b8.glb',
+        'pf_manila-motorcycle-tricycle-b241d1.glb',
+        'pf_city-bicycle-5b67d1.glb',
+        'pf_flower-bicycle-284d0e.glb',
+        'pf_food-delivery-bicycle-d5761f.glb',
+        'pf_kid-s-bmx-bike-cec43e.glb',
+        'pf_amsterdam-bakfiets-cargo-bike-2e7a88.glb',
+        'helicopter_executive.glb',
+        'helicopter_quad_rotor.glb',
+        'pf_air-ambulance-helicopter-ed9acc.glb',
+      ];
 
-    for (const name of coreVehicleNames) {
-      const spec = ALL_VEHICLE_SPECS.find((s) => s.fileName === name);
-      if (spec) {
-        await this.loadVehicleModel(spec).catch(() => null);
+      const vehicleSpecs = coreVehicleNames
+        .map((name) => ALL_VEHICLE_SPECS.find((s) => s.fileName === name))
+        .filter((s): s is VehicleAssetSpec => Boolean(s));
+
+      const tasks: Array<{ label: string; run: () => Promise<unknown> }> = [
+        ...HUMAN_MODEL_SPECS.map((spec) => ({
+          label: `Loading Character Rig · ${spec.displayName}`,
+          run: () => this.loadHumanModel(spec).catch(() => null),
+        })),
+        ...vehicleSpecs.map((spec) => ({
+          label: `Loading Vehicle Mesh · ${spec.displayName}`,
+          run: () => this.loadVehicleModel(spec).catch(() => null),
+        })),
+      ];
+
+      const total = Math.max(1, tasks.length);
+      let completed = 0;
+      const BATCH_SIZE = 6;
+      this.setBootMode(true);
+      try {
+        for (let i = 0; i < tasks.length; i += BATCH_SIZE) {
+          const wave = tasks.slice(i, i + BATCH_SIZE);
+          onProgress?.(Math.round((completed / total) * 100), wave[0].label);
+          await Promise.allSettled(
+            wave.map((t) =>
+              t.run().finally(() => {
+                completed++;
+                onProgress?.(Math.round((completed / total) * 100), t.label);
+              }),
+            ),
+          );
+        }
+      } finally {
+        this.setBootMode(false);
       }
-    }
+      onProgress?.(100, 'All 3D Vehicle & Character Models Ready');
+    };
+
+    this.preloadPromise = run();
+    return this.preloadPromise;
   }
 
   private loadFbxClips(): Promise<THREE.AnimationClip[]> {
@@ -729,7 +808,7 @@ class ModelAssetCacheManager {
 
       for (const f of fbxFiles) {
         this.fbxLoader.load(
-          `/assets/characters/${encodeURIComponent(f)}`,
+          `./assets/characters/${encodeURIComponent(f)}`,
           (fbx) => {
             if (fbx.animations && fbx.animations.length > 0) {
               for (const c of fbx.animations) {
