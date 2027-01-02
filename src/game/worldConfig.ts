@@ -28,7 +28,7 @@ export interface QualityPreset {
 export const RENDER_DISTANCE_MIN = 120;
 export const RENDER_DISTANCE_MAX = 700;
 export const RENDER_DISTANCE_STEP = 10;
-export const RENDER_DISTANCE_DEFAULT = 300;
+export const RENDER_DISTANCE_DEFAULT = 160;
 
 export interface RenderDistanceTiers {
   base: number;
@@ -49,13 +49,16 @@ export function clampRenderDistance(dist: number): number {
 
 export function computeRenderDistanceTiers(baseDistance: number): RenderDistanceTiers {
   const base = clampRenderDistance(baseDistance);
-  const tier1TerrainLandmark = Math.round(base * 1.35);
-  const tier2Building = Math.round(base * 1.0);
-  const tier3DynamicActor = Math.round(base * 0.55);
-  const tier4SmallClutter = Math.round(base * 0.22);
-  const cameraFar = Math.max(240, Math.round(base * 1.65));
-  const fogNear = Math.round(cameraFar * 0.5);
-  const fogFar = cameraFar;
+  // Strict BGMI / Free Fire budgets at Low/Medium defaults (<= 300):
+  //   Small Clutter: 55m | Pedestrians & Traffic: 100m | Buildings/Trees: 160m | Fog: 85..165 | camera.far: 220
+  const isDefaultBand = base <= 300;
+  const tier1TerrainLandmark = isDefaultBand ? 200 : Math.round(base * 1.15);
+  const tier2Building = isDefaultBand ? 160 : Math.min(base, 360);
+  const tier3DynamicActor = 100;
+  const tier4SmallClutter = 55;
+  const cameraFar = isDefaultBand ? 220 : Math.min(480, Math.round(base * 1.15));
+  const fogNear = isDefaultBand ? 85 : Math.round(cameraFar * 0.42);
+  const fogFar = isDefaultBand ? 165 : Math.round(cameraFar * 0.85);
   return {
     base,
     tier1TerrainLandmark,
@@ -92,10 +95,10 @@ export const WORLD_CONFIG = {
   },
   // Km scale factor for realistic HUD distance readouts
   worldUnitsPerKm: 12,
-  // Physics / simulation culling distances (nearby actors stay 100% active)
-  trafficActiveRadius: 120,
-  npcActiveRadius: 120,
-  crowdCullDistance: 120,
+  // Physics / simulation culling distances (BGMI / Free Fire 100m strict budget)
+  trafficActiveRadius: 100,
+  npcActiveRadius: 100,
+  crowdCullDistance: 100,
 } as const;
 
 export const NATIONAL_RAIL_END_X = WORLD_CONFIG.jammuStationX + 260;
@@ -212,7 +215,7 @@ export const QUALITY_PRESETS: Record<QualityPresetId, QualityPreset> = {
     anisotropy: 4,
     fogScale: 0.95,
     crowdScale: 0.72,
-    farCullDistance: 300,
+    farCullDistance: 160,
     particleScale: 0.75,
     toneMappingExposure: 1.15,
     maxTextureSize: 512,
@@ -221,7 +224,7 @@ export const QUALITY_PRESETS: Record<QualityPresetId, QualityPreset> = {
     mirrorRefreshHz: 4,
     vramBudgetMb: 1024,
     wetRoadReflection: true,
-    defaultRenderDistance: 300,
+    defaultRenderDistance: 160,
     shadowFrustumHalf: 65,
   },
   high: {

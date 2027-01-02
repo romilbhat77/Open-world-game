@@ -2599,8 +2599,8 @@ function generateCityTrees(
     });
   }
 
-  // Roadside trees lining the 12km Gulmarg–Jammu Expressway (snow-free past x = 2800!)
-  for (let tx = 1300; tx <= 11650; tx += 210) {
+  // Roadside trees lining the Srinagar–Jammu Expressway inside J&K bounds
+  for (let tx = 1300; tx <= 2700; tx += 210) {
     for (const side of [-1, 1]) {
       const fx = tx + (rand() - 0.5) * 40;
       const fz = side * (18 + rand() * 24);

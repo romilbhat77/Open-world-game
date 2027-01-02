@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { Cc0AssetBundle, loadPolyHavenCc0Assets } from './rendering/cc0Assets';
 import { LodTierCategory, WorldLodManager } from './rendering/lodManager';
+import { SpatialChunkGrid } from './rendering/spatialChunkGrid';
 import { createPostPipeline, PostPipeline } from './rendering/postPipeline';
 import {
   applyCarPaintFlakeShader,
@@ -798,6 +799,7 @@ export class SnowplowGameEngine {
   private cc0Assets: Cc0AssetBundle | null = null;
   private shaderRegistry: ShaderUniformHandles = createShaderUniformRegistry();
   private lodManager: WorldLodManager = new WorldLodManager();
+  private spatialChunks: SpatialChunkGrid = new SpatialChunkGrid(100, 2);
   private camPosSpring: CameraSpringState = createCameraSpring(-18, 5, 0);
   private camLookSpring: CameraSpringState = createCameraSpring(-8, 1.8, 0);
   private mirrorCubeRT: THREE.WebGLCubeRenderTarget | null = null;
@@ -909,7 +911,7 @@ export class SnowplowGameEngine {
       this.isSoftwareGl = false;
     } else {
       this.renderer = new THREE.WebGLRenderer({
-        antialias: !this.isSoftwareGl,
+        antialias: true,
         powerPreference: 'high-performance',
         stencil: false,
       });
@@ -920,9 +922,7 @@ export class SnowplowGameEngine {
     }
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = initialQuality.toneMappingExposure;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, Math.min(1.25, initialQuality.pixelRatioCap)),
-    );
+    this.renderer.setPixelRatio(1.0);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && initialQuality.shadowsEnabled;
     if (!this.isWebGpu) {
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -955,6 +955,7 @@ export class SnowplowGameEngine {
     this.horizonGroundPlane.position.set(0, -0.52, OCEAN_START_Z - 1800);
     this.horizonGroundPlane.frustumCulled = false;
     this.scene.add(this.horizonGroundPlane);
+    this.scene.add(this.spatialChunks.root);
 
     if (!this.isWebGpu) {
       this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -1304,16 +1305,15 @@ export class SnowplowGameEngine {
         this.snapshotAccum += Math.min(rawDt, 0.1);
       }
       const q = QUALITY_PRESETS[this.qualityPreset];
-      if (!this.insideBuilding && this.renderer.shadowMap.enabled) {
-        this.shadowUpdateAccum += rawDt;
+      if (!this.insideBuilding) {
         const focusNow = this.getPlayerFocus();
-        if (!this.insideBuilding) {
-          const snapX = Math.round(focusNow.x / 100) * 100;
-          const snapZ = Math.min(OCEAN_START_Z - 1800, Math.round(focusNow.z / 100) * 100);
-          if (this.horizonGroundPlane.position.x !== snapX || this.horizonGroundPlane.position.z !== snapZ) {
-            this.horizonGroundPlane.position.set(snapX, -0.52, snapZ);
-          }
+        const snapX = Math.round(focusNow.x / 100) * 100;
+        const snapZ = Math.min(OCEAN_START_Z - 1800, Math.round(focusNow.z / 100) * 100);
+        if (this.horizonGroundPlane.position.x !== snapX || this.horizonGroundPlane.position.z !== snapZ) {
+          this.horizonGroundPlane.position.set(snapX, -0.52, snapZ);
         }
+        if (this.renderer.shadowMap.enabled) {
+          this.shadowUpdateAccum += rawDt;
         const movedSq =
           (focusNow.x - this.lastShadowFocusX) * (focusNow.x - this.lastShadowFocusX) +
           (focusNow.z - this.lastShadowFocusZ) * (focusNow.z - this.lastShadowFocusZ);
@@ -1340,6 +1340,7 @@ export class SnowplowGameEngine {
             this.sunLight.target.updateMatrixWorld();
           }
           this.renderer.shadowMap.needsUpdate = true;
+        }
         }
       }
       if (this.postPipeline && !this.isSoftwareGl && !this.insideBuilding) {
@@ -1582,6 +1583,7 @@ export class SnowplowGameEngine {
     }
 
     if (!this.insideBuilding) {
+      this.spatialChunks.update(focus.x, focus.z, this.renderTiers.tier4SmallClutter);
       this.lodManager.update(this.camera, this.renderTiers, performance.now());
       const actSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
       this.jungleWildlife.update(dt, this.elapsedClock, focus.x, focus.z, actSpd);
@@ -2637,7 +2639,8 @@ export class SnowplowGameEngine {
           this.jcbRig.bladePivot.position.y = Math.abs(v.speed) > 0.5 ? 0.014 * Math.sin(this.elapsedClock * 18) : 0;
 
           this.smokeSpawnTimer += dt * (this.isBoosting ? 20 : 6 + Math.abs(v.speed) * 0.7);
-          while (this.smokeSpawnTimer >= 1) {
+          let smokeGuard = 0;
+          while (this.smokeSpawnTimer >= 1 && smokeGuard++ < 200) {
             this.smokeSpawnTimer -= 1;
             for (const tip of this.jcbRig.exhaustTipsLocal) {
               _vec3A.copy(tip).applyAxisAngle(_vec3C.set(0, 1, 0), v.yaw);
@@ -3430,9 +3433,9 @@ export class SnowplowGameEngine {
         v.accidentPauseTimer = Math.max(0, v.accidentPauseTimer - dt);
       }
 
-      // Performance culling: pause and hide far non-pursuit traffic beyond 120 units until player drives near
+      // Strict BGMI / Free Fire 100m cutoff: hide & completely skip traffic physics/AI beyond 100m
       const distToPlayer = Math.hypot(v.x - cur.x, v.z - cur.z);
-      const trafficCullDist = Math.min(WORLD_CONFIG.trafficActiveRadius, this.renderTiers.tier3DynamicActor);
+      const trafficCullDist = Math.min(100, WORLD_CONFIG.trafficActiveRadius, this.renderTiers.tier3DynamicActor);
       if (!isPolicePursuit && distToPlayer > trafficCullDist) {
         v.root.visible = false;
         continue;
@@ -3462,8 +3465,13 @@ export class SnowplowGameEngine {
         const pdz = cur.z - v.z;
         const targetYaw = Math.atan2(pdx, pdz);
         let diff = targetYaw - v.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
+        if (Number.isFinite(diff)) {
+          let guard = 0;
+          while (diff > Math.PI && guard++ < 200) diff -= Math.PI * 2;
+          while (diff < -Math.PI && guard++ < 200) diff += Math.PI * 2;
+        } else {
+          diff = 0;
+        }
         steerInput = THREE.MathUtils.clamp(diff * 1.45, -1, 1);
         if (distToPlayer < v.radius + 3.8 && Math.abs(this.currentSpeedKmh) < 12) {
           blocked = true;
@@ -3566,8 +3574,13 @@ export class SnowplowGameEngine {
           ? ((v.routeDir ?? 1) === 1 ? Math.PI / 2 : -Math.PI / 2)
           : ((v.routeDir ?? 1) === 1 ? 0 : Math.PI);
         let yawDiff = desiredYaw - v.yaw;
-        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        if (Number.isFinite(yawDiff)) {
+          let guard = 0;
+          while (yawDiff > Math.PI && guard++ < 200) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI && guard++ < 200) yawDiff += Math.PI * 2;
+        } else {
+          yawDiff = 0;
+        }
         steerInput = THREE.MathUtils.clamp(yawDiff * 1.4 + laneShift * 0.28, -1, 1);
       }
 
@@ -4464,12 +4477,12 @@ export class SnowplowGameEngine {
   private updatePedestrians(dt: number): void {
     const camF = this.getPlayerFocus();
     this.pedFrameCounter++;
-    const actorCull = this.renderTiers.tier3DynamicActor;
+    const actorCull = Math.min(100, this.renderTiers.tier3DynamicActor);
     for (let pi = 0; pi < this.pedestrians.length; pi++) {
       const p = this.pedestrians[pi];
       const st = p.state ?? 'walk';
       const distToPlayer = Math.hypot(p.x - camF.x, p.z - camF.z);
-      if (st === 'walk' && distToPlayer > actorCull) {
+      if (distToPlayer > actorCull) {
         p.rig.root.visible = false;
         continue;
       }
@@ -4973,7 +4986,15 @@ export class SnowplowGameEngine {
 
   private updateAnimals(dt: number): void {
     if (!this.cityRefs) return;
+    const focus = this.getPlayerFocus();
+    const maxSq = 100 * 100;
     for (const a of this.cityRefs.animals) {
+      const dSq = (a.x - focus.x) * (a.x - focus.x) + (a.z - focus.z) * (a.z - focus.z);
+      if (dSq > maxSq) {
+        a.group.visible = false;
+        continue;
+      }
+      a.group.visible = true;
       a.turnTimer -= dt;
       if (a.turnTimer <= 0) {
         a.turnTimer = 2.0 + Math.random() * 3.0;
@@ -5389,7 +5410,8 @@ export class SnowplowGameEngine {
     // Clear previous signal poles
     const disposedMats = new Set<THREE.Material>();
     const disposedGeos = new Set<THREE.BufferGeometry>();
-    while (this.signalGroup.children.length > 0) {
+    let sigGuard = 0;
+    while (this.signalGroup.children.length > 0 && sigGuard++ < 2000) {
       const ch = this.signalGroup.children[0];
       this.signalGroup.remove(ch);
       ch.traverse((obj) => {
@@ -5530,6 +5552,7 @@ export class SnowplowGameEngine {
 
   private loadStage(stageNumber: number, startPlaying: boolean): void {
     this.exitInteriorImmediate();
+    this.spatialChunks.clear();
     this.layout = getCityLayout(stageNumber);
 
     if (this.cityRefs) {
@@ -5605,7 +5628,8 @@ export class SnowplowGameEngine {
     this.lastHeroLoaded = false;
 
     const disposedMats = new Set<THREE.Material>();
-    while (this.roadGroup.children.length > 0) {
+    let roadGuard = 0;
+    while (this.roadGroup.children.length > 0 && roadGuard++ < 2000) {
       const child = this.roadGroup.children[0] as THREE.Mesh;
       this.roadGroup.remove(child);
       if (child.geometry) child.geometry.dispose();
@@ -5779,18 +5803,6 @@ export class SnowplowGameEngine {
           applySnowPbrShader(mesh.material, this.shaderRegistry);
         }
       }
-      if (obj.parent === this.cityRefs?.group && obj.position.lengthSq() > 400) {
-        this.lodManager.register({
-          object: obj,
-          x: obj.position.x,
-          y: obj.position.y,
-          z: obj.position.z,
-          radius: 42,
-          highDist: 220,
-          midDist: 420,
-          cullDist: 980,
-        });
-      }
     });
     if (!patchedWater) {
       // Keep shader registered cleanly for ocean/future pools
@@ -5859,9 +5871,51 @@ export class SnowplowGameEngine {
     const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, this.renderTiers.tier3DynamicActor);
     this.indiaStatesRefs.updateStreaming(this.layout.spawn.x, this.layout.spawn.z, 0.016, 0, this.timeOfDay, 0, npcCull);
 
-    // Build 10 active construction sites across Indian states (bricks, sand, stones + 5-stage buildings)
+    // Build active construction sites across Jammu & Kashmir (bricks, sand, stones + 5-stage buildings)
     this.constructionSys = buildConstructionSitesSystem(getConstructionSites(), this.constructionSave.stages);
     this.scene.add(this.constructionSys.group);
+
+    // BGMI / Free Fire 100m x 100m spatial chunk partitioning (protecting all interactive, animated & FX roots!)
+    const skipChunkRoots = new Set<THREE.Object3D>();
+    for (const b of this.cityRefs.bobbingBoats) skipChunkRoots.add(b.group);
+    for (const a of this.cityRefs.animals) skipChunkRoots.add(a.group);
+    for (const p of this.cityRefs.pets) skipChunkRoots.add(p.group);
+    for (const b of this.cityRefs.birds) skipChunkRoots.add(b.group);
+    for (const ap of this.cityRefs.airplanes) skipChunkRoots.add(ap.group);
+    for (const sp of this.cityRefs.sportsPlayers) skipChunkRoots.add(sp.group);
+    if (this.cityRefs.sportsBall) skipChunkRoots.add(this.cityRefs.sportsBall);
+    if (this.cityRefs.amusement) {
+      skipChunkRoots.add(this.cityRefs.amusement.ferrisWheel);
+      skipChunkRoots.add(this.cityRefs.amusement.carousel);
+      skipChunkRoots.add(this.cityRefs.amusement.dropCarriage);
+    }
+    for (const d of this.cityRefs.physicalDoors) skipChunkRoots.add(d.pivot);
+    for (const s of this.cityRefs.walkInShops) {
+      skipChunkRoots.add(s.roofGroup);
+      if (s.shopkeeperRig) skipChunkRoots.add(s.shopkeeperRig.root);
+    }
+    for (const t of this.cityRefs.travelTerminals) {
+      skipChunkRoots.add(t.roofGroup);
+      if (t.officerRig) skipChunkRoots.add(t.officerRig.root);
+    }
+    for (const d of this.heroStreet.physicalDoors) skipChunkRoots.add(d.pivot);
+    for (const d of this.indiaStatesRefs.physicalDoors) skipChunkRoots.add(d.pivot);
+    for (const s of this.indiaStatesRefs.walkInShops) {
+      skipChunkRoots.add(s.roofGroup);
+      if (s.shopkeeperRig) skipChunkRoots.add(s.shopkeeperRig.root);
+    }
+    for (const t of this.indiaStatesRefs.travelTerminals) {
+      skipChunkRoots.add(t.roofGroup);
+      if (t.officerRig) skipChunkRoots.add(t.officerRig.root);
+    }
+    for (const n of this.indiaStatesRefs.stateNpcs) skipChunkRoots.add(n.group);
+    for (const o of this.indiaStatesRefs.oceanEntities) skipChunkRoots.add(o.group);
+    this.spatialChunks.ingestStaticTree(this.cityRefs.group, skipChunkRoots);
+    this.spatialChunks.ingestStaticTree(this.streetDetails.group, skipChunkRoots, { forceSmallClutter: true });
+    this.spatialChunks.ingestStaticTree(this.heroStreet.group, skipChunkRoots);
+    this.spatialChunks.ingestStaticTree(this.indiaStatesRefs.group, skipChunkRoots);
+    this.spatialChunks.update(this.layout.spawn.x, this.layout.spawn.z, this.renderTiers.tier4SmallClutter, true);
+
     this.lastCityLoaded = false;
     this.renderer.shadowMap.needsUpdate = true;
 
@@ -6427,7 +6481,7 @@ export class SnowplowGameEngine {
       performance.now(),
       this.renderer.info,
       this.combinedObstacles.length,
-      this.indiaStatesRefs ? this.indiaStatesRefs.getActiveChunkCount() : 0,
+      this.spatialChunks.getStats().activeChunks,
       TOTAL_SIMULATED_POPULATION,
       this.renderBackendLabel,
       this.physicsWorker?.getBackendLabel() ?? 'Main Thread (Fallback)',
@@ -8324,7 +8378,16 @@ export class SnowplowGameEngine {
 
   private updatePetsAndBirds(dt: number): void {
     if (!this.cityRefs) return;
+    const focus = this.getPlayerFocus();
+    const maxPetSq = 100 * 100;
+    const maxBirdSq = 170 * 170;
     for (const p of this.cityRefs.pets) {
+      const dSq = (p.x - focus.x) * (p.x - focus.x) + (p.z - focus.z) * (p.z - focus.z);
+      if (dSq > maxPetSq) {
+        p.group.visible = false;
+        continue;
+      }
+      p.group.visible = true;
       p.turnTimer -= dt;
       if (p.turnTimer <= 0) {
         p.turnTimer = 1.6 + Math.random() * 2.4;
@@ -8345,6 +8408,12 @@ export class SnowplowGameEngine {
       p.group.rotation.y = Math.atan2(p.vx, p.vz);
     }
     for (const b of this.cityRefs.birds) {
+      const dSq = (b.cx - focus.x) * (b.cx - focus.x) + (b.cz - focus.z) * (b.cz - focus.z);
+      if (dSq > maxBirdSq) {
+        b.group.visible = false;
+        continue;
+      }
+      b.group.visible = true;
       b.angle += b.speed * dt;
       b.flapPhase += dt * 11;
       const nx = b.cx + Math.cos(b.angle) * b.radius;
@@ -8595,7 +8664,19 @@ export class SnowplowGameEngine {
   public startGame(): void {
     this.audio.unlock();
     this.score = 0;
-    this.loadStage(this.save.highestStage, true);
+    // Avoid synchronous double-rebuild freeze when clicking Play if the world is already built
+    if (!this.cityRefs || this.layout.stage !== this.save.highestStage) {
+      this.loadStage(this.save.highestStage, true);
+    } else {
+      this.timeLeft = this.layout.timeTotal;
+      this.shiftCoins = 0;
+      this.comboStreak = 0;
+      this.comboTimer = 0;
+      this.lastComboMult = 1;
+      this.maxComboThisShift = 1;
+      this.popups = [];
+      this.phase = 'playing';
+    }
     // Start inside the player's own fully furnished home!
     this.respawnAtHome();
   }
@@ -9086,7 +9167,7 @@ export class SnowplowGameEngine {
     this.save.qualityPreset = presetId;
     const q = QUALITY_PRESETS[presetId];
     const shadowsOn = !this.isSoftwareGl && q.shadowsEnabled;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, Math.min(1.25, q.pixelRatioCap)));
+    this.renderer.setPixelRatio(1.0);
     this.renderer.toneMappingExposure = q.toneMappingExposure;
     this.renderer.shadowMap.enabled = shadowsOn;
     const sd = q.shadowFrustumHalf;
@@ -9633,7 +9714,7 @@ export class SnowplowGameEngine {
         performance.now(),
         this.renderer.info,
         this.combinedObstacles.length,
-        this.indiaStatesRefs ? this.indiaStatesRefs.getActiveChunkCount() : 0,
+        this.spatialChunks.getStats().activeChunks,
         TOTAL_SIMULATED_POPULATION,
         this.renderBackendLabel,
         this.physicsWorker?.getBackendLabel() ?? 'Main Thread (Fallback)',
@@ -9746,8 +9827,7 @@ export class SnowplowGameEngine {
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    const q = QUALITY_PRESETS[this.qualityPreset];
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, Math.min(1.25, q.pixelRatioCap)));
+    this.renderer.setPixelRatio(1.0);
     this.renderer.setSize(w, h);
     this.postPipeline?.setSize(w, h);
     this.csm?.updateFrustums();
@@ -9900,6 +9980,7 @@ export class SnowplowGameEngine {
     this.postPipeline?.dispose();
     this.physicsWorker?.dispose();
     this.physicsWorker = null;
+    this.spatialChunks.clear();
     this.lodManager.clear();
     this.worldItemSys.dispose();
     if (this.parkedCraft) {

@@ -1013,8 +1013,14 @@ export function buildIndiaStatesWorld(
     oceanMat.color.setHex(0x030c18).lerp(_oceanDayColor, oceanDay);
     oceanMat.metalness = 0.14 + 0.18 * oceanDay;
 
-    // Animate Ships, Submarines, Dolphins, Whales, Turtles & Schooling Fish!
+    // Animate Ships, Submarines, Dolphins, Whales, Turtles & Schooling Fish only within horizon!
     for (const ent of oceanEntities) {
+      const distSq = (ent.baseX - playerX) * (ent.baseX - playerX) + (ent.baseZ - _playerZ) * (ent.baseZ - _playerZ);
+      if (distSq > 220 * 220) {
+        ent.group.visible = false;
+        continue;
+      }
+      ent.group.visible = true;
       ent.phase += ent.speed * dt;
       const ox = ent.baseX + Math.sin(ent.phase) * ent.radius;
       const oz = ent.baseZ + Math.cos(ent.phase * 0.7) * (ent.radius * 0.35);
@@ -1072,23 +1078,37 @@ export function buildIndiaStatesWorld(
       chunkVersion++;
     }
 
-    // Subtle idle bob + live animated lip movement on nearby talking local citizens!
+    const strictNpcCull = Math.min(100, actorCullDistance ?? 100);
+    const strictNpcCullSq = strictNpcCull * strictNpcCull;
+
+    // Subtle idle bob + live animated lip movement only on nearby (<100m) citizens!
     for (const npc of stateNpcs) {
+      const distSq = (npc.x - playerX) * (npc.x - playerX) + (npc.z - _playerZ) * (npc.z - _playerZ);
+      if (distSq > strictNpcCullSq) {
+        npc.group.visible = false;
+        continue;
+      }
+      npc.group.visible = true;
       npc.group.scale.y = (npc.group.userData.baseHeightY as number | undefined) ?? npc.group.scale.y;
       if (npc.group.userData.baseHeightY === undefined) {
         npc.group.userData.baseHeightY = npc.group.scale.y;
       }
-      const dist = Math.hypot(npc.x - playerX, npc.z - _playerZ);
-      animateCharacterLips(npc.group, dist < 24, elapsed, npc.phase);
+      animateCharacterLips(npc.group, distSq < 24 * 24, elapsed, npc.phase);
     }
 
     // Animate full articulated walking/shopping/commuting/talking human crowds near the player!
     for (const cr of activeCrowds) {
-      cr.update(dt, elapsed, playerX, _playerZ, timeOfDay, playerSpeed, undefined, actorCullDistance);
+      cr.update(dt, elapsed, playerX, _playerZ, timeOfDay, playerSpeed, undefined, strictNpcCull);
     }
 
-    // Animate moving garbage collection vans & street sweepers across Srinagar + active states!
+    // Animate moving garbage collection vans & street sweepers only within 100m!
     for (const u of activeMovingUnits) {
+      const distSq = (u.baseX - playerX) * (u.baseX - playerX) + (u.baseZ - _playerZ) * (u.baseZ - _playerZ);
+      if (distSq > strictNpcCullSq) {
+        u.group.visible = false;
+        continue;
+      }
+      u.group.visible = true;
       u.phase += u.speed * dt;
       const offset = Math.sin(u.phase) * u.span;
       if (u.axis === 'x') {

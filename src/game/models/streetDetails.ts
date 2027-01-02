@@ -947,7 +947,7 @@ export function buildStreetDetailsSystem(
 
   const dynamicStreetSet = new Set<THREE.Object3D>([mistMesh, printMesh, exhaustMesh]);
   const mergedStreetGeos = mergeStaticByMaterial(group, {
-    sectorSize: 120,
+    sectorSize: 55,
     skipRoots: dynamicStreetSet,
     shadowRadiusThreshold: 1.25,
     namePrefix: 'street_static',
@@ -959,6 +959,7 @@ export function buildStreetDetailsSystem(
       const m = obj as THREE.Mesh;
       m.castShadow = false;
       m.frustumCulled = true;
+      if (!m.userData.lodCategory) m.userData.lodCategory = 'SmallClutter';
     }
     if (obj !== group) {
       obj.updateMatrix();

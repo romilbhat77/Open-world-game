@@ -275,9 +275,9 @@ export function buildRealHumanCrowd(
     getGroundY?: (x: number, z: number) => number,
     actorCullDistance?: number,
   ) => {
-    const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, actorCullDistance ?? WORLD_CONFIG.npcActiveRadius);
-    // Frustum and distance culling for max performance (maintain 60fps & RAM < 800MB)
-    const cullDist = npcCull + 230;
+    const npcCull = Math.min(100, WORLD_CONFIG.npcActiveRadius, actorCullDistance ?? 100);
+    // Strict BGMI / Free Fire 100m cutoff: hide & skip all physics, AI & AnimationMixer updates
+    const cullDist = npcCull + 100;
     const dxCenter = Math.abs(playerX - centerX);
     if (dxCenter > cullDist) {
       group.visible = false;
@@ -428,8 +428,13 @@ export function buildRealHumanCrowd(
       if (distToPlayer < 9.5) {
         const angToPlayer = Math.atan2(dx, dz);
         let rel = angToPlayer - a.yaw;
-        while (rel > Math.PI) rel -= Math.PI * 2;
-        while (rel < -Math.PI) rel += Math.PI * 2;
+        if (Number.isFinite(rel)) {
+          let guard = 0;
+          while (rel > Math.PI && guard++ < 200) rel -= Math.PI * 2;
+          while (rel < -Math.PI && guard++ < 200) rel += Math.PI * 2;
+        } else {
+          rel = 0;
+        }
         if (Math.abs(rel) < Math.PI * 0.65 || distToPlayer < 3.5) {
           targetHeadYaw = THREE.MathUtils.clamp(rel, -0.85, 0.85);
         }

@@ -53,7 +53,8 @@ export function isThinOrSmallProp(mesh: THREE.Mesh, radiusThreshold = 1.2): bool
 
 function isInsideSkippedSubtree(obj: THREE.Object3D, root: THREE.Object3D, skipRoots?: Set<THREE.Object3D>): boolean {
   let cur: THREE.Object3D | null = obj;
-  while (cur && cur !== root) {
+  let guard = 0;
+  while (cur && cur !== root && guard++ < 200) {
     if (skipRoots?.has(cur)) return true;
     if (cur.userData?.noMerge || cur.userData?.interactive || cur.userData?.dynamic) return true;
     cur = cur.parent;
