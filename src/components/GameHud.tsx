@@ -1169,6 +1169,13 @@ export function GameHud({
                   : `Damage ${Math.round(snap.vehicleDamagePct ?? 0)}%`}
             </div>
           )}
+          {(snap.witnessAlert || (snap.policeEtaSec ?? 0) > 0) && snap.rescuePhase !== 'blackout' && (
+            <div className="rounded-lg border border-[#f59e0b]/60 bg-[#451a03]/88 px-3 py-1 font-mono text-[11px] font-semibold tabular-nums text-[#fef3c7] shadow-md">
+              {(snap.policeEtaSec ?? 0) > 0
+                ? `${snap.witnessAlert ?? 'Police dispatched'} · ETA ${snap.policeEtaSec}s`
+                : snap.witnessAlert}
+            </div>
+          )}
           {snap.playerMode === 'on_foot' && snap.nearbyItemPrompt && (
             <button
               type="button"

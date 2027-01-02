@@ -550,6 +550,8 @@ export interface HudSnapshot {
   vehicleDamagePct?: number;
   wantedLevel?: number;
   wantedReason?: string | null;
+  witnessAlert?: string | null;
+  policeEtaSec?: number;
   tollMessages?: Array<{ id: number; title: string; body: string; time: string }>;
   keybinds?: KeybindMap;
   handAction?: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap';

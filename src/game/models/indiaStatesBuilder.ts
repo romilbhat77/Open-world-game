@@ -426,7 +426,25 @@ export function buildIndiaStatesWorld(
   const oceanPlane = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 2800)), oceanMat);
   oceanPlane.rotation.x = -Math.PI / 2;
   oceanPlane.position.set(0, -0.18, OCEAN_START_Z + 1400);
+  oceanPlane.matrixAutoUpdate = false;
+  oceanPlane.updateMatrix();
   oceanGroup.add(oceanPlane);
+
+  // Arabian Sea (West wing) and Bay of Bengal (East wing) sharing oceanMat (2 static draw calls total)
+  const sideOceanGeo = trackGlobal(new THREE.PlaneGeometry(6000, 7000));
+  const arabianSeaPlane = new THREE.Mesh(sideOceanGeo, oceanMat);
+  arabianSeaPlane.rotation.x = -Math.PI / 2;
+  arabianSeaPlane.position.set(-1185 - 3000, -0.18, -1000);
+  arabianSeaPlane.matrixAutoUpdate = false;
+  arabianSeaPlane.updateMatrix();
+  oceanGroup.add(arabianSeaPlane);
+
+  const bayOfBengalPlane = new THREE.Mesh(sideOceanGeo, oceanMat);
+  bayOfBengalPlane.rotation.x = -Math.PI / 2;
+  bayOfBengalPlane.position.set(2785 + 3000, -0.18, -1000);
+  bayOfBengalPlane.matrixAutoUpdate = false;
+  bayOfBengalPlane.updateMatrix();
+  oceanGroup.add(bayOfBengalPlane);
 
   // Sandy Coastal Shoreline Strip
   const beachMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0xe9cfa0, roughness: 0.94 }));

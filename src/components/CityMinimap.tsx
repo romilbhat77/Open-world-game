@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { getCityLayout, JAMMU_STATION_X, RAIL_TRACK_Z, SRINAGAR_STATION_X } from '../game/cityLayout';
 import { INDIAN_STATES, NATIONAL_RAIL_END_X } from '../game/indiaStates';
+import { drawPeninsulaBackdrop } from '../game/peninsulaMap';
 import { GpsWaypoint, MinimapSnapshot } from '../game/types';
 
 interface CityMinimapProps {
@@ -115,8 +116,7 @@ export const CityMinimap = memo(function CityMinimap({
       const sctx = off.getContext('2d');
       if (sctx) {
         sctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
-        sctx.fillStyle = bg;
-        sctx.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+        drawPeninsulaBackdrop(sctx, LOGICAL_SIZE, LOGICAL_SIZE, toX, toZ, zMode === 'india', zMode !== 'city');
 
         // Lakes
         sctx.fillStyle = '#256f8a';

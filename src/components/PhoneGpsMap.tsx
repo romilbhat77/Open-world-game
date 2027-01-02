@@ -9,9 +9,9 @@ import {
   getStateAtX,
   INDIAN_STATES,
   NATIONAL_RAIL_END_X,
-  OCEAN_START_Z,
   StateId,
 } from '../game/indiaStates';
+import { drawPeninsulaBackdrop } from '../game/peninsulaMap';
 import type { AddressCategory, GpsWaypoint, HudSnapshot } from '../game/types';
 import {
   AddressEntry,
@@ -203,18 +203,8 @@ export function PhoneGpsMap({
     const toPxY = (wz: number) => cssH * 0.5 + (wz - centerZ) * zoom;
     const toLen = (meters: number) => meters * zoom;
 
-    // 1. Background terrain & Indian Ocean
-    ctx.fillStyle = zoom < 0.03 ? '#0f172a' : activeState.id === 'jk' && centerX > 1450 && centerX < 2550 ? '#292219' : '#13202c';
-    ctx.fillRect(0, 0, cssW, cssH);
-
-    const oceanY = toPxY(OCEAN_START_Z);
-    if (oceanY < cssH) {
-      ctx.fillStyle = '#0c4a6e';
-      ctx.fillRect(0, Math.max(0, oceanY), cssW, cssH - Math.max(0, oceanY));
-      ctx.fillStyle = '#7dd3fc';
-      ctx.font = '600 10px sans-serif';
-      ctx.fillText('INDIAN OCEAN', 10, Math.max(14, oceanY + 14));
-    }
+    // 1. Real Indian Peninsula terrain, Himalayas/northern borders & surrounding seas
+    drawPeninsulaBackdrop(ctx, cssW, cssH, toPxX, toPxY, true, true);
 
     // 2. State territory blocks & labels
     for (const st of INDIAN_STATES) {
@@ -588,13 +578,6 @@ export function PhoneGpsMap({
     setSelectedEntry(entry);
   };
 
-  const recenterOnPlayer = () => {
-    setFollowPlayer(true);
-    setCenterX(playerX);
-    setCenterZ(playerZ);
-    setZoom((z) => Math.max(z, 0.35));
-  };
-
   const selectedDistM = selectedEntry
     ? Math.round(Math.hypot(selectedEntry.x - playerX, selectedEntry.z - playerZ))
     : 0;
@@ -622,29 +605,6 @@ export function PhoneGpsMap({
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
-            onClick={recenterOnPlayer}
-            className={`cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold whitespace-nowrap ${
-              followPlayer ? 'bg-[#4ade80] text-[#052e16]' : 'bg-[#1e293b] text-[#cbd5e1] hover:bg-[#334155]'
-            }`}
-          >
-            Me
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setFollowPlayer(false);
-              setCenterX(22000);
-              setCenterZ(0);
-              setZoom(0.012);
-            }}
-            className={`cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold whitespace-nowrap ${
-              zoom < 0.03 ? 'bg-[#38bdf8] text-[#082f49]' : 'bg-[#1e293b] text-[#cbd5e1] hover:bg-[#334155]'
-            }`}
-          >
-            India
-          </button>
-          <button
-            type="button"
             onClick={() => setExpanded((e) => !e)}
             className="cursor-pointer rounded-md bg-[#1e293b] px-2 py-1 text-[10px] font-semibold whitespace-nowrap text-[#fde68a] hover:bg-[#334155]"
           >
@@ -657,7 +617,7 @@ export function PhoneGpsMap({
       <div className={expanded ? 'grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[1.55fr_1fr]' : 'flex flex-col gap-2'}>
         {/* Left/Top: Zoomable Map Canvas + Zoom Controls + Selected Pin Card */}
         <div className="flex min-h-0 flex-col gap-2">
-          <div className={`relative overflow-hidden rounded-xl border border-[#334155] bg-[#0f172a] ${expanded ? 'min-h-[300px] flex-1' : 'h-[192px]'}`}>
+          <div className={`relative overflow-hidden rounded-xl border border-[#334155] bg-[#0a486e] ${expanded ? 'min-h-[300px] flex-1' : 'h-[192px]'}`}>
             <canvas
               ref={canvasRef}
               onPointerDown={handlePointerDown}

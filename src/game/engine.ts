@@ -51,6 +51,7 @@ import {
   SongSpec,
   StateId,
 } from './indiaStates';
+import { isOutsidePeninsulaCoast } from './peninsulaMap';
 import { getPrimaryLanguageForState, WORLD_INDIA_POPULATION_LABEL } from './indiaSystemsData';
 import { buildKashmirCity, BuiltCityRefs } from './models/cityBuilder';
 import {
@@ -332,6 +333,7 @@ interface Particle {
   maxLife: number;
   size: number;
   gold: boolean;
+  dark?: boolean;
 }
 
 interface ActivePopup {
@@ -582,6 +584,17 @@ export class SnowplowGameEngine {
   private wantedDecayTimer = 0;
   private wantedReason: string | null = null;
   private arrestedHoldTimer = 0;
+  private pendingWitnessReport: {
+    witness: PedestrianEntity;
+    ix: number;
+    iz: number;
+    severity: number;
+    reason: string;
+    callRemainingSec: number;
+  } | null = null;
+  private policeDispatchDelaySec = 0;
+  private policeDispatched = false;
+  private witnessAlert: string | null = null;
   private lastChunkVersion = -1;
   private lastCityLoaded = false;
 
@@ -716,6 +729,7 @@ export class SnowplowGameEngine {
   private rescueDialogue: { speaker: string; text: string } | null = null;
   private vehicleSinking = false;
   private vehicleDamage = new Map<string, number>();
+  private vehicleLastDamageMs = new Map<string, number>();
   private sorryCooldown = 0;
   private tollMessages: Array<{ id: number; title: string; body: string; time: string }> = [];
   private gpsWaypoint: GpsWaypoint | null = null;
@@ -1141,25 +1155,43 @@ export class SnowplowGameEngine {
     if (this.sprayMesh.instanceColor) this.sprayMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.sprayMesh);
 
-    // Pooled soft smoke puffs
-    const smokeGeo = new THREE.IcosahedronGeometry(0.28, 1);
-    const smokeMat = new THREE.MeshStandardMaterial({
-      color: 0xeaf0f6,
-      roughness: 1.0,
+    // Pooled soft billboarded smoke sprites (radial alpha gradient, zero boxy icosahedrons)
+    const smokeCanvas = document.createElement('canvas');
+    smokeCanvas.width = 64;
+    smokeCanvas.height = 64;
+    const sCtx = smokeCanvas.getContext('2d');
+    if (sCtx) {
+      const grad = sCtx.createRadialGradient(32, 32, 3, 32, 32, 30);
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
+      grad.addColorStop(0.35, 'rgba(226, 232, 240, 0.68)');
+      grad.addColorStop(0.7, 'rgba(148, 163, 184, 0.25)');
+      grad.addColorStop(1.0, 'rgba(148, 163, 184, 0.0)');
+      sCtx.fillStyle = grad;
+      sCtx.fillRect(0, 0, 64, 64);
+    }
+    const smokeTex = new THREE.CanvasTexture(smokeCanvas);
+    smokeTex.colorSpace = THREE.SRGBColorSpace;
+    const smokeGeo = new THREE.PlaneGeometry(1, 1);
+    const smokeMat = new THREE.MeshBasicMaterial({
+      map: smokeTex,
+      color: 0xffffff,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.56,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
     this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE);
     this.smokeMesh.frustumCulled = false;
     for (let i = 0; i < MAX_SMOKE; i++) {
-      this.smokeParticles.push({ active: false, x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1, gold: false });
+      this.smokeParticles.push({ active: false, x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1, gold: false, dark: false });
       _dummy.position.set(0, -500, 0);
       _dummy.scale.setScalar(0);
       _dummy.updateMatrix();
       this.smokeMesh.setMatrixAt(i, _dummy.matrix);
+      this.smokeMesh.setColorAt(i, _colorTmp.setHex(0xd8dde3));
     }
     this.smokeMesh.instanceMatrix.needsUpdate = true;
+    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.smokeMesh);
 
     // Falling snowfield surrounding the player smoothly
@@ -2721,7 +2753,7 @@ export class SnowplowGameEngine {
           const stepOut = stepVehicleDynamics(
             dyn,
             v.kind,
-            throttle,
+            dmgPct >= 99 ? 0 : throttle,
             steer,
             this.isBoosting && dmgPct < 88,
             estAltitudeM,
@@ -2773,11 +2805,13 @@ export class SnowplowGameEngine {
             v.dynamics.vzLocal = v.speed;
             v.dynamics.vxLocal *= 0.2;
           }
-          if (impact > 2.4) {
+          if (impact >= 5.0) {
             this.applyVehicleDamage(v, impact, res.x, res.z, res.nx, res.nz, true);
             this.bodySquash = Math.max(0.84, 1.0 - Math.min(0.16, impact * 0.01));
             this.audio.playBump(Math.min(1, impact / 18));
             this.shakeIntensity = Math.min(0.35, this.shakeIntensity + Math.min(0.2, impact * 0.012));
+          } else if (impact > 2.2) {
+            this.audio.playBump(Math.min(0.35, impact / 14));
           }
         }
         v.x = res.x;
@@ -2802,17 +2836,14 @@ export class SnowplowGameEngine {
           this.isBoosting = false;
         } else {
           const curDmgPct = this.vehicleDamage.get(v.id) ?? 0;
-          if (curDmgPct > 40 && Math.random() < dt * (3.5 + (curDmgPct - 40) * 0.14)) {
-            this.spawnSmoke(v.x + Math.sin(v.yaw) * 1.4, v.y + 1.0, v.z + Math.cos(v.yaw) * 1.4, 0.36 + curDmgPct * 0.003, 1.35);
-          }
-          if (curDmgPct >= 82 && Math.random() < dt * 9.0) {
-            this.spawnImpactSparks(
-              v.x + Math.sin(v.yaw) * 1.35,
-              v.y + 0.9,
-              v.z + Math.cos(v.yaw) * 1.35,
-              Math.sin(v.yaw),
-              Math.cos(v.yaw),
-              2,
+          if (curDmgPct >= 55 && Math.random() < dt * (2.6 + (curDmgPct - 55) * 0.14)) {
+            this.spawnSmoke(
+              v.x + Math.sin(v.yaw) * 1.4,
+              v.y + 1.05,
+              v.z + Math.cos(v.yaw) * 1.4,
+              0.75 + curDmgPct * 0.008,
+              1.65 + (curDmgPct >= 82 ? 0.55 : 0),
+              true,
             );
           }
           // Suspension lean (Pacejka spring-damper pitch/roll/heave for cars; banking lean for bikes!)
@@ -3664,9 +3695,9 @@ export class SnowplowGameEngine {
         continue;
       }
 
-      // Flash police patrol roof beacons whenever pursuing or active at night
+      // Flash police patrol roof beacons whenever actively pursuing (after dispatch) or driven
       if (v.policeBeacons) {
-        const activeFlash = this.wantedLevel > 0 || v === this.activeVehicle;
+        const activeFlash = (this.wantedLevel > 0 && this.policeDispatched) || v === this.activeVehicle;
         const phase = Math.sin(this.elapsedClock * 16) > 0;
         (v.policeBeacons.red.material as THREE.MeshBasicMaterial).color.setHex(
           activeFlash && phase ? 0xef4444 : 0x450a0a,
@@ -3676,7 +3707,7 @@ export class SnowplowGameEngine {
         );
       }
 
-      const isPolicePursuit = Boolean(v.isPoliceCar && this.wantedLevel > 0 && !this.insideBuilding);
+      const isPolicePursuit = Boolean(v.isPoliceCar && this.wantedLevel > 0 && this.policeDispatched && !this.insideBuilding);
       if ((!v.isTraffic && !isPolicePursuit) || v === this.activeVehicle) {
         continue;
       }
@@ -3712,14 +3743,14 @@ export class SnowplowGameEngine {
         continue;
       }
       if (!isPolicePursuit) activeTrafficCount++;
-      if (isPolicePursuit && distToPlayer > 280) {
-        // Reposition distant pursuing patrol car onto a nearby perimeter road to maintain active chase!
+      if (isPolicePursuit && distToPlayer > 320) {
+        // Reposition far-away pursuing patrol car onto a distant perimeter road (never beside player)
         const angle = Math.atan2(cur.z, cur.x) + (v.id === 'police_car_1' ? 0.6 : -0.6);
-        v.x = THREE.MathUtils.clamp(cur.x + Math.cos(angle) * 72, WORLD_BOUNDS.minX + 10, WORLD_BOUNDS.maxX - 10);
-        v.z = THREE.MathUtils.clamp(cur.z + Math.sin(angle) * 72, WORLD_BOUNDS.minZ + 10, WORLD_BOUNDS.maxZ - 10);
+        v.x = THREE.MathUtils.clamp(cur.x + Math.cos(angle) * 155, WORLD_BOUNDS.minX + 10, WORLD_BOUNDS.maxX - 10);
+        v.z = THREE.MathUtils.clamp(cur.z + Math.sin(angle) * 155, WORLD_BOUNDS.minZ + 10, WORLD_BOUNDS.maxZ - 10);
         v.yaw = Math.atan2(cur.x - v.x, cur.z - v.z);
-        v.speed = 12;
-        if (v.dynamics) v.dynamics.vzLocal = 12;
+        v.speed = 14;
+        if (v.dynamics) v.dynamics.vzLocal = 14;
       }
       if (!v.root.visible) v.root.visible = true;
 
@@ -4910,7 +4941,25 @@ export class SnowplowGameEngine {
         p.rig.rightArm.rotation.x = -1.65;
         if (p.rig.rightForearm) p.rig.rightForearm.rotation.x = -1.15;
         if (p.rig.phoneProp) p.rig.phoneProp.visible = true;
-        p.stateTimer = (p.stateTimer ?? 6) - dt;
+        p.stateTimer = (p.stateTimer ?? 5.0) - dt;
+        if (this.pendingWitnessReport && this.pendingWitnessReport.witness === p) {
+          this.pendingWitnessReport.callRemainingSec -= dt;
+          if (this.pendingWitnessReport.callRemainingSec <= 0) {
+            const rep = this.pendingWitnessReport;
+            this.pendingWitnessReport = null;
+            const nextWanted = Math.min(
+              5,
+              Math.max(this.wantedLevel + (rep.severity >= 0.75 ? 1 : this.wantedLevel === 0 ? 1 : 0), rep.severity >= 0.9 ? 2 : 1),
+            );
+            this.wantedLevel = nextWanted;
+            this.wantedReason = rep.reason;
+            this.wantedDecayTimer = 24.0;
+            this.policeDispatched = false;
+            this.policeDispatchDelaySec = 15 + Math.random() * 10;
+            this.witnessAlert = 'Police dispatched';
+            this.spawnPopup(`Reported! Police ETA ${Math.ceil(this.policeDispatchDelaySec)}s`, p.x, 2.7, p.z, '#f59e0b');
+          }
+        }
         if (p.stateTimer <= 0) {
           p.state = 'walk';
           if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
@@ -5014,6 +5063,32 @@ export class SnowplowGameEngine {
     }
   }
 
+  private getVehicleDurabilityFactor(kind: VehicleKind): number {
+    switch (kind) {
+      case 'motorbike':
+      case 'scooter':
+        return 1.05;
+      case 'suv':
+      case 'pickup':
+      case 'van':
+      case 'matador':
+      case 'ambulance':
+      case 'army_jeep':
+        return 0.82;
+      case 'bus':
+      case 'dump_truck':
+      case 'army_truck':
+      case 'concrete_mixer':
+      case 'bulldozer':
+      case 'road_roller':
+      case 'jcb':
+      case 'armored_apc':
+        return 0.6;
+      default:
+        return 0.95;
+    }
+  }
+
   private applyVehicleDamage(
     v: DrivableVehicle,
     impactSpeedMs: number,
@@ -5023,20 +5098,51 @@ export class SnowplowGameEngine {
     nz: number,
     byPlayer: boolean,
   ): void {
-    if (impactSpeedMs < 2.2) return;
+    // Ignore micro-bumps / slow scrapes under ~18 km/h (5.0 m/s)
+    if (impactSpeedMs < 5.0) return;
+    const nowMs = performance.now();
+    const lastMs = this.vehicleLastDamageMs.get(v.id) ?? 0;
+    if (nowMs - lastMs < 450) return;
+    this.vehicleLastDamageMs.set(v.id, nowMs);
+
     const prevDmg = this.vehicleDamage.get(v.id) ?? 0;
-    const added = Math.max(1, Math.round(impactSpeedMs * 1.45));
+    const durability = this.getVehicleDurabilityFactor(v.kind);
+    let rawDmg: number;
+    if (impactSpeedMs < 10.0) {
+      rawDmg = 1.0 + (impactSpeedMs - 5.0) * 0.25; // minor hit: 1–2%
+    } else if (impactSpeedMs < 16.0) {
+      rawDmg = 3.0 + (impactSpeedMs - 10.0) * 0.35; // medium hit: 3–5%
+    } else {
+      rawDmg = 5.5 + Math.min(4.5, (impactSpeedMs - 16.0) * 0.32); // hard crash: 5.5–10%
+    }
+    const added = Math.max(1, Math.round(rawDmg * durability));
     const nextDmg = Math.min(100, prevDmg + added);
     this.vehicleDamage.set(v.id, nextDmg);
     v.dentLevel = Math.min(1.0, nextDmg / 100);
-    this.spawnImpactSparks(hitX, 0.85, hitZ, nx, nz, Math.min(10, Math.max(3, Math.round(impactSpeedMs * 0.7))));
-    if (impactSpeedMs > 4.5) {
+
+    if (impactSpeedMs >= 10.5) {
+      this.spawnImpactSparks(hitX, 0.85, hitZ, nx, nz, Math.min(5, Math.max(2, Math.round(impactSpeedMs * 0.28))));
+    }
+    if (impactSpeedMs >= 8.0) {
       this.spawnImpactScar(hitX, 1.05, hitZ, v.yaw);
-      this.spawnSmoke(hitX, 0.9, hitZ, 0.52, 1.15);
+      this.spawnSmoke(hitX, 0.95, hitZ, 0.9, 1.5, true);
     }
-    if (byPlayer && impactSpeedMs > 8.0) {
-      this.triggerCrowdIncident(hitX, hitZ, Math.min(1, impactSpeedMs / 20), true, 'Reckless Crash');
+    if (byPlayer && impactSpeedMs >= 12.5) {
+      this.triggerCrowdIncident(hitX, hitZ, Math.min(1, impactSpeedMs / 24), true, 'Reckless Crash');
     }
+  }
+
+  private applyPedImpactVehicleDamage(v: DrivableVehicle, kmh: number): void {
+    if (kmh < 18) return;
+    const nowMs = performance.now();
+    const lastMs = this.vehicleLastDamageMs.get(v.id) ?? 0;
+    if (nowMs - lastMs < 450) return;
+    this.vehicleLastDamageMs.set(v.id, nowMs);
+    const durability = this.getVehicleDurabilityFactor(v.kind);
+    const added = kmh <= 40 ? 1 : Math.max(1, Math.round(2.5 * durability));
+    const nextDmg = Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + added);
+    this.vehicleDamage.set(v.id, nextDmg);
+    v.dentLevel = Math.min(1, nextDmg / 100);
   }
 
   private handleVehicleHitPedestrian(
@@ -5082,38 +5188,41 @@ export class SnowplowGameEngine {
       p.stateTimer = 1.15;
       p.vx = dirX * Math.max(1.8, relSpd * 0.55);
       p.vz = dirZ * Math.max(1.8, relSpd * 0.55);
-      v.speed *= 0.72;
+      v.speed *= 0.78;
       if (byPlayer && this.sorryCooldown <= 0) {
         this.sorryCooldown = 2.6;
         this.spawnPopup('Watch out!', p.x, 2.3, p.z, '#fde047');
         this.audio.playBump(0.28);
       }
-      if (kmh > 4) {
-        this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 1));
-      }
     } else if (kmh <= 40) {
+      if (this.pendingWitnessReport?.witness === p) {
+        this.pendingWitnessReport = null;
+        this.witnessAlert = null;
+      }
       p.state = 'airborne';
       p.vx = dirX * Math.max(4.5, relSpd * 0.65);
       p.vz = dirZ * Math.max(4.5, relSpd * 0.65);
       p.vy = 2.6;
       p.fallPitch = 0;
       p.tumbleYaw = 0;
-      v.speed *= 0.55;
-      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 4));
-      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
+      v.speed *= 0.65;
+      this.applyPedImpactVehicleDamage(v, kmh);
       this.audio.playBump(0.58);
       this.triggerCrowdIncident(p.x, p.z, 0.55, byPlayer, 'Pedestrian Hit');
     } else {
+      if (this.pendingWitnessReport?.witness === p) {
+        this.pendingWitnessReport = null;
+        this.witnessAlert = null;
+      }
       p.state = 'airborne';
       p.vx = dirX * Math.min(20, relSpd * 0.72);
       p.vz = dirZ * Math.min(20, relSpd * 0.72);
       p.vy = THREE.MathUtils.clamp(relSpd * 0.34, 4.2, 8.2);
       p.fallPitch = 0;
       p.tumbleYaw = 0;
-      v.speed *= 0.48;
-      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 8));
-      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
-      this.spawnImpactSparks(p.x, 0.9, p.z, -nx, -nz, 5);
+      v.speed *= 0.58;
+      this.applyPedImpactVehicleDamage(v, kmh);
+      this.spawnImpactSparks(p.x, 0.9, p.z, -nx, -nz, 3);
       if (byPlayer) {
         this.audio.playBump(0.92);
         this.shakeIntensity = Math.min(0.35, this.shakeIntensity + 0.16);
@@ -5146,14 +5255,11 @@ export class SnowplowGameEngine {
       cp.stateTimer = 1.1;
       cp.vx = dirX * Math.max(1.8, relSpd * 0.55);
       cp.vz = dirZ * Math.max(1.8, relSpd * 0.55);
-      v.speed *= 0.74;
+      v.speed *= 0.78;
       if (byPlayer && this.sorryCooldown <= 0) {
         this.sorryCooldown = 2.6;
         this.spawnPopup('Sorry! Watch out!', cp.x, 2.3, cp.z, '#fde047');
         this.audio.playBump(0.28);
-      }
-      if (kmh > 4) {
-        this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 1));
       }
     } else if (kmh <= 40) {
       cp.state = 'airborne';
@@ -5162,9 +5268,8 @@ export class SnowplowGameEngine {
       cp.vy = 2.6;
       cp.fallPitch = 0;
       cp.tumbleYaw = 0;
-      v.speed *= 0.55;
-      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 4));
-      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
+      v.speed *= 0.65;
+      this.applyPedImpactVehicleDamage(v, kmh);
       this.audio.playBump(0.58);
       this.triggerCrowdIncident(cp.x, cp.z, 0.55, byPlayer, 'Pedestrian Hit');
     } else {
@@ -5174,10 +5279,9 @@ export class SnowplowGameEngine {
       cp.vy = THREE.MathUtils.clamp(relSpd * 0.34, 4.2, 8.2);
       cp.fallPitch = 0;
       cp.tumbleYaw = 0;
-      v.speed *= 0.48;
-      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 8));
-      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
-      this.spawnImpactSparks(cp.x, 0.9, cp.z, -obbHit.nx, -obbHit.nz, 5);
+      v.speed *= 0.58;
+      this.applyPedImpactVehicleDamage(v, kmh);
+      this.spawnImpactSparks(cp.x, 0.9, cp.z, -obbHit.nx, -obbHit.nz, 3);
       if (byPlayer) {
         this.audio.playBump(0.92);
         this.shakeIntensity = Math.min(0.35, this.shakeIntensity + 0.16);
@@ -5189,24 +5293,20 @@ export class SnowplowGameEngine {
   private triggerCrowdIncident(ix: number, iz: number, severity: number, byPlayer: boolean, reason: string): void {
     this.worldSystems.reportIncident(ix, iz, severity);
 
-    let callerAssigned = false;
+    let chosenWitness: PedestrianEntity | null = null;
+    let bestWitnessDist = 999;
     for (const p of this.pedestrians) {
       if (p.state === 'airborne' || p.state === 'downed') continue;
       const dist = Math.hypot(p.x - ix, p.z - iz);
-      if (dist < 42) {
-        if (!callerAssigned && dist > 8 && dist < 34) {
-          callerAssigned = true;
-          p.state = 'call_police';
-          p.stateTimer = 7.5;
-          p.panicX = ix;
-          p.panicZ = iz;
-          this.spawnPopup('Calling Police 112!', p.x, 2.5, p.z, '#f87171');
-        } else {
-          p.state = 'panic';
-          p.stateTimer = 7.0 + Math.random() * 4.0;
-          p.panicX = ix;
-          p.panicZ = iz;
-        }
+      if (dist <= 40 && dist > 2.2 && dist < bestWitnessDist) {
+        bestWitnessDist = dist;
+        chosenWitness = p;
+      }
+      if (dist < 42 && p !== chosenWitness) {
+        p.state = 'panic';
+        p.stateTimer = 7.0 + Math.random() * 4.0;
+        p.panicX = ix;
+        p.panicZ = iz;
       }
     }
     if (this.indiaStatesRefs) {
@@ -5230,17 +5330,28 @@ export class SnowplowGameEngine {
       }
     }
 
-    if (byPlayer) {
-      const nextWanted = Math.min(5, Math.max(this.wantedLevel + (severity >= 0.75 ? 1 : this.wantedLevel === 0 ? 1 : 0), severity >= 0.9 ? 2 : 1));
-      if (nextWanted > this.wantedLevel) {
-        this.wantedLevel = nextWanted;
+    // Realistic witness check: police are ONLY called if a nearby living bystander (<=40m) sees it
+    if (byPlayer && chosenWitness) {
+      if (!this.pendingWitnessReport && !this.policeDispatched) {
+        const callDuration = 4.5 + Math.random() * 1.5;
+        chosenWitness.state = 'call_police';
+        chosenWitness.stateTimer = callDuration;
+        chosenWitness.panicX = ix;
+        chosenWitness.panicZ = iz;
+        this.pendingWitnessReport = {
+          witness: chosenWitness,
+          ix,
+          iz,
+          severity,
+          reason,
+          callRemainingSec: callDuration,
+        };
+        this.witnessAlert = 'Witness reporting crime...';
+        this.spawnPopup('Witness calling 112...', chosenWitness.x, 2.5, chosenWitness.z, '#fbbf24');
+      } else if (this.wantedLevel > 0) {
         this.wantedReason = reason;
-        this.audio.playPoliceSirenPulse();
-        this.spawnPopup(`WANTED ★${this.wantedLevel}`, ix, 3.1, iz, '#ef4444');
-      } else {
-        this.wantedReason = reason;
+        this.wantedDecayTimer = 24.0;
       }
-      this.wantedDecayTimer = 22.0;
     }
   }
 
@@ -5248,6 +5359,36 @@ export class SnowplowGameEngine {
     if (this.wantedLevel <= 0 || this.insideBuilding) return;
 
     const focus = this.getPlayerFocus();
+
+    // Realistic 15–25s dispatch ETA before police units leave a distant road node
+    if (!this.policeDispatched) {
+      this.policeDispatchDelaySec = Math.max(0, this.policeDispatchDelaySec - dt);
+      if (this.policeDispatchDelaySec <= 0) {
+        this.policeDispatched = true;
+        this.witnessAlert = null;
+        this.audio.playPoliceSirenPulse();
+        this.spawnPopup(`WANTED ★${this.wantedLevel} — Police En Route`, focus.x, 3.0, focus.z, '#ef4444');
+        // Place police cars on distant perimeter roads (145–175m away), never teleported right beside player
+        let pIdx = 0;
+        for (const v of this.vehicles) {
+          if (!v.isPoliceCar || v === this.activeVehicle) continue;
+          const dist = Math.hypot(v.x - focus.x, v.z - focus.z);
+          if (dist < 110 || dist > 260) {
+            const angle = Math.atan2(focus.z, focus.x) + (pIdx % 2 === 0 ? 0.55 : -0.55);
+            const spawnDist = 148 + pIdx * 18;
+            v.x = THREE.MathUtils.clamp(focus.x + Math.cos(angle) * spawnDist, WORLD_BOUNDS.minX + 10, WORLD_BOUNDS.maxX - 10);
+            v.z = THREE.MathUtils.clamp(focus.z + Math.sin(angle) * spawnDist, WORLD_BOUNDS.minZ + 10, WORLD_BOUNDS.maxZ - 10);
+            v.yaw = Math.atan2(focus.x - v.x, focus.z - v.z);
+            v.speed = 14;
+            if (v.dynamics) v.dynamics.vzLocal = 14;
+            v.root.visible = true;
+          }
+          pIdx++;
+        }
+      }
+      return;
+    }
+
     let closestPoliceDist = 9999;
     for (const v of this.vehicles) {
       if (!v.isPoliceCar) continue;
@@ -5276,6 +5417,10 @@ export class SnowplowGameEngine {
         this.wantedLevel = 0;
         this.wantedReason = null;
         this.wantedDecayTimer = 0;
+        this.pendingWitnessReport = null;
+        this.policeDispatchDelaySec = 0;
+        this.policeDispatched = false;
+        this.witnessAlert = null;
         this.spawnPopup(`Police Fine -${fine} Coins`, focus.x, 3.0, focus.z, '#fb7185');
         return;
       }
@@ -5291,6 +5436,10 @@ export class SnowplowGameEngine {
         this.wantedDecayTimer = 14.0;
         if (this.wantedLevel === 0) {
           this.wantedReason = null;
+          this.pendingWitnessReport = null;
+          this.policeDispatchDelaySec = 0;
+          this.policeDispatched = false;
+          this.witnessAlert = null;
           this.spawnPopup('Wanted Cleared!', focus.x, 2.8, focus.z, '#4ade80');
         }
       }
@@ -5376,8 +5525,8 @@ export class SnowplowGameEngine {
     for (const lk of this.layout.lakes) {
       if (Math.abs(x - lk.cx) < lk.w * 0.5 - 1.8 && Math.abs(z - lk.cz) < lk.d * 0.5 - 1.8) return true;
     }
-    // Deep ocean south of shoreline beach & safety fence
-    return z > OCEAN_START_Z + 12;
+    // Surrounding ocean waters matching the peninsula coast (Arabian Sea West, Bay of Bengal East, Indian Ocean South)
+    return isOutsidePeninsulaCoast(x, z, OCEAN_START_Z);
   }
 
   private sampleGroundHeight(x: number, z: number): number {
@@ -5925,10 +6074,15 @@ export class SnowplowGameEngine {
     }
     this.vehicles = [];
     this.vehicleDamage.clear();
+    this.vehicleLastDamageMs.clear();
     this.wantedLevel = 0;
     this.wantedDecayTimer = 0;
     this.wantedReason = null;
     this.arrestedHoldTimer = 0;
+    this.pendingWitnessReport = null;
+    this.policeDispatchDelaySec = 0;
+    this.policeDispatched = false;
+    this.witnessAlert = null;
     for (const p of this.pedestrians) {
       this.scene.remove(p.rig.root);
       p.rig.dispose();
@@ -7032,6 +7186,10 @@ export class SnowplowGameEngine {
     this.wantedDecayTimer = 0;
     this.wantedReason = null;
     this.arrestedHoldTimer = 0;
+    this.pendingWitnessReport = null;
+    this.policeDispatchDelaySec = 0;
+    this.policeDispatched = false;
+    this.witnessAlert = null;
 
     // Exit any active vehicle, train, ride, or flight cleanly
     if (this.trainRiding) {
@@ -8959,25 +9117,27 @@ export class SnowplowGameEngine {
     if (colorDirty && this.sprayMesh.instanceColor) this.sprayMesh.instanceColor.needsUpdate = true;
   }
 
-  private spawnSmoke(x: number, y: number, z: number, size: number, life: number): void {
+  private spawnSmoke(x: number, y: number, z: number, size: number, life: number, dark = false): void {
     const p = this.smokeParticles[this.smokeCursor];
     this.smokeCursor = (this.smokeCursor + 1) % MAX_SMOKE;
     p.active = true;
     p.x = x; p.y = y; p.z = z;
-    p.vx = 0.4 + Math.random() * 0.3;
-    p.vy = 1.2 + Math.random() * 0.6;
-    p.vz = (Math.random() - 0.5) * 0.3;
+    p.vx = (Math.random() - 0.5) * 0.45 + 0.18;
+    p.vy = dark ? 1.55 + Math.random() * 0.65 : 1.15 + Math.random() * 0.55;
+    p.vz = (Math.random() - 0.5) * 0.45;
     p.maxLife = life;
     p.life = life;
     p.size = size;
+    p.dark = dark;
   }
 
   private updateSmoke(dt: number): void {
     if (this.cityRefs && this.cityRefs.chimneyTips.length > 0 && Math.random() < dt * 7) {
       const tip = this.cityRefs.chimneyTips[Math.floor(Math.random() * this.cityRefs.chimneyTips.length)];
-      this.spawnSmoke(tip.x, tip.y, tip.z, 0.9, 2.8 + Math.random() * 0.9);
+      this.spawnSmoke(tip.x, tip.y, tip.z, 1.05, 2.8 + Math.random() * 0.9, false);
     }
     let dirty = false;
+    let colorDirty = false;
     for (let i = 0; i < MAX_SMOKE; i++) {
       const p = this.smokeParticles[i];
       if (!p.active) continue;
@@ -8995,13 +9155,29 @@ export class SnowplowGameEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      const scale = p.size * (0.65 + prog * 1.4) * (1 - prog * 0.65);
+      // Billboarding facing active camera with smooth expansion & gentle end-of-life shrink
+      const grow = 0.55 + prog * 1.85;
+      const fadeShrink = prog > 0.72 ? Math.max(0.05, 1 - (prog - 0.72) / 0.28) : 1.0;
+      const scale = p.size * grow * fadeShrink;
       _dummy.position.set(p.x, p.y, p.z);
+      _dummy.quaternion.copy(this.camera.quaternion);
       _dummy.scale.setScalar(Math.max(0.01, scale));
       _dummy.updateMatrix();
       this.smokeMesh.setMatrixAt(i, _dummy.matrix);
+      // Soft gray/dark-gray engine smoke vs warm off-white chimney puffs
+      if (p.dark) {
+        const shade = THREE.MathUtils.lerp(0.26, 0.56, prog);
+        _colorTmp.setRGB(shade, shade * 1.02, shade * 1.06);
+      } else {
+        const shade = THREE.MathUtils.lerp(0.88, 0.72, prog);
+        _colorTmp.setRGB(shade, shade * 1.01, shade * 1.03);
+      }
+      this.smokeMesh.setColorAt(i, _colorTmp);
+      colorDirty = true;
     }
+    _dummy.quaternion.identity();
     if (dirty) this.smokeMesh.instanceMatrix.needsUpdate = true;
+    if (colorDirty && this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
   }
 
   private updateBells(dt: number): void {
@@ -9407,6 +9583,9 @@ export class SnowplowGameEngine {
             this.wantedLevel = 1;
             this.wantedDecayTimer = 28;
             this.wantedReason = 'Unpaid Shop Item';
+            this.policeDispatched = false;
+            this.policeDispatchDelaySec = 15 + Math.random() * 10;
+            this.witnessAlert = 'Shopkeeper called police';
           }
         }
       }
@@ -10092,6 +10271,8 @@ export class SnowplowGameEngine {
       vehicleDamagePct: this.activeVehicle ? (this.vehicleDamage.get(this.activeVehicle.id) ?? 0) : 0,
       wantedLevel: this.wantedLevel,
       wantedReason: this.wantedReason,
+      witnessAlert: this.witnessAlert,
+      policeEtaSec: !this.policeDispatched && this.policeDispatchDelaySec > 0 ? Math.ceil(this.policeDispatchDelaySec) : 0,
       tollMessages: [...this.tollMessages],
       keybinds: { ...this.keybinds },
       handAction: this.handAction,
@@ -10458,7 +10639,9 @@ export class SnowplowGameEngine {
     this.sprayMesh.geometry.dispose();
     (this.sprayMesh.material as THREE.Material).dispose();
     this.smokeMesh.geometry.dispose();
-    (this.smokeMesh.material as THREE.Material).dispose();
+    const smokeMat = this.smokeMesh.material as THREE.MeshBasicMaterial;
+    smokeMat.map?.dispose();
+    smokeMat.dispose();
     this.flakePoints.geometry.dispose();
     (this.flakePoints.material as THREE.Material).dispose();
     this.envRenderTarget?.dispose();
