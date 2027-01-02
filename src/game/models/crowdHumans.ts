@@ -29,6 +29,7 @@ export interface CrowdPersonRef {
   tumbleYaw: number;
   panicX: number;
   panicZ: number;
+  isVisibleMesh?: () => boolean;
 }
 
 interface CrowdAgent extends CrowdPersonRef {
@@ -242,6 +243,7 @@ export function buildRealHumanCrowd(
       animAccum: 0,
       frameSlot: i % 3,
       model: clonedHuman,
+      isVisibleMesh: () => clonedHuman.root.visible && clonedHuman.hasVisibleMesh,
     });
   }
 
@@ -300,7 +302,10 @@ export function buildRealHumanCrowd(
         if (dotBehind < -70) {
           const sideOff = ((i % 5) - 2) * 8;
           const aheadX = playerX + travelDirX * 58 - travelDirZ * sideOff;
-          const aheadZ = playerZ + travelDirZ * 58 + travelDirX * sideOff;
+          let aheadZ = playerZ + travelDirZ * 58 + travelDirX * sideOff;
+          if (Math.abs(aheadZ) < 10.8) {
+            aheadZ = aheadZ >= 0 ? 11.6 : -11.6;
+          }
           a.x = Math.max(centerX - 240, Math.min(centerX + 240, aheadX));
           a.z = Math.max(-160, Math.min(140, aheadZ));
           a.min = Math.min(a.min, a.x - 16);

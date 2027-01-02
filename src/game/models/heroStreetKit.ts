@@ -10,6 +10,7 @@ export interface HeroStreetSystem {
   group: THREE.Group;
   chimneySmokeTips: THREE.Vector3[];
   physicalDoors: PhysicalDoorRef[];
+  buildingProxies: Map<string, THREE.Group>;
   update: (dt: number, elapsed: number, nightFactor: number, snowFactor: number) => void;
   applyCc0Maps: (bundle: Cc0AssetBundle) => void;
   dispose: () => void;
@@ -586,6 +587,7 @@ export function buildHeroStreetKit(
   // =========================================================================
   // 2) HERO BUILDINGS on Residency Boulevard (replaces raw boxes & cones!)
   // =========================================================================
+  const buildingProxies = new Map<string, THREE.Group>();
   const tinPalette = [tinGreenMat, tinRustMat, tinSlateMat];
   const heroBuildings = layout.buildings.filter(isHeroStreetBuilding);
   heroBuildings.forEach((b, idx) => {
@@ -754,6 +756,15 @@ export function buildHeroStreetKit(
 
     bg.position.set(b.x, 0, b.z);
     bg.rotation.y = b.rot;
+    bg.userData.noMerge = true;
+    heroSkipRoots.add(bg);
+    const bMerged = mergeStaticByMaterial(bg, {
+      sectorSize: 64,
+      shadowRadiusThreshold: 1.25,
+      namePrefix: `hero_bld_${idx}`,
+    });
+    for (const mg of bMerged) disposables.push(mg);
+    buildingProxies.set(`${b.x.toFixed(1)}_${b.z.toFixed(1)}`, bg);
     group.add(bg);
   });
 
@@ -1026,5 +1037,5 @@ export function buildHeroStreetKit(
     for (const d of disposables) d.dispose();
   };
 
-  return { group, chimneySmokeTips, physicalDoors, update, applyCc0Maps, dispose };
+  return { group, chimneySmokeTips, physicalDoors, buildingProxies, update, applyCc0Maps, dispose };
 }

@@ -76,6 +76,10 @@ import {
 import { buildIndiaStatesWorld, BuiltStatesRefs } from './models/indiaStatesBuilder';
 import { buildBuildingInterior, INTERIOR_ORIGIN_Y, InteriorSceneRef } from './models/interiors';
 import {
+  NearbyLiftInfo,
+  StreamedInteriorManager,
+} from './models/streamedInteriors';
+import {
   buildMansionEstate,
   BuiltMansionEstate,
   EstateHorse,
@@ -200,6 +204,7 @@ import {
   CameraViewMode,
   ChaloBusInfo,
   DictationEntry,
+  EnterableBuildingSlot,
   FlightStatus,
   GamePhase,
   getComboMultiplier,
@@ -271,6 +276,7 @@ interface DrivableVehicle {
   visualCenterY?: number;
   wheels: THREE.Mesh[];
   frontWheelPivots: THREE.Group[];
+  getDriverDoorPivot?: () => THREE.Group | undefined;
   headlightGlowLeft: THREE.Mesh;
   headlightGlowRight: THREE.Mesh;
   headlightMat?: THREE.MeshStandardMaterial;
@@ -469,6 +475,22 @@ export class SnowplowGameEngine {
   private transitionLabel: string | null = null;
   private transitionCallback: (() => void) | null = null;
   private transitionTarget = new THREE.Vector3();
+
+  // 1.2s Real-World Car Door Enter & Exit Sequence (with 1.5s fail-safe)
+  private vehicleDoorAnim: {
+    mode: 'enter' | 'exit';
+    vehicle: DrivableVehicle;
+    elapsed: number;
+    durationSec: number;
+    timeoutSec: number;
+    startX: number;
+    startZ: number;
+    sillX: number;
+    sillZ: number;
+    seatX: number;
+    seatZ: number;
+    isBookedPickup: boolean;
+  } | null = null;
 
   // Religious Prayer Ambience
   private currentPrayerKind: PrayerKind = 'none';
@@ -729,6 +751,9 @@ export class SnowplowGameEngine {
   } | null = null;
   private travelActionPrompt: HudSnapshot['travelActionPrompt'] = null;
   private nearbyDoor: PhysicalDoorRef | null = null;
+  private streamedInteriors = new StreamedInteriorManager();
+  private combinedEnterableSlots: EnterableBuildingSlot[] = [];
+  private nearbyLift: NearbyLiftInfo | null = null;
   private nearbyItem: WorldItemInstance | null = null;
   private pendingPickupItem: WorldItemInstance | null = null;
   private seededShopIds = new Set<string>();
@@ -1726,7 +1751,7 @@ export class SnowplowGameEngine {
       dt,
       focusNow.x,
       focusNow.z,
-      (wx, wz) => this.sampleGroundHeight(wx, wz),
+      (wx, wz) => this.sampleGroundHeight(wx, wz, 0.04),
       (wx, wz, r) => this.resolveCollisions(wx, wz, r),
     );
     this.updateWalkInShops(dt);
@@ -1940,6 +1965,19 @@ export class SnowplowGameEngine {
       const qNow = QUALITY_PRESETS[this.qualityPreset];
       const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, this.renderTiers.tier3DynamicActor);
       this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, npcCull, qNow.maxActivePeds);
+      if (!this.insideBuilding) {
+        this.streamedInteriors.update(
+          dt,
+          focus.x,
+          this.footBody.y,
+          focus.z,
+          this.playerMode === 'on_foot' ? this.footBody : undefined,
+          (bName, fl) => {
+            this.audio.playPhonePing();
+            this.spawnPopup(`${bName} · Floor ${fl === 1 ? 'G' : fl}`, focus.x, this.footBody.y + 2.2, focus.z, '#38bdf8');
+          },
+        );
+      }
       if (this.phase !== 'playing' || Boolean(this.insideBuilding)) {
         if (this.activeAmbientTalk !== null) {
           this.ambientTalk.stop();
@@ -2080,6 +2118,117 @@ export class SnowplowGameEngine {
 
     let audioSnowContact = 0;
     let audioSpeedRatio = 0;
+
+    // 1.2s Real-World Car Door Enter/Exit Sequence (1.5s hard timeout fail-safe)
+    if (this.vehicleDoorAnim) {
+      const anim = this.vehicleDoorAnim;
+      anim.elapsed += dt;
+      const v = anim.vehicle;
+      const doorPivot = v.getDriverDoorPivot?.();
+      const tNorm = Math.min(1, anim.elapsed / anim.durationSec);
+      const isTwoWheeler = v.kind === 'motorbike' || v.kind === 'scooter' || v.kind === 'helicopter';
+
+      if (anim.mode === 'enter') {
+        if (tNorm < 0.28) {
+          const u = tNorm / 0.28;
+          this.footX = THREE.MathUtils.lerp(anim.startX, anim.sillX, u);
+          this.footZ = THREE.MathUtils.lerp(anim.startZ, anim.sillZ, u);
+          this.footYaw = Math.atan2(v.x - this.footX, v.z - this.footZ);
+          this.driverRig.root.position.set(this.footX, this.sampleGroundHeight(this.footX, this.footZ), this.footZ);
+          this.driverRig.root.rotation.set(0, this.footYaw, 0);
+          this.driverRig.root.visible = this.isChaseCamera();
+          this.driverRig.updateAnimation?.(dt, 2.2, false, false);
+        } else if (tNorm < 0.56) {
+          const u = (tNorm - 0.28) / 0.28;
+          const reach = Math.sin(u * Math.PI);
+          if (doorPivot && !isTwoWheeler) {
+            doorPivot.rotation.y = THREE.MathUtils.lerp(0, -0.96, u);
+          }
+          this.footYaw = Math.atan2(v.x - anim.sillX, v.z - anim.sillZ);
+          this.driverRig.root.position.set(anim.sillX, this.sampleGroundHeight(anim.sillX, anim.sillZ), anim.sillZ);
+          this.driverRig.root.rotation.set(0, this.footYaw, 0);
+          this.driverRig.root.visible = this.isChaseCamera();
+          this.setRigPose(this.driverRig, 'rightArm', -1.22 * reach, 0, -0.1 * reach);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.38 * reach, 0, 0);
+          this.setRigPose(this.driverRig, 'leftArm', 0, 0, 0);
+          this.setRigPose(this.driverRig, 'leftLeg', 0, 0, 0);
+          this.setRigPose(this.driverRig, 'rightLeg', 0, 0, 0);
+          this.driverRig.updateAnimation?.(dt, 0, false, true);
+        } else if (tNorm < 0.84) {
+          const u = (tNorm - 0.56) / 0.28;
+          if (doorPivot && !isTwoWheeler) doorPivot.rotation.y = -0.96;
+          this.footX = THREE.MathUtils.lerp(anim.sillX, anim.seatX, u);
+          this.footZ = THREE.MathUtils.lerp(anim.sillZ, anim.seatZ, u);
+          this.driverRig.root.position.set(this.footX, v.y + 0.35, this.footZ);
+          this.driverRig.root.rotation.set(0, v.yaw, 0);
+          this.driverRig.root.visible = this.isChaseCamera() && (isTwoWheeler || u < 0.65);
+          this.setRigPose(this.driverRig, 'leftLeg', -1.1 * u, 0, 0);
+          this.setRigPose(this.driverRig, 'rightLeg', -1.1 * u, 0, 0);
+          this.setRigPose(this.driverRig, 'leftArm', -0.65 * u, 0, 0);
+          this.setRigPose(this.driverRig, 'rightArm', -0.65 * u, 0, 0);
+          this.driverRig.updateAnimation?.(dt, 0, false, true);
+        } else {
+          const u = (tNorm - 0.84) / 0.16;
+          if (doorPivot && !isTwoWheeler) {
+            doorPivot.rotation.y = THREE.MathUtils.lerp(-0.96, 0, u);
+          }
+          if (!isTwoWheeler) this.driverRig.root.visible = false;
+        }
+        this.camLook.lerp(_vec3A.set(v.x, v.y + 1.0, v.z), Math.min(1, dt * 8));
+        this.camera.lookAt(this.camLook);
+        if (tNorm >= 1 || anim.elapsed >= anim.timeoutSec) {
+          if (doorPivot) doorPivot.rotation.y = 0;
+          this.vehicleDoorAnim = null;
+          this.transitionLabel = null;
+          this.finishVehicleEnter(v, anim.isBookedPickup);
+        }
+        this.audio.updateContinuous(false, 0, 0, false);
+        this.updatePopups(dt);
+        return;
+      } else {
+        // Exit sequence: open door -> step out to safe sill -> close door
+        v.speed = 0;
+        if (tNorm < 0.32) {
+          const u = tNorm / 0.32;
+          if (doorPivot && !isTwoWheeler) {
+            doorPivot.rotation.y = THREE.MathUtils.lerp(0, -0.96, u);
+          }
+          this.driverRig.root.visible = false;
+        } else if (tNorm < 0.72) {
+          const u = (tNorm - 0.32) / 0.4;
+          if (doorPivot && !isTwoWheeler) doorPivot.rotation.y = -0.96;
+          this.footX = THREE.MathUtils.lerp(anim.seatX, anim.sillX, u);
+          this.footZ = THREE.MathUtils.lerp(anim.seatZ, anim.sillZ, u);
+          const gy = this.sampleGroundHeight(this.footX, this.footZ);
+          this.driverRig.root.position.set(this.footX, gy, this.footZ);
+          this.driverRig.root.rotation.set(0, v.yaw, 0);
+          this.driverRig.root.visible = this.isChaseCamera();
+          this.setRigPose(this.driverRig, 'leftArm', 0, 0, 0);
+          this.setRigPose(this.driverRig, 'rightArm', 0, 0, 0);
+          this.setRigPose(this.driverRig, 'leftLeg', 0, 0, 0);
+          this.setRigPose(this.driverRig, 'rightLeg', 0, 0, 0);
+          this.driverRig.updateAnimation?.(dt, 1.4, false, false);
+        } else {
+          const u = (tNorm - 0.72) / 0.28;
+          if (doorPivot && !isTwoWheeler) {
+            doorPivot.rotation.y = THREE.MathUtils.lerp(-0.96, 0, u);
+          }
+          this.driverRig.root.visible = this.isChaseCamera();
+          this.driverRig.updateAnimation?.(dt, 0, false, false);
+        }
+        this.camLook.lerp(_vec3A.set(v.x, v.y + 1.0, v.z), Math.min(1, dt * 8));
+        this.camera.lookAt(this.camLook);
+        if (tNorm >= 1 || anim.elapsed >= anim.timeoutSec) {
+          if (doorPivot) doorPivot.rotation.y = 0;
+          this.vehicleDoorAnim = null;
+          this.transitionLabel = null;
+          this.finishVehicleExit(v, anim.sillX, anim.sillZ);
+        }
+        this.audio.updateContinuous(false, 0, 0, false);
+        this.updatePopups(dt);
+        return;
+      }
+    }
 
     // Smooth Door-Open & Walk-In / Boarding transition (no instant teleport!)
     if (this.transitionTimer > 0) {
@@ -2474,14 +2623,13 @@ export class SnowplowGameEngine {
         const saddleBob = Math.abs(h.speed) > 0.25 ? Math.abs(Math.sin(h.gaitPhase)) * 0.07 : 0;
         this.driverRig.root.position.set(h.x, h.y + 1.54 + saddleBob, h.z);
         this.driverRig.root.rotation.set(Math.abs(h.speed) > 0.4 ? 0.08 : 0, h.yaw, 0);
-        this.driverRig.leftLeg.rotation.x = -0.88;
-        this.driverRig.rightLeg.rotation.x = -0.88;
-        this.driverRig.leftArm.rotation.x = -0.52;
-        this.driverRig.rightArm.rotation.x = -0.52;
-        if (this.driverRig.usesGlbRig) {
-          this.driverRig.leftArm.rotation.z = 1.05;
-          this.driverRig.rightArm.rotation.z = -1.05;
-        }
+        this.setRigPose(this.driverRig, 'leftLeg', -0.88, 0, 0.12);
+        this.setRigPose(this.driverRig, 'rightLeg', -0.88, 0, -0.12);
+        this.setRigPose(this.driverRig, 'leftArm', -0.52, 0, 0);
+        this.setRigPose(this.driverRig, 'rightArm', -0.52, 0, 0);
+        this.setRigPose(this.driverRig, 'leftForearm', -0.35, 0, 0);
+        this.setRigPose(this.driverRig, 'rightForearm', -0.35, 0, 0);
+        this.driverRig.updateAnimation?.(dt, 0, false, true);
         if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = false;
         this.driverRig.root.visible = this.isChaseCamera();
         this.updateNearbyInteractables(h.x, h.z);
@@ -2516,11 +2664,12 @@ export class SnowplowGameEngine {
               activeBed.yaw,
               THREE.MathUtils.damp(this.driverRig.root.rotation.z, targetRoll, 2.6, dt),
             );
-            this.driverRig.leftLeg.rotation.x = this.sleepPoseIdx === 0 ? 0.06 : -0.35;
-            this.driverRig.rightLeg.rotation.x = this.sleepPoseIdx === 0 ? 0.04 : -0.2;
-            this.driverRig.leftArm.rotation.x = this.sleepPoseIdx === 1 ? -0.8 : -0.15;
-            this.driverRig.rightArm.rotation.x = this.sleepPoseIdx === 2 ? -0.8 : -0.12;
-            this.driverRig.head.rotation.x = 0.08;
+            this.setRigPose(this.driverRig, 'leftLeg', this.sleepPoseIdx === 0 ? 0.06 : -0.35, 0, 0);
+            this.setRigPose(this.driverRig, 'rightLeg', this.sleepPoseIdx === 0 ? 0.04 : -0.2, 0, 0);
+            this.setRigPose(this.driverRig, 'leftArm', this.sleepPoseIdx === 1 ? -0.8 : -0.15, 0, 0);
+            this.setRigPose(this.driverRig, 'rightArm', this.sleepPoseIdx === 2 ? -0.8 : -0.12, 0, 0);
+            this.setRigPose(this.driverRig, 'head', 0.08, 0, 0);
+            this.driverRig.updateAnimation?.(dt, 0, false, true);
             this.driverRig.root.visible = this.isChaseCamera();
             this.updatePopups(dt);
             this.updateImmersiveCamera(dt);
@@ -2535,11 +2684,14 @@ export class SnowplowGameEngine {
             }
           }
           if (activeSeat) {
-            this.driverRig.leftLeg.rotation.x = -1.32;
-            this.driverRig.rightLeg.rotation.x = -1.32;
-            this.driverRig.leftArm.rotation.x = -0.5;
-            this.driverRig.rightArm.rotation.x = this.phoneOpen || this.holdingRemote ? -1.35 : -0.45;
-            this.driverRig.head.rotation.x = this.phoneOpen ? 0.34 : 0.02;
+            this.setRigPose(this.driverRig, 'leftLeg', -1.32, 0, 0);
+            this.setRigPose(this.driverRig, 'rightLeg', -1.32, 0, 0);
+            this.setRigPose(this.driverRig, 'leftArm', -0.42, 0, 0);
+            this.setRigPose(this.driverRig, 'rightArm', this.phoneOpen || this.holdingRemote ? -1.35 : -0.42, 0, 0);
+            this.setRigPose(this.driverRig, 'leftForearm', -0.55, 0, 0);
+            this.setRigPose(this.driverRig, 'rightForearm', this.phoneOpen ? -1.15 : -0.55, 0, 0);
+            this.setRigPose(this.driverRig, 'head', this.phoneOpen ? 0.34 : 0.02, 0, 0);
+            this.driverRig.updateAnimation?.(dt, 0, false, true);
             if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = this.phoneOpen;
             this.driverRig.root.position.set(activeSeat.seatX, activeSeat.seatY, activeSeat.seatZ);
             this.driverRig.root.rotation.set(0, activeSeat.yaw, 0);
@@ -2627,29 +2779,19 @@ export class SnowplowGameEngine {
       const actualHorizSpeed = Math.hypot(this.footBody.vx, this.footBody.vz);
       this.currentSpeedKmh = actualHorizSpeed > 0.25 ? Math.round(actualHorizSpeed * 3.6) : 0;
 
+      let hasManualLimbOverride = false;
       if (hasMoveInput) {
-
         if (inWater) {
-          // Real prone horizontal freestyle swimming: rotating arms pulling with bent elbows + flutter-kick feet!
+          hasManualLimbOverride = true;
           this.footWalkPhase += dt * (wantsSprint ? 10.5 : 7.6);
           const stroke = this.footWalkPhase;
-          // Alternating overhead freestyle arm crawl
-          this.driverRig.leftArm.rotation.x = -Math.PI * 0.52 + Math.sin(stroke) * 1.45;
-          this.driverRig.rightArm.rotation.x = -Math.PI * 0.52 + Math.sin(stroke + Math.PI) * 1.45;
-          this.driverRig.leftArm.rotation.z = 0.25 + Math.max(0, Math.cos(stroke)) * 0.45;
-          this.driverRig.rightArm.rotation.z = -0.25 - Math.max(0, Math.cos(stroke + Math.PI)) * 0.45;
-          // Real elbow bend on pull-through phase
-          if (this.driverRig.leftForearm) {
-            this.driverRig.leftForearm.rotation.x = -0.45 - Math.max(0, Math.cos(stroke)) * 0.85;
-          }
-          if (this.driverRig.rightForearm) {
-            this.driverRig.rightForearm.rotation.x = -0.45 - Math.max(0, Math.cos(stroke + Math.PI)) * 0.85;
-          }
-          // Continuous rapid flutter kick with both feet/legs!
+          this.setRigPose(this.driverRig, 'leftArm', -Math.PI * 0.52 + Math.sin(stroke) * 1.45, 0, 0.25 + Math.max(0, Math.cos(stroke)) * 0.45);
+          this.setRigPose(this.driverRig, 'rightArm', -Math.PI * 0.52 + Math.sin(stroke + Math.PI) * 1.45, 0, -0.25 - Math.max(0, Math.cos(stroke + Math.PI)) * 0.45);
+          this.setRigPose(this.driverRig, 'leftForearm', -0.45 - Math.max(0, Math.cos(stroke)) * 0.85, 0, 0);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.45 - Math.max(0, Math.cos(stroke + Math.PI)) * 0.85, 0, 0);
           const kick = Math.sin(stroke * 2.2) * 0.52;
-          this.driverRig.leftLeg.rotation.x = kick;
-          this.driverRig.rightLeg.rotation.x = -kick;
-          // Prone horizontal swimmer body angle!
+          this.setRigPose(this.driverRig, 'leftLeg', kick, 0, 0);
+          this.setRigPose(this.driverRig, 'rightLeg', -kick, 0, 0);
           this.driverRig.root.rotation.x = THREE.MathUtils.damp(this.driverRig.root.rotation.x, Math.PI * 0.45, 9, dt);
         } else {
           this.footWalkPhase += dt * (isSprinting ? 14.5 : 9.2);
@@ -2675,16 +2817,14 @@ export class SnowplowGameEngine {
         this.driverRig.root.rotation.z = this.footStepTurnSway;
       } else {
         if (inWater) {
-          // Gentle real treading water motion (both arms sculling + gentle kicking legs)
+          hasManualLimbOverride = true;
           const tPhase = this.elapsedClock * 3.4;
-          this.driverRig.leftLeg.rotation.x = Math.sin(tPhase) * 0.32;
-          this.driverRig.rightLeg.rotation.x = -Math.sin(tPhase) * 0.32;
-          this.driverRig.leftArm.rotation.x = -0.55 + Math.cos(tPhase) * 0.25;
-          this.driverRig.rightArm.rotation.x = -0.55 - Math.cos(tPhase) * 0.25;
-          this.driverRig.leftArm.rotation.z = 0.55 + Math.sin(tPhase) * 0.22;
-          this.driverRig.rightArm.rotation.z = -0.55 - Math.sin(tPhase) * 0.22;
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -0.75;
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.75;
+          this.setRigPose(this.driverRig, 'leftLeg', Math.sin(tPhase) * 0.32, 0, 0);
+          this.setRigPose(this.driverRig, 'rightLeg', -Math.sin(tPhase) * 0.32, 0, 0);
+          this.setRigPose(this.driverRig, 'leftArm', -0.55 + Math.cos(tPhase) * 0.25, 0, 0.55 + Math.sin(tPhase) * 0.22);
+          this.setRigPose(this.driverRig, 'rightArm', -0.55 - Math.cos(tPhase) * 0.25, 0, -0.55 - Math.sin(tPhase) * 0.22);
+          this.setRigPose(this.driverRig, 'leftForearm', -0.75, 0, 0);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.75, 0, 0);
           this.driverRig.root.rotation.x = THREE.MathUtils.damp(this.driverRig.root.rotation.x, 0.22, 8, dt);
         } else {
           if (!this.driverRig.usesGlbRig) {
@@ -2703,44 +2843,50 @@ export class SnowplowGameEngine {
         this.driverRig.root.rotation.z = this.footStepTurnSway;
       }
 
-      // Real 3D Phone-holding arm & head tilt animation outdoors!
+      // Real 3D Phone-holding arm & head tilt animation outdoors
       if (this.phoneOpen && !inWater) {
-        this.driverRig.rightArm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.x, -0.55, 12, dt);
-        if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightForearm.rotation.x, -1.18, 12, dt);
-        this.driverRig.head.rotation.x = THREE.MathUtils.damp(this.driverRig.head.rotation.x, 0.34, 12, dt);
-      } else {
-        this.driverRig.head.rotation.x = THREE.MathUtils.damp(this.driverRig.head.rotation.x, 0, 12, dt);
+        hasManualLimbOverride = true;
+        this.setRigPose(this.driverRig, 'leftArm', 0, 0, 0);
+        this.setRigPose(this.driverRig, 'rightArm', -0.58, 0, 0);
+        this.setRigPose(this.driverRig, 'rightForearm', -1.12, 0, 0);
+        this.setRigPose(this.driverRig, 'head', 0.32, 0, 0);
+        if (!hasMoveInput) {
+          this.setRigPose(this.driverRig, 'leftLeg', 0, 0, 0);
+          this.setRigPose(this.driverRig, 'rightLeg', 0, 0, 0);
+        }
+      } else if (!inWater) {
+        this.setRigPose(this.driverRig, 'head', 0, 0, 0);
       }
       if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = this.phoneOpen && !inWater;
 
-      // Interactive Hand Actions: exercise, pickup, wave, stretch & clap (animated across arms, elbows, torso & legs!)
+      // Interactive Hand Actions: reach, pickup, exercise, wave, stretch & clap (all via setRigPose!)
       if (this.doorReachTimer > 0 && !inWater) {
+        hasManualLimbOverride = true;
         this.doorReachTimer = Math.max(0, this.doorReachTimer - dt);
         const p = Math.sin((this.doorReachTimer / 0.42) * Math.PI);
-        this.driverRig.rightArm.rotation.x = THREE.MathUtils.lerp(this.driverRig.rightArm.rotation.x, -1.25, p * 0.92);
-        this.driverRig.rightArm.rotation.z = THREE.MathUtils.lerp(this.driverRig.rightArm.rotation.z, -0.14, p * 0.85);
-        if (this.driverRig.rightForearm) {
-          this.driverRig.rightForearm.rotation.x = THREE.MathUtils.lerp(this.driverRig.rightForearm.rotation.x, -0.35, p * 0.92);
-        }
+        this.setRigPose(this.driverRig, 'rightArm', -1.25 * p, 0, -0.12 * p);
+        this.setRigPose(this.driverRig, 'rightForearm', -0.35 * p, 0, 0);
       }
       if (this.toolSwingTimer > 0 && !inWater) {
+        hasManualLimbOverride = true;
         this.toolSwingTimer = Math.max(0, this.toolSwingTimer - dt);
         const t = 1 - this.toolSwingTimer / 0.42;
         const swingAngle = t < 0.45 ? THREE.MathUtils.lerp(-0.4, -2.05, t / 0.45) : THREE.MathUtils.lerp(-2.05, -0.25, (t - 0.45) / 0.55);
-        this.driverRig.rightArm.rotation.x = swingAngle;
-        if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.45;
+        this.setRigPose(this.driverRig, 'rightArm', swingAngle, 0, 0);
+        this.setRigPose(this.driverRig, 'rightForearm', -0.45, 0, 0);
       }
       if (this.handAction !== 'none' && !inWater && !this.phoneOpen) {
+        hasManualLimbOverride = true;
         this.handActionTimer += dt;
         const ht = this.handActionTimer;
         if (this.handAction === 'pickup') {
           const prog = Math.min(1, ht / 0.48);
           const bend = Math.sin(prog * Math.PI);
           this.driverRig.root.rotation.x = bend * 0.42;
-          this.driverRig.leftArm.rotation.x = -bend * 0.45;
-          this.driverRig.rightArm.rotation.x = -bend * 1.35;
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -0.25 - bend * 0.25;
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.35 - bend * 0.45;
+          this.setRigPose(this.driverRig, 'leftArm', -bend * 0.45, 0, 0);
+          this.setRigPose(this.driverRig, 'rightArm', -bend * 1.35, 0, 0);
+          this.setRigPose(this.driverRig, 'leftForearm', -0.25 - bend * 0.25, 0, 0);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.35 - bend * 0.45, 0, 0);
           if (ht >= 0.48) {
             this.finishPickupItem();
             this.handAction = 'none';
@@ -2750,14 +2896,11 @@ export class SnowplowGameEngine {
         } else if (this.handAction === 'curls') {
           const cL = 0.5 + 0.5 * Math.sin(ht * 4.2);
           const cR = 0.5 + 0.5 * Math.sin(ht * 4.2 + Math.PI);
-          this.driverRig.leftArm.rotation.x = -0.18;
-          this.driverRig.rightArm.rotation.x = -0.18;
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -0.3 - cL * 1.45;
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.3 - cR * 1.45;
+          this.setRigPose(this.driverRig, 'leftArm', -0.18, 0, 0);
+          this.setRigPose(this.driverRig, 'rightArm', -0.18, 0, 0);
+          this.setRigPose(this.driverRig, 'leftForearm', -0.3 - cL * 1.45, 0, 0);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.3 - cR * 1.45, 0, 0);
         } else if (this.handAction === 'pushups') {
-          // Realistic athletic push-up: smooth drop into plank, straight body pivoted at toes,
-          // vertical forearms over planted hands, elbows flaring ~40° outward on descent,
-          // controlled asymmetric tempo (slow lower -> brief bottom hold -> crisp drive up).
           const enterT = Math.min(1, ht / 0.36);
           const enterBlend = enterT * enterT * (3 - 2 * enterT);
           const repClock = Math.max(0, ht - 0.32);
@@ -2774,50 +2917,39 @@ export class SnowplowGameEngine {
           } else {
             depth = 0;
           }
-          const plankAngle = THREE.MathUtils.lerp(1.13, 1.40, depth) * enterBlend;
+          const plankAngle = THREE.MathUtils.lerp(1.13, 1.4, depth) * enterBlend;
           const upperBack = (0.06 + depth * 0.94) * enterBlend;
           this.driverRig.root.rotation.x = plankAngle;
           this.driverRig.root.rotation.z = 0;
-          // Anchor toes flush on ground surface with zero floor clipping
           this.driverRig.root.position.y = this.footBody.y + 0.08 * enterBlend;
-          // Rigid straight plank legs & core
-          this.driverRig.leftLeg.rotation.set(0.02 * enterBlend, 0, -0.04 * enterBlend);
-          this.driverRig.rightLeg.rotation.set(0.02 * enterBlend, 0, 0.04 * enterBlend);
-          // Upper arms swing back along ribs as chest lowers; controlled ~40° elbow flare
-          this.driverRig.leftArm.rotation.set(-plankAngle + upperBack, 0, (-0.08 - depth * 0.42) * enterBlend);
-          this.driverRig.rightArm.rotation.set(-plankAngle + upperBack, 0, (0.08 + depth * 0.42) * enterBlend);
-          // Forearms counter-rotate so hands stay planted straight under shoulders
-          if (this.driverRig.leftForearm) {
-            this.driverRig.leftForearm.rotation.set(-upperBack * 1.08, 0, (0.08 + depth * 0.36) * enterBlend);
-          }
-          if (this.driverRig.rightForearm) {
-            this.driverRig.rightForearm.rotation.set(-upperBack * 1.08, 0, (-0.08 - depth * 0.36) * enterBlend);
-          }
-          // Neutral neck looking slightly forward at the floor
-          this.driverRig.head.rotation.x = (-0.52 - (1 - depth) * 0.16) * enterBlend;
+          this.setRigPose(this.driverRig, 'leftLeg', 0.02 * enterBlend, 0, -0.04 * enterBlend);
+          this.setRigPose(this.driverRig, 'rightLeg', 0.02 * enterBlend, 0, 0.04 * enterBlend);
+          this.setRigPose(this.driverRig, 'leftArm', -plankAngle + upperBack, 0, (-0.08 - depth * 0.42) * enterBlend);
+          this.setRigPose(this.driverRig, 'rightArm', -plankAngle + upperBack, 0, (0.08 + depth * 0.42) * enterBlend);
+          this.setRigPose(this.driverRig, 'leftForearm', -upperBack * 1.08, 0, (0.08 + depth * 0.36) * enterBlend);
+          this.setRigPose(this.driverRig, 'rightForearm', -upperBack * 1.08, 0, (-0.08 - depth * 0.36) * enterBlend);
+          this.setRigPose(this.driverRig, 'head', (-0.52 - (1 - depth) * 0.16) * enterBlend, 0, 0);
         } else if (this.handAction === 'jacks') {
           const jj = 0.5 + 0.5 * Math.sin(ht * 5.6);
-          this.driverRig.leftArm.rotation.z = 0.15 + jj * 2.45;
-          this.driverRig.rightArm.rotation.z = -0.15 - jj * 2.45;
-          this.driverRig.leftLeg.rotation.z = -jj * 0.34;
-          this.driverRig.rightLeg.rotation.z = jj * 0.34;
+          this.setRigPose(this.driverRig, 'leftArm', 0, 0, 0.15 + jj * 2.45);
+          this.setRigPose(this.driverRig, 'rightArm', 0, 0, -0.15 - jj * 2.45);
+          this.setRigPose(this.driverRig, 'leftLeg', 0, 0, -jj * 0.34);
+          this.setRigPose(this.driverRig, 'rightLeg', 0, 0, jj * 0.34);
           this.driverRig.root.position.y += jj * 0.16;
         } else if (this.handAction === 'stretch') {
-          this.driverRig.leftArm.rotation.x = -2.85;
-          this.driverRig.rightArm.rotation.x = -2.85;
+          this.setRigPose(this.driverRig, 'leftArm', -2.85, 0, 0);
+          this.setRigPose(this.driverRig, 'rightArm', -2.85, 0, 0);
           this.driverRig.root.rotation.z = Math.sin(ht * 1.8) * 0.22;
         } else if (this.handAction === 'wave') {
-          this.driverRig.rightArm.rotation.x = -0.35;
-          this.driverRig.rightArm.rotation.z = -2.35 + Math.sin(ht * 8.5) * 0.35;
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.45 + Math.sin(ht * 8.5) * 0.2;
+          this.setRigPose(this.driverRig, 'leftArm', 0, 0, 0);
+          this.setRigPose(this.driverRig, 'rightArm', -0.35, 0, -2.35 + Math.sin(ht * 8.5) * 0.35);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.45 + Math.sin(ht * 8.5) * 0.2, 0, 0);
         } else if (this.handAction === 'clap') {
           const cl = Math.abs(Math.sin(ht * 7.2));
-          this.driverRig.leftArm.rotation.x = -1.1;
-          this.driverRig.rightArm.rotation.x = -1.1;
-          this.driverRig.leftArm.rotation.z = -0.35 + cl * 0.55;
-          this.driverRig.rightArm.rotation.z = 0.35 - cl * 0.55;
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -0.5;
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.5;
+          this.setRigPose(this.driverRig, 'leftArm', -1.1, 0, -0.35 + cl * 0.55);
+          this.setRigPose(this.driverRig, 'rightArm', -1.1, 0, 0.35 - cl * 0.55);
+          this.setRigPose(this.driverRig, 'leftForearm', -0.5, 0, 0);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.5, 0, 0);
         }
       } else if (!this.driverRig.usesGlbRig) {
         this.driverRig.leftLeg.rotation.z = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.z, 0, 12, dt);
@@ -2828,7 +2960,6 @@ export class SnowplowGameEngine {
         if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.z = THREE.MathUtils.damp(this.driverRig.rightForearm.rotation.z, 0, 12, dt);
       }
 
-      // Second-order spring-damper scarf cloth physics lagging behind walking/turning + shared wind field
       if (this.driverRig.scarfTail) {
         const moveSpd = this.currentSpeedKmh / 3.6;
         const windGust = (0.28 + 0.22 * Math.sin(this.elapsedClock * 2.1 + this.footX * 0.35 + this.footZ * 0.22));
@@ -2844,7 +2975,6 @@ export class SnowplowGameEngine {
         this.driverRig.scarfTail.rotation.z = this.scarfRoll;
       }
 
-      // Two-foot ground-height IK check for procedural characters (never shift GLB femur bone Y sockets!)
       if (!this.driverRig.usesGlbRig) {
         if (!inWater) {
           const rX = Math.cos(this.footYaw) * 0.16;
@@ -2861,12 +2991,10 @@ export class SnowplowGameEngine {
         }
       }
 
-      // Solid separation: Player on foot never penetrates vehicles, pedestrians, crowd NPCs, ECS police/shoppers, or wildlife!
       const sep = this.resolvePersonVsEntities(this.footX, this.footZ, HUMAN_CAPSULE_RADIUS);
       this.footX = sep.x;
       this.footZ = sep.z;
 
-      // Vertical grounding / swimming (gravity -9.81 m/s² already integrated once above on land)
       this.footBody.x = this.footX;
       this.footBody.z = this.footZ;
       this.footBody.yaw = this.footYaw;
@@ -2894,8 +3022,8 @@ export class SnowplowGameEngine {
           this.footBody.grounded = true;
         }
         if (!this.footBody.grounded) {
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -1.1;
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -1.1;
+          this.setRigPose(this.driverRig, 'leftForearm', -0.9, 0, 0);
+          this.setRigPose(this.driverRig, 'rightForearm', -0.9, 0, 0);
         }
       }
 
@@ -2903,7 +3031,7 @@ export class SnowplowGameEngine {
       this.driverRig.root.rotation.y = this.footYaw;
       this.driverRig.root.visible = this.isChaseCamera();
       if (this.driverRig.updateAnimation) {
-        this.driverRig.updateAnimation(dt, this.currentSpeedKmh / 3.6, this.talkingActive);
+        this.driverRig.updateAnimation(dt, this.currentSpeedKmh / 3.6, this.talkingActive, hasManualLimbOverride);
       }
 
       const proxElapsed = this.runWatched('proximityPrompts', () => {
@@ -3252,11 +3380,12 @@ export class SnowplowGameEngine {
         this.driverRig.root.visible = true;
         this.driverRig.root.position.set(v.x, v.y + 0.56, v.z);
         this.driverRig.root.rotation.set(0.18, v.yaw, lean);
-        this.driverRig.leftLeg.rotation.x = -0.95;
-        this.driverRig.rightLeg.rotation.x = -0.95;
-        this.driverRig.leftArm.rotation.x = -1.05;
-        this.driverRig.rightArm.rotation.x = -1.05;
-        this.driverRig.head.rotation.x = -0.14;
+        this.setRigPose(this.driverRig, 'leftLeg', -0.95, 0, 0);
+        this.setRigPose(this.driverRig, 'rightLeg', -0.95, 0, 0);
+        this.setRigPose(this.driverRig, 'leftArm', -1.05, 0, 0);
+        this.setRigPose(this.driverRig, 'rightArm', -1.05, 0, 0);
+        this.setRigPose(this.driverRig, 'head', -0.14, 0, 0);
+        this.driverRig.updateAnimation?.(dt, 0, false, true);
         if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = false;
       }
     }
@@ -3298,9 +3427,12 @@ export class SnowplowGameEngine {
     }
     this.nearbyVehicle = bestV;
 
-    // Physical hinged doors prompt STRICTLY within 2.2m (zero instant-teleport buildings!)
+    // Physical hinged doors & open-world building lifts prompt STRICTLY when close (zero instant-teleport!)
     this.nearbyBuilding = null;
     this.nearbyDoor = findNearestPhysicalDoor(this.physicalDoors, px, pz, 2.2);
+    this.nearbyLift = !this.insideBuilding
+      ? this.streamedInteriors.findNearbyLift(px, this.footBody.y, pz)
+      : null;
     this.nearbyItem = this.worldItemSys.findNearestPickupable(px, this.footBody.y, pz, 2.25);
 
     // Check nearby Airport (for fastest flights!)
@@ -3323,6 +3455,7 @@ export class SnowplowGameEngine {
       const stateNpcs = this.indiaStatesRefs.stateNpcs;
       for (let i = 0; i < stateNpcs.length; i++) {
         const sn = stateNpcs[i];
+        if (!sn.group.visible) continue;
         const dx = sn.x - px;
         const dz = sn.z - pz;
         const dSq = dx * dx + dz * dz;
@@ -4377,8 +4510,10 @@ export class SnowplowGameEngine {
       }
     }
 
-    // 2) Separate player <-> Pedestrians & Soldiers via mass-weighted capsule separation + impulse exchange
+    // 2) Separate player <-> Pedestrians & Soldiers via mass-weighted capsule separation (visible attached rigs only!)
     for (const p of this.pedestrians) {
+      const pedVisible = p.rig.root.visible && (p.rig.getHasVisibleMesh?.() ?? p.rig.hasVisibleMesh ?? true);
+      if (!pedVisible || p.state === 'downed' || p.state === 'airborne') continue;
       const sep = resolveCapsulePair(
         rx,
         rz,
@@ -4390,7 +4525,7 @@ export class SnowplowGameEngine {
         p.z,
         p.vx ?? 0,
         p.vz ?? 0,
-        p.state === 'airborne' || p.state === 'downed' ? 0 : 1 / (p.mass ?? 70),
+        1 / (p.mass ?? 70),
         HUMAN_CAPSULE_RADIUS,
         0.12,
       );
@@ -4404,9 +4539,9 @@ export class SnowplowGameEngine {
         p.z = pWall.z;
         p.vx = sep.bVx;
         p.vz = sep.bVz;
-        p.y = p.state === 'airborne' ? p.y : this.sampleGroundHeight(p.x, p.z);
-        p.rig.root.position.set(p.x, p.y ?? this.sampleGroundHeight(p.x, p.z), p.z);
-        if (this.sorryCooldown <= 0 && p.state !== 'downed' && p.state !== 'airborne') {
+        p.y = this.sampleGroundHeight(p.x, p.z);
+        p.rig.root.position.set(p.x, p.y, p.z);
+        if (this.sorryCooldown <= 0) {
           this.sorryCooldown = 3.2;
           this.spawnPopup('You: Sorry!', rx, 2.25, rz, '#bae6fd');
           this.spawnPopup('Sorry! No problem.', p.x, 2.45, p.z, '#fde68a');
@@ -4414,10 +4549,12 @@ export class SnowplowGameEngine {
       }
     }
 
-    // 3) Separate player <-> Streamed Crowd Humans, State NPCs & Dialogue Pairs
+    // 3) Separate player <-> Streamed Crowd Humans, State NPCs & Dialogue Pairs (visible attached rigs only!)
     if (this.indiaStatesRefs) {
       for (const cp of this.indiaStatesRefs.crowdPeople) {
         if (Math.abs(cp.x - rx) > 10 || Math.abs(cp.z - rz) > 10) continue;
+        if (cp.state === 'downed' || cp.state === 'airborne') continue;
+        if (cp.isVisibleMesh && !cp.isVisibleMesh()) continue;
         const sep = resolveCapsulePair(
           rx,
           rz,
@@ -4429,7 +4566,7 @@ export class SnowplowGameEngine {
           cp.z,
           cp.vx,
           cp.vz,
-          cp.state === 'airborne' || cp.state === 'downed' ? 0 : 1 / Math.max(40, cp.mass || HUMAN_DEFAULT_MASS),
+          1 / Math.max(40, cp.mass || HUMAN_DEFAULT_MASS),
           cp.radius || HUMAN_CAPSULE_RADIUS,
           0.12,
         );
@@ -4443,7 +4580,7 @@ export class SnowplowGameEngine {
           cp.z = cpWall.z;
           cp.vx = sep.bVx;
           cp.vz = sep.bVz;
-          if (this.sorryCooldown <= 0 && cp.state !== 'downed' && cp.state !== 'airborne') {
+          if (this.sorryCooldown <= 0) {
             this.sorryCooldown = 3.2;
             this.spawnPopup('You: Sorry!', rx, 2.25, rz, '#bae6fd');
             this.spawnPopup('Excuse me!', cp.x, 2.45, cp.z, '#fde68a');
@@ -4452,6 +4589,7 @@ export class SnowplowGameEngine {
       }
 
       for (const sn of this.indiaStatesRefs.stateNpcs) {
+        if (!sn.group.visible) continue;
         if (Math.abs(sn.x - rx) > 8 || Math.abs(sn.z - rz) > 8) continue;
         const sep = resolveCapsulePair(
           rx,
@@ -5231,8 +5369,9 @@ export class SnowplowGameEngine {
         }
         p.rig.root.rotation.x = p.fallPitch;
         p.rig.root.rotation.z = Math.sin(p.tumbleYaw ?? 0) * 0.35;
-        p.rig.leftArm.rotation.x = -1.6;
-        p.rig.rightArm.rotation.x = -1.2;
+        this.setRigPose(p.rig, 'leftArm', -1.6, 0, 0);
+        this.setRigPose(p.rig, 'rightArm', -1.2, 0, 0);
+        p.rig.updateAnimation?.(dt, 0, false, true);
         if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
         continue;
       }
@@ -5259,8 +5398,9 @@ export class SnowplowGameEngine {
         p.vz = (p.vz ?? 0) * Math.max(0, 1 - dt * 5.2);
         p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
         p.rig.root.rotation.x = Math.sin((p.stateTimer ?? 0) * 9) * 0.24;
-        p.rig.leftArm.rotation.x = -0.9;
-        p.rig.rightArm.rotation.x = -0.9;
+        this.setRigPose(p.rig, 'leftArm', -0.9, 0, 0);
+        this.setRigPose(p.rig, 'rightArm', -0.9, 0, 0);
+        p.rig.updateAnimation?.(dt, 0, false, true);
         p.stateTimer = (p.stateTimer ?? 1) - dt;
         if (p.stateTimer <= 0) {
           p.state = 'walk';
@@ -5283,10 +5423,11 @@ export class SnowplowGameEngine {
         p.rig.root.rotation.set(0, Math.atan2(dx, dz), 0);
         p.walkPhase += dt * runSpd * 4.5;
         const sw = Math.sin(p.walkPhase) * 0.72;
-        p.rig.leftLeg.rotation.x = sw;
-        p.rig.rightLeg.rotation.x = -sw;
-        p.rig.leftArm.rotation.x = -2.4 + Math.sin(p.walkPhase * 1.4) * 0.35;
-        p.rig.rightArm.rotation.x = -2.4 - Math.sin(p.walkPhase * 1.4) * 0.35;
+        this.setRigPose(p.rig, 'leftLeg', sw, 0, 0);
+        this.setRigPose(p.rig, 'rightLeg', -sw, 0, 0);
+        this.setRigPose(p.rig, 'leftArm', -2.4 + Math.sin(p.walkPhase * 1.4) * 0.35, 0, 0);
+        this.setRigPose(p.rig, 'rightArm', -2.4 - Math.sin(p.walkPhase * 1.4) * 0.35, 0, 0);
+        p.rig.updateAnimation?.(dt, runSpd, false, true);
         if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
         p.stateTimer = (p.stateTimer ?? 8) - dt;
         if (p.stateTimer <= 0) {
@@ -5298,11 +5439,12 @@ export class SnowplowGameEngine {
       if (st === 'call_police') {
         p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
         p.rig.root.rotation.set(0, Math.atan2((p.panicX ?? p.x) - p.x, (p.panicZ ?? p.z) - p.z), 0);
-        p.rig.leftLeg.rotation.x = 0;
-        p.rig.rightLeg.rotation.x = 0;
-        p.rig.leftArm.rotation.x = -0.15;
-        p.rig.rightArm.rotation.x = -1.65;
-        if (p.rig.rightForearm) p.rig.rightForearm.rotation.x = -1.15;
+        this.setRigPose(p.rig, 'leftLeg', 0, 0, 0);
+        this.setRigPose(p.rig, 'rightLeg', 0, 0, 0);
+        this.setRigPose(p.rig, 'leftArm', -0.15, 0, 0);
+        this.setRigPose(p.rig, 'rightArm', -1.55, 0, 0);
+        this.setRigPose(p.rig, 'rightForearm', -1.15, 0, 0);
+        p.rig.updateAnimation?.(dt, 0, true, true);
         if (p.rig.phoneProp) p.rig.phoneProp.visible = true;
         p.stateTimer = (p.stateTimer ?? 5.0) - dt;
         if (this.pendingWitnessReport && this.pendingWitnessReport.witness === p) {
@@ -5326,7 +5468,6 @@ export class SnowplowGameEngine {
         if (p.stateTimer <= 0) {
           p.state = 'walk';
           if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
-          if (p.rig.rightForearm) p.rig.rightForearm.rotation.x = -0.25;
         }
         continue;
       }
@@ -5918,7 +6059,8 @@ export class SnowplowGameEngine {
     return isOutsidePeninsulaCoast(x, z, OCEAN_START_Z);
   }
 
-  private sampleGroundHeight(x: number, z: number): number {
+  private sampleGroundHeight(x: number, z: number, refY?: number): number {
+    const evalY = refY ?? this.footBody.y;
     // 0. Open-World 2-Story Mansion Estate staircase & Floor 2 decks (strict elevation guard prevents F1->F2 snapping!)
     if (!this.insideBuilding && this.mansionEstate) {
       const hb = this.mansionEstate.houseBounds;
@@ -5930,12 +6072,12 @@ export class SnowplowGameEngine {
                 ? (x - ramp.minX) / Math.max(0.01, ramp.maxX - ramp.minX)
                 : (z - ramp.minZ) / Math.max(0.01, ramp.maxZ - ramp.minZ);
             const candidateY = THREE.MathUtils.lerp(ramp.yStart, ramp.yEnd, THREE.MathUtils.clamp(t, 0, 1));
-            if (Math.abs(this.footBody.y - candidateY) <= 1.35) {
+            if (Math.abs(evalY - candidateY) <= 1.35) {
               return candidateY;
             }
           }
         }
-        if (this.footBody.y >= 3.2) {
+        if (evalY >= 3.2) {
           for (const deck of this.mansionEstate.floor2Decks) {
             if (x >= deck.minX && x <= deck.maxX && z >= deck.minZ && z <= deck.maxZ) {
               return deck.y;
@@ -5944,6 +6086,11 @@ export class SnowplowGameEngine {
         }
         return 0.04;
       }
+    }
+    // 0b. Streamed Open-World City Buildings (stairs, lift cab & upper floor slabs with strict elevation guard)
+    if (!this.insideBuilding) {
+      const streamedY = this.streamedInteriors.sampleFloorHeight(x, z, evalY);
+      if (streamedY !== null) return streamedY;
     }
     // 1. Bridges (highest road deck)
     if (this.isOnBridge(x, z)) return 0.22;
@@ -6137,6 +6284,34 @@ export class SnowplowGameEngine {
     this.doorGrid.rebuild(this.doorGridBoxes);
     this.physicsWorker?.setObstacles(this.combinedObstacles);
 
+    // Sync enterable building slots across Kashmir hub + active streamed states
+    this.combinedEnterableSlots.length = 0;
+    if (this.cityRefs) {
+      for (const slot of this.cityRefs.enterableSlots) {
+        if (!slot.proxyGroup && this.heroStreet) {
+          const heroProxy = this.heroStreet.buildingProxies.get(`${slot.cx.toFixed(1)}_${slot.cz.toFixed(1)}`);
+          if (heroProxy) slot.proxyGroup = heroProxy;
+        }
+        if (slot.proxyGroup) {
+          slot.proxyGroup.userData.noLodCull = true;
+          slot.proxyGroup.userData.noChunk = true;
+          slot.proxyGroup.userData.noMerge = true;
+        }
+        this.combinedEnterableSlots.push(slot);
+      }
+    }
+    if (this.indiaStatesRefs) {
+      for (const slot of this.indiaStatesRefs.enterableSlots) {
+        if (slot.proxyGroup) {
+          slot.proxyGroup.userData.noLodCull = true;
+          slot.proxyGroup.userData.noChunk = true;
+          slot.proxyGroup.userData.noMerge = true;
+        }
+        this.combinedEnterableSlots.push(slot);
+      }
+    }
+    this.streamedInteriors.setSlots(this.combinedEnterableSlots);
+
     // Populate shelf items inside newly active walk-in shops & clean up unmounted shop shelves
     const activeShopIds = new Set(this.walkInShops.map((s) => s.id));
     this.seededShopIds.forEach((sid) => {
@@ -6179,10 +6354,12 @@ export class SnowplowGameEngine {
     const broadRad = Math.hypot(body.halfW, body.halfD) + 0.5;
     const obb = { cx: rx, cz: rz, halfW: body.halfW, halfD: body.halfD, yaw: v.yaw };
 
+    const bypassBoxes = this.streamedInteriors.getBypassedBoxes();
+    const bypassObbs = this.streamedInteriors.getBypassedObbs();
     this.obstacleGrid.query(rx - broadRad, rx + broadRad, rz - broadRad, rz + broadRad, this.gridQueryOut);
     for (let k = 0; k < this.gridQueryOut.length; k++) {
       const box = this.combinedObstacles[this.gridQueryOut[k]];
-      if (!box) continue;
+      if (!box || bypassBoxes.has(box)) continue;
       if (rx + broadRad < box.minX || rx - broadRad > box.maxX || rz + broadRad < box.minZ || rz - broadRad > box.maxZ) {
         continue;
       }
@@ -6201,7 +6378,7 @@ export class SnowplowGameEngine {
     this.obbGrid.query(rx - broadRad, rx + broadRad, rz - broadRad, rz + broadRad, this.obbQueryOut);
     for (let k = 0; k < this.obbQueryOut.length; k++) {
       const wob = this.combinedObbs[this.obbQueryOut[k]];
-      if (!wob) continue;
+      if (!wob || bypassObbs.has(wob)) continue;
       const maxSpan = broadRad + Math.hypot(wob.halfW, wob.halfD);
       if (Math.abs(rx - wob.cx) > maxSpan || Math.abs(rz - wob.cz) > maxSpan) continue;
       obb.cx = rx;
@@ -6231,6 +6408,24 @@ export class SnowplowGameEngine {
         outNz = manifold.nz;
         rx -= manifold.nx * (manifold.depth + 0.008);
         rz -= manifold.nz * (manifold.depth + 0.008);
+      }
+    }
+    if (!this.insideBuilding) {
+      const activeStreamObbs = this.streamedInteriors.getActiveObbsForPoint(rx, rz, v.y);
+      for (let k = 0; k < activeStreamObbs.length; k++) {
+        const sob = activeStreamObbs[k];
+        const maxSpan = broadRad + Math.hypot(sob.halfW, sob.halfD);
+        if (Math.abs(rx - sob.cx) > maxSpan || Math.abs(rz - sob.cz) > maxSpan) continue;
+        obb.cx = rx;
+        obb.cz = rz;
+        const manifold = resolveObbSatMtv(obb, sob);
+        if (manifold.hit) {
+          hit = true;
+          outNx = manifold.nx;
+          outNz = manifold.nz;
+          rx -= manifold.nx * (manifold.depth + 0.008);
+          rz -= manifold.nz * (manifold.depth + 0.008);
+        }
       }
     }
     // Closed Mansion Main Gate & Floor 1 walls block vehicles cleanly; open gate lets cars drive straight out!
@@ -6265,11 +6460,13 @@ export class SnowplowGameEngine {
     radius: number,
   ): { x: number; z: number; hit: boolean; nx: number; nz: number } {
     const pad = radius + 0.5;
+    const bypassBoxes = this.streamedInteriors.getBypassedBoxes();
+    const bypassObbs = this.streamedInteriors.getBypassedObbs();
     this.obstacleGrid.query(x - pad, x + pad, z - pad, z + pad, this.gridQueryOut);
     this.gridBoxScratch.length = 0;
     for (let k = 0; k < this.gridQueryOut.length; k++) {
       const box = this.combinedObstacles[this.gridQueryOut[k]];
-      if (box) this.gridBoxScratch.push(box);
+      if (box && !bypassBoxes.has(box)) this.gridBoxScratch.push(box);
     }
     const res = resolveCircleVsAabbs(x, z, radius, this.gridBoxScratch);
     let rx = res.x;
@@ -6280,7 +6477,7 @@ export class SnowplowGameEngine {
     this.obbGrid.query(rx - pad, rx + pad, rz - pad, rz + pad, this.obbQueryOut);
     for (let k = 0; k < this.obbQueryOut.length; k++) {
       const wob = this.combinedObbs[this.obbQueryOut[k]];
-      if (!wob) continue;
+      if (!wob || bypassObbs.has(wob)) continue;
       const maxSpan = radius + Math.hypot(wob.halfW, wob.halfD) + 0.5;
       if (Math.abs(rx - wob.cx) > maxSpan || Math.abs(rz - wob.cz) > maxSpan) continue;
       const obbHit = resolveCircleVsObb(rx, rz, radius, wob);
@@ -6306,6 +6503,16 @@ export class SnowplowGameEngine {
         hit = true;
         nx = obbHit.nx;
         nz = obbHit.nz;
+      }
+    }
+    if (!this.insideBuilding) {
+      const activeHit = this.streamedInteriors.resolveActiveCollisions(rx, rz, this.footBody.y, radius);
+      if (activeHit.hit) {
+        rx = activeHit.x;
+        rz = activeHit.z;
+        hit = true;
+        nx = activeHit.nx;
+        nz = activeHit.nz;
       }
     }
     // Mansion Estate: closed main gate & floor-aware F1/F2 interior wall colliders
@@ -6476,6 +6683,11 @@ export class SnowplowGameEngine {
   private loadStage(stageNumber: number, startPlaying: boolean): void {
     this.exitInteriorImmediate();
     this.spatialChunks.clear();
+    this.scene.remove(this.streamedInteriors.rootGroup);
+    this.streamedInteriors.dispose();
+    this.streamedInteriors = new StreamedInteriorManager();
+    this.combinedEnterableSlots.length = 0;
+    this.nearbyLift = null;
     this.layout = getCityLayout(stageNumber);
 
     if (this.cityRefs) {
@@ -6769,6 +6981,14 @@ export class SnowplowGameEngine {
       cityWaterShader.dispose();
     }
     this.scene.add(this.cityRefs.group);
+    // Protect enterable proxy groups from LOD culling before lodManager registration so streamed interiors control visibility
+    for (const slot of this.cityRefs.enterableSlots) {
+      if (slot.proxyGroup) {
+        slot.proxyGroup.userData.noLodCull = true;
+        slot.proxyGroup.userData.noChunk = true;
+        slot.proxyGroup.userData.noMerge = true;
+      }
+    }
     // Register discrete city buildings/landmarks with fast position/geometry-sphere checks (no recursive Box3.setFromObject!)
     const lodSize = new THREE.Vector3();
     for (const child of this.cityRefs.group.children) {
@@ -6885,6 +7105,32 @@ export class SnowplowGameEngine {
     if (this.mansionEstate) {
       this.mansionEstate.skipRoots.forEach((sr) => skipChunkRoots.add(sr));
     }
+    this.combinedEnterableSlots.length = 0;
+    for (const slot of this.cityRefs.enterableSlots) {
+      if (!slot.proxyGroup) {
+        const heroProxy = this.heroStreet.buildingProxies.get(`${slot.cx.toFixed(1)}_${slot.cz.toFixed(1)}`);
+        if (heroProxy) slot.proxyGroup = heroProxy;
+      }
+      if (slot.proxyGroup) {
+        slot.proxyGroup.userData.noLodCull = true;
+        slot.proxyGroup.userData.noChunk = true;
+        slot.proxyGroup.userData.noMerge = true;
+        skipChunkRoots.add(slot.proxyGroup);
+      }
+      this.combinedEnterableSlots.push(slot);
+    }
+    for (const slot of this.indiaStatesRefs.enterableSlots) {
+      if (slot.proxyGroup) {
+        slot.proxyGroup.userData.noLodCull = true;
+        slot.proxyGroup.userData.noChunk = true;
+        slot.proxyGroup.userData.noMerge = true;
+        skipChunkRoots.add(slot.proxyGroup);
+      }
+      this.combinedEnterableSlots.push(slot);
+    }
+    this.streamedInteriors.setSlots(this.combinedEnterableSlots);
+    this.scene.add(this.streamedInteriors.rootGroup);
+    this.streamedInteriors.update(0.016, this.layout.spawn.x, 0.04, this.layout.spawn.z);
     this.spatialChunks.ingestStaticTree(this.cityRefs.group, skipChunkRoots);
     this.spatialChunks.ingestStaticTree(this.streetDetails.group, skipChunkRoots, { forceSmallClutter: true });
     this.spatialChunks.ingestStaticTree(this.heroStreet.group, skipChunkRoots);
@@ -7053,6 +7299,7 @@ export class SnowplowGameEngine {
         visualCenterY: rig.visualCenterY,
         wheels: rig.wheels,
         frontWheelPivots: rig.frontWheelPivots,
+        getDriverDoorPivot: rig.getDriverDoorPivot,
         headlightGlowLeft: rig.headlightGlowLeft,
         headlightGlowRight: rig.headlightGlowRight,
         headlightMat: rig.headlightMat,
@@ -7129,6 +7376,7 @@ export class SnowplowGameEngine {
         visualCenterY: rig.visualCenterY,
         wheels: rig.wheels,
         frontWheelPivots: rig.frontWheelPivots,
+        getDriverDoorPivot: rig.getDriverDoorPivot,
         headlightGlowLeft: rig.headlightGlowLeft,
         headlightGlowRight: rig.headlightGlowRight,
         headlightMat: rig.headlightMat,
@@ -7189,6 +7437,7 @@ export class SnowplowGameEngine {
           visualCenterY: rig.visualCenterY,
           wheels: rig.wheels,
           frontWheelPivots: rig.frontWheelPivots,
+          getDriverDoorPivot: rig.getDriverDoorPivot,
           headlightGlowLeft: rig.headlightGlowLeft,
           headlightGlowRight: rig.headlightGlowRight,
           headlightMat: rig.headlightMat,
@@ -7275,6 +7524,7 @@ export class SnowplowGameEngine {
               visualCenterY: rig.visualCenterY,
               wheels: rig.wheels,
               frontWheelPivots: rig.frontWheelPivots,
+              getDriverDoorPivot: rig.getDriverDoorPivot,
               headlightGlowLeft: rig.headlightGlowLeft,
               headlightGlowRight: rig.headlightGlowRight,
               headlightMat: rig.headlightMat,
@@ -7942,6 +8192,21 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
+  public selectLiftFloor(targetFloor: number): void {
+    if (!this.nearbyLift || this.insideBuilding) return;
+    if (this.streamedInteriors.selectLiftFloor(this.nearbyLift.buildingId, targetFloor)) {
+      this.audio.playPhonePing();
+      this.spawnPopup(
+        `Lift → Floor ${targetFloor === 1 ? 'G' : targetFloor}`,
+        this.footX,
+        this.footBody.y + 2.2,
+        this.footZ,
+        '#38bdf8',
+      );
+      this.emitSnapshot();
+    }
+  }
+
   public setPhoneOpen(open: boolean): void {
     this.phoneOpen = open;
     if (this.driverRig.phoneProp) {
@@ -8064,6 +8329,21 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
+  private setRigPose(
+    rig: CharacterRig,
+    limb: 'head' | 'leftArm' | 'rightArm' | 'leftForearm' | 'rightForearm' | 'leftLeg' | 'rightLeg',
+    rx: number,
+    ry: number,
+    rz: number,
+  ): void {
+    if (rig.setCharLimbPose) {
+      rig.setCharLimbPose(limb, rx, ry, rz);
+      return;
+    }
+    const bone = rig[limb];
+    if (bone) bone.rotation.set(rx, ry, rz);
+  }
+
   private startDoorTransition(label: string, targetX: number, targetY: number, targetZ: number, cb: () => void): void {
     this.audio.playDoorOpen();
     this.transitionLabel = label;
@@ -8074,8 +8354,85 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
+  private finishVehicleEnter(v: DrivableVehicle, isBookedPickup: boolean): void {
+    const isTwoWheeler = v.kind === 'motorbike' || v.kind === 'scooter';
+    v.isTraffic = false;
+    v.isAirPatrol = false;
+    this.activeVehicle = v;
+    this.playerMode = 'vehicle';
+    this.bodyPitch = 0;
+    this.bodyRoll = 0;
+    this.bodySquash = 0.94;
+    v.root.visible = true;
+    if (isTwoWheeler) {
+      this.driverRig.root.visible = this.isChaseCamera();
+      if (v.riderGroup) v.riderGroup.visible = false;
+    } else {
+      this.driverRig.root.visible = false;
+      if (v.riderGroup) v.riderGroup.visible = false;
+      if (v.driverGroup && !isBookedPickup) v.driverGroup.visible = false;
+    }
+    if (isBookedPickup && this.bookedRide) {
+      this.bookedRide.phase = 'driving';
+      if (v.driverGroup && !isTwoWheeler) v.driverGroup.visible = false;
+      if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = false;
+      this.spawnPopup(
+        `${this.bookedRide.driverName} driving to ${this.bookedRide.destName}`,
+        v.x,
+        v.y + 3.0,
+        v.z,
+        '#38bdf8',
+      );
+    } else {
+      if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = false;
+      this.spawnPopup(
+        v.kind === 'helicopter' ? 'Flying Helicopter · Space Rise' : `Driving ${v.name}`,
+        v.x,
+        v.y + 2.8,
+        v.z,
+        '#f2c46d',
+      );
+    }
+    this.nearbyVehicle = null;
+    this.audio.playDoorOpen();
+    this.emitSnapshot();
+  }
+
+  private finishVehicleExit(v: DrivableVehicle, sillX: number, sillZ: number): void {
+    v.y = 0.125;
+    const resolvedExit = this.resolveCollisions(sillX, sillZ, 0.56);
+    this.footX = resolvedExit.x;
+    this.footZ = resolvedExit.z;
+    this.footYaw = v.yaw;
+    this.footBody.x = this.footX;
+    this.footBody.z = this.footZ;
+    this.footBody.y = this.sampleGroundHeight(this.footX, this.footZ);
+    this.footBody.vx = 0;
+    this.footBody.vz = 0;
+    v.speed = 0;
+    this.bodyPitch = 0;
+    this.bodyRoll = 0;
+    this.bodySquash = 1;
+    v.bodyPivot.rotation.set(0, 0, 0);
+    v.bodyPivot.scale.set(1, 1, 1);
+    v.root.position.set(v.x, 0.125, v.z);
+    if (v.riderGroup) v.riderGroup.visible = false;
+    if (this.bookedRide && this.bookedRide.vehicle === v) {
+      if (v.driverGroup) v.driverGroup.visible = false;
+      this.bookedRide = null;
+    }
+    this.activeVehicle = null;
+    this.playerMode = 'on_foot';
+    this.driverRig.root.position.set(this.footX, this.footBody.y, this.footZ);
+    this.driverRig.root.rotation.set(0, this.footYaw, 0);
+    this.driverRig.root.visible = this.isChaseCamera();
+    this.audio.playDoorOpen();
+    this.spawnPopup('On Foot', this.footX, this.footBody.y + 2.2, this.footZ, '#f4efe6');
+    this.emitSnapshot();
+  }
+
   public toggleEnterExitVehicle(): void {
-    if (this.phase !== 'playing' || this.transitionTimer > 0) return;
+    if (this.phase !== 'playing' || this.transitionTimer > 0 || this.vehicleDoorAnim) return;
     this.audio.unlock();
 
     // Exit Express Train
@@ -8295,6 +8652,16 @@ export class SnowplowGameEngine {
       return;
     }
 
+    // Streamed Open-World Building Lift (Call / Open Doors / Ride Floors)
+    if (!this.insideBuilding && this.playerMode === 'on_foot' && this.nearbyLift) {
+      if (this.streamedInteriors.interactLift(this.footX, this.footBody.y, this.footZ)) {
+        this.doorReachTimer = 0.32;
+        this.audio.playPhonePing();
+        this.emitSnapshot();
+        return;
+      }
+    }
+
     // Open-World Mansion Estate Actions (Gate, Horses, Windows PC, MacBook, Library, Dressing Room, Airtel DTH, Sofa, Bed)
     if (this.playerMode === 'on_foot' && !this.insideBuilding) {
       if (this.playerPosture !== 'standing') {
@@ -8493,103 +8860,72 @@ export class SnowplowGameEngine {
       }
     }
 
-    // Exit Vehicle with door-open animation!
+    // Exit Vehicle with 1.2s real-world door open -> step out -> door close animation!
     if (this.playerMode === 'vehicle' && this.activeVehicle) {
       const v = this.activeVehicle;
       if (v.kind === 'helicopter' && v.y > 2.2) {
         this.spawnPopup('Land first (C) to exit!', v.x, v.y + 3.0, v.z, '#fb923c');
         return;
       }
-      this.startDoorTransition(`Opening ${v.name} door…`, v.x, 1.2, v.z, () => {
-        v.y = 0.125;
-        const sideX = Math.cos(v.yaw);
-        const sideZ = -Math.sin(v.yaw);
-        let ex = v.x - sideX * (v.radius + 1.2);
-        let ez = v.z - sideZ * (v.radius + 1.2);
-        if (this.isInLake(ex, ez)) {
-          ex = v.x + sideX * (v.radius + 1.2);
-          ez = v.z + sideZ * (v.radius + 1.2);
-        }
-        const resolvedExit = this.resolveCollisions(ex, ez, 0.56);
-        this.footX = resolvedExit.x;
-        this.footZ = resolvedExit.z;
-        this.footYaw = v.yaw;
-        v.speed = 0;
-        this.bodyPitch = 0;
-        this.bodyRoll = 0;
-        this.bodySquash = 1;
-        v.bodyPivot.rotation.set(0, 0, 0);
-        v.bodyPivot.scale.set(1, 1, 1);
-        v.root.position.set(v.x, 0.125, v.z);
-        if (v.riderGroup) v.riderGroup.visible = false;
-        if (this.bookedRide && this.bookedRide.vehicle === v) {
-          if (v.driverGroup) v.driverGroup.visible = false;
-          this.bookedRide = null;
-        }
-        this.activeVehicle = null;
-        this.playerMode = 'on_foot';
-        this.driverRig.root.position.set(this.footX, 0.1, this.footZ);
-        this.driverRig.root.rotation.y = this.footYaw;
-        this.driverRig.root.visible = this.isChaseCamera();
-        this.spawnPopup('On Foot', this.footX, 2.3, this.footZ, '#f4efe6');
-        this.emitSnapshot();
-      });
+      const isTwoWheeler = v.kind === 'motorbike' || v.kind === 'scooter' || v.kind === 'helicopter';
+      const rightX = Math.cos(v.yaw);
+      const rightZ = -Math.sin(v.yaw);
+      const sideOff = isTwoWheeler ? 1.05 : Math.max(1.45, (v.boundingRadius ?? v.radius) * 0.68 + 0.55);
+      // Driver side is vehicle local +X (`+rightX, +rightZ`)
+      let sillX = v.x + rightX * sideOff;
+      let sillZ = v.z + rightZ * sideOff;
+      if (this.isInRealWater(sillX, sillZ)) {
+        sillX = v.x - rightX * sideOff;
+        sillZ = v.z - rightZ * sideOff;
+      }
+      const safeSill = this.resolveCollisions(sillX, sillZ, 0.52);
+      this.audio.playDoorOpen();
+      this.transitionLabel = isTwoWheeler ? `Dismounting ${v.name}…` : `Exiting ${v.name}…`;
+      this.vehicleDoorAnim = {
+        mode: 'exit',
+        vehicle: v,
+        elapsed: 0,
+        durationSec: isTwoWheeler ? 0.6 : 1.2,
+        timeoutSec: 1.5,
+        startX: v.x,
+        startZ: v.z,
+        sillX: safeSill.x,
+        sillZ: safeSill.z,
+        seatX: v.x,
+        seatZ: v.z,
+        isBookedPickup: false,
+      };
+      this.emitSnapshot();
     } else if (this.playerMode === 'on_foot' && this.nearbyVehicle) {
       const v = this.nearbyVehicle;
-      const isTwoWheeler = v.kind === 'motorbike' || v.kind === 'scooter';
-      const isBookedPickup = this.bookedRide && this.bookedRide.vehicle === v;
-      this.startDoorTransition(
-        isBookedPickup
-          ? `Boarding ${this.bookedRide!.driverName}'s ${v.name}…`
-          : isTwoWheeler
-            ? `Mounting ${v.name}…`
-            : `Opening ${v.name} door…`,
-        v.x,
-        1.2,
-        v.z,
-        () => {
-          v.isTraffic = false;
-          v.isAirPatrol = false;
-          this.activeVehicle = v;
-          this.playerMode = 'vehicle';
-          this.bodyPitch = 0;
-          this.bodyRoll = 0;
-          this.bodySquash = 0.94;
-          v.root.visible = true;
-          if (isTwoWheeler) {
-            this.driverRig.root.visible = this.isChaseCamera();
-            if (v.riderGroup) v.riderGroup.visible = false;
-          } else {
-            // Enclosed vehicle (taxi/car/suv/bus): never show standing driverRig or un-seated riderGroup
-            this.driverRig.root.visible = false;
-            if (v.riderGroup) v.riderGroup.visible = false;
-            if (v.driverGroup && !isBookedPickup) v.driverGroup.visible = false;
-          }
-          if (isBookedPickup && this.bookedRide) {
-            this.bookedRide.phase = 'driving';
-            if (v.driverGroup && !isTwoWheeler) v.driverGroup.visible = false;
-            if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = false;
-            this.spawnPopup(
-              `${this.bookedRide.driverName} driving to ${this.bookedRide.destName}`,
-              v.x,
-              v.y + 3.0,
-              v.z,
-              '#38bdf8',
-            );
-          } else {
-            if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = false;
-            this.spawnPopup(
-              v.kind === 'helicopter' ? 'Flying Helicopter · Space Rise' : `Driving ${v.name}`,
-              v.x,
-              v.y + 2.8,
-              v.z,
-              '#f2c46d',
-            );
-          }
-          this.nearbyVehicle = null;
-          this.emitSnapshot();
-        },
-      );
+      const isTwoWheeler = v.kind === 'motorbike' || v.kind === 'scooter' || v.kind === 'helicopter';
+      const isBookedPickup = Boolean(this.bookedRide && this.bookedRide.vehicle === v);
+      const rightX = Math.cos(v.yaw);
+      const rightZ = -Math.sin(v.yaw);
+      const sideOff = isTwoWheeler ? 0.95 : Math.max(1.35, (v.boundingRadius ?? v.radius) * 0.64 + 0.45);
+      const sillX = v.x + rightX * sideOff;
+      const sillZ = v.z + rightZ * sideOff;
+      this.audio.playDoorOpen();
+      this.transitionLabel = isBookedPickup
+        ? `Boarding ${this.bookedRide!.driverName}'s ${v.name}…`
+        : isTwoWheeler
+          ? `Mounting ${v.name}…`
+          : `Opening ${v.name} door…`;
+      this.vehicleDoorAnim = {
+        mode: 'enter',
+        vehicle: v,
+        elapsed: 0,
+        durationSec: isTwoWheeler ? 0.65 : 1.2,
+        timeoutSec: 1.5,
+        startX: this.footX,
+        startZ: this.footZ,
+        sillX,
+        sillZ,
+        seatX: v.x,
+        seatZ: v.z,
+        isBookedPickup,
+      };
+      this.emitSnapshot();
     }
   }
 
@@ -8629,6 +8965,7 @@ export class SnowplowGameEngine {
       visualCenterY: rig.visualCenterY,
       wheels: rig.wheels,
       frontWheelPivots: rig.frontWheelPivots,
+      getDriverDoorPivot: rig.getDriverDoorPivot,
       headlightGlowLeft: rig.headlightGlowLeft,
       headlightGlowRight: rig.headlightGlowRight,
       x,
@@ -8691,6 +9028,7 @@ export class SnowplowGameEngine {
       visualCenterY: rig.visualCenterY,
       wheels: rig.wheels,
       frontWheelPivots: rig.frontWheelPivots,
+      getDriverDoorPivot: rig.getDriverDoorPivot,
       headlightGlowLeft: rig.headlightGlowLeft,
       headlightGlowRight: rig.headlightGlowRight,
       x: spawnX,
@@ -9052,16 +9390,17 @@ export class SnowplowGameEngine {
       if (isMoving) {
         this.footWalkPhase += dt * 9.5;
         const sw = Math.sin(this.footWalkPhase) * 0.55;
-        this.driverRig.leftLeg.rotation.x = sw;
-        this.driverRig.rightLeg.rotation.x = -sw;
-        this.driverRig.leftArm.rotation.x = -sw * 0.72;
-        this.driverRig.rightArm.rotation.x = sw * 0.72;
+        this.setRigPose(this.driverRig, 'leftLeg', sw, 0, 0);
+        this.setRigPose(this.driverRig, 'rightLeg', -sw, 0, 0);
+        this.setRigPose(this.driverRig, 'leftArm', -sw * 0.72, 0, 0);
+        this.setRigPose(this.driverRig, 'rightArm', sw * 0.72, 0, 0);
       } else {
-        this.driverRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.x, 0, 12, dt);
-        this.driverRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.rightLeg.rotation.x, 0, 12, dt);
-        this.driverRig.leftArm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.x, 0, 12, dt);
-        this.driverRig.rightArm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.x, 0, 12, dt);
+        this.setRigPose(this.driverRig, 'leftLeg', 0, 0, 0);
+        this.setRigPose(this.driverRig, 'rightLeg', 0, 0, 0);
+        this.setRigPose(this.driverRig, 'leftArm', 0, 0, 0);
+        this.setRigPose(this.driverRig, 'rightArm', 0, 0, 0);
       }
+      this.driverRig.updateAnimation?.(dt, isMoving ? 3.2 : 0, false, true);
 
       b.craft.localToWorld(b.localX, b.localY, b.localZ, _vec3A);
       this.footX = _vec3A.x;
@@ -9119,10 +9458,11 @@ export class SnowplowGameEngine {
     }
 
     // Pose seated inside craft
-    this.driverRig.leftLeg.rotation.x = -1.32;
-    this.driverRig.rightLeg.rotation.x = -1.32;
-    this.driverRig.leftArm.rotation.x = -0.45;
-    this.driverRig.rightArm.rotation.x = this.phoneOpen ? -1.35 : -0.45;
+    this.setRigPose(this.driverRig, 'leftLeg', -1.32, 0, 0);
+    this.setRigPose(this.driverRig, 'rightLeg', -1.32, 0, 0);
+    this.setRigPose(this.driverRig, 'leftArm', -0.45, 0, 0);
+    this.setRigPose(this.driverRig, 'rightArm', this.phoneOpen ? -1.35 : -0.45, 0, 0);
+    this.driverRig.updateAnimation?.(dt, 0, false, true);
     if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = this.phoneOpen;
     b.craft.localToWorld(b.localX, b.localY, b.localZ, _vec3A);
     this.footX = _vec3A.x;
@@ -11158,6 +11498,10 @@ export class SnowplowGameEngine {
               isOpen: this.nearbyDoor.isOpen,
             }
           : null,
+      nearbyLiftPrompt:
+        !this.insideBuilding && this.playerMode === 'on_foot' && this.nearbyLift
+          ? this.nearbyLift
+          : null,
       nearbyItemPrompt:
         this.playerMode === 'on_foot' && this.nearbyItem
           ? {
@@ -11215,7 +11559,12 @@ export class SnowplowGameEngine {
             ? this.footBody.y >= 2.6
               ? 'Floor 2 · Airtel Cinema & Master Suite'
               : 'Floor 1 · Grand Foyer, Study & Library'
-            : '',
+            : (() => {
+                const actB = this.streamedInteriors.findActiveBuildingAt(focus.x, focus.z);
+                if (!actB) return '';
+                const fl = Math.max(1, Math.min(actB.totalFloors, Math.floor((this.footBody.y + 1.2) / 3.6) + 1));
+                return `${actB.name} · Floor ${fl === 1 ? 'G' : fl}/${actB.totalFloors}`;
+              })(),
       classroomNearbyGrade: this.classroomNearbyGrade,
       classroomNearbyLabel: this.classroomNearbyLabel,
       classroomSeatedGrade: this.classroomSeatedGrade,
@@ -11558,6 +11907,8 @@ export class SnowplowGameEngine {
     this.physicsWorker = null;
     this.spatialChunks.clear();
     this.lodManager.clear();
+    this.scene.remove(this.streamedInteriors.rootGroup);
+    this.streamedInteriors.dispose();
     this.worldItemSys.dispose();
     if (this.parkedCraft) {
       this.scene.remove(this.parkedCraft.group);

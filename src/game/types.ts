@@ -666,6 +666,49 @@ export interface HudSnapshot {
   gpsWaypoint: GpsWaypoint | null;
   gpsDistanceM: number;
   gpsBearingDeg: number;
+  nearbyLiftPrompt?: {
+    buildingId: string;
+    buildingName: string;
+    currentFloor: number;
+    cabFloor: number;
+    totalFloors: number;
+    state: 'idle' | 'calling' | 'doors_open' | 'moving';
+    targetFloor: number;
+    insideCab: boolean;
+  } | null;
+}
+
+export interface EnterableBuildingSlot {
+  id: string;
+  name: string;
+  kind:
+    | 'house'
+    | 'school'
+    | 'hospital'
+    | 'office'
+    | 'library'
+    | 'religious'
+    | 'commercial'
+    | 'sports'
+    | 'civic';
+  cx: number;
+  cz: number;
+  yaw: number;
+  width: number;
+  depth: number;
+  height: number;
+  totalFloors: number;
+  seed: number;
+  hasLift: boolean;
+  wallHex: number;
+  roofHex: number;
+  accentHex: number;
+  noSnow?: boolean;
+  proxyGroup?: import('three').Object3D;
+  outerColliderBox?: { minX: number; maxX: number; minZ: number; maxZ: number };
+  outerColliderObb?: { cx: number; cz: number; halfW: number; halfD: number; yaw: number };
+  doorOpenWidth?: number;
+  doorOpenHeight?: number;
 }
 
 export type AddressCategory =

@@ -10,6 +10,7 @@ import {
 } from '../rendering/shaders';
 import type { GameTextures } from '../textures';
 import type { OBB } from '../physics/deterministicPhysics';
+import type { EnterableBuildingSlot } from '../types';
 import { buildHingedDoorway, PhysicalDoorRef } from './hingedDoors';
 import {
   buildWalkInShop,
@@ -28,6 +29,7 @@ export interface BuiltCivicDistrictResult {
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   obstacleObbs: OBB[];
   buildings: EnterableBuildingData[];
+  enterableSlots: EnterableBuildingSlot[];
   physicalDoors: PhysicalDoorRef[];
   walkInShops: WalkInShopRef[];
   disposables: Array<{ dispose: () => void }>;
@@ -147,6 +149,7 @@ export function buildCivicBuildingsForState(
   const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   const obstacleObbs: OBB[] = [];
   const buildings: EnterableBuildingData[] = [];
+  const enterableSlots: EnterableBuildingSlot[] = [];
   const physicalDoors: PhysicalDoorRef[] = [];
   const walkInShops: WalkInShopRef[] = [];
   const shopPool = createWalkInShopPool(textures);
@@ -686,7 +689,42 @@ export function buildCivicBuildingsForState(
       const rotSwap = Math.abs(Math.sin(yaw)) > 0.7;
       const hw = rotSwap ? d * 0.5 + 0.3 : w * 0.5 + 0.3;
       const hd = rotSwap ? w * 0.5 + 0.3 : d * 0.5 + 0.3;
-      boxes.push({ minX: worldX - hw, maxX: worldX + hw, minZ: worldZ - hd, maxZ: worldZ + hd });
+      const outerBox = { minX: worldX - hw, maxX: worldX + hw, minZ: worldZ - hd, maxZ: worldZ + hd };
+      boxes.push(outerBox);
+
+      const mappedKind: EnterableBuildingSlot['kind'] =
+        spec.category === 'religious_cultural'
+          ? spec.id === 'library'
+            ? 'library'
+            : 'religious'
+          : spec.id.includes('hospital') || spec.id.includes('clinic')
+            ? 'hospital'
+            : spec.id.includes('school') || spec.id.includes('college')
+              ? 'school'
+              : 'civic';
+      const floors = Math.max(1, Math.min(6, spec.floors || Math.round(h / 3.6)));
+      enterableSlots.push({
+        id: `${state.id}_civic_${spec.id}`,
+        name: `${spec.name} (${state.capital})`,
+        kind: mappedKind,
+        cx: worldX,
+        cz: worldZ,
+        yaw,
+        width: w,
+        depth: d,
+        height: h,
+        totalFloors: floors,
+        seed: i + state.id.charCodeAt(0) * 97,
+        hasLift: floors >= 2,
+        wallHex: spec.wallHex,
+        roofHex: spec.roofHex,
+        accentHex: spec.accentHex,
+        noSnow: state.snowFactor <= 0.05,
+        proxyGroup: g,
+        outerColliderBox: outerBox,
+        doorOpenWidth: w >= 18 ? 2.5 : 1.55,
+        doorOpenHeight: 2.55,
+      });
     }
 
     // Attach physical hinged door with 3D handle to civic buildings (no teleport triggers!)
@@ -711,5 +749,5 @@ export function buildCivicBuildingsForState(
     }
   }
 
-  return { group, boxes, obstacleObbs, buildings, physicalDoors, walkInShops, disposables };
+  return { group, boxes, obstacleObbs, buildings, enterableSlots, physicalDoors, walkInShops, disposables };
 }

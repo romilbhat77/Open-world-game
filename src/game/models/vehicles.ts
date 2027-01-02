@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GameTextures } from '../textures';
 import { VehicleKind } from '../types';
 import { buildCockpitInterior, CockpitInteriorRig } from './vehicleInterior';
-import { modelAssetCache, ALL_VEHICLE_SPECS, VehicleAssetSpec } from '../rendering/modelAssetCache';
+import { modelAssetCache, HumanLimbName } from '../rendering/modelAssetCache';
 import { createBlobShadowMesh } from '../rendering/materialCache';
 
 export interface GenericVehicleRig {
@@ -15,6 +15,7 @@ export interface GenericVehicleRig {
   wheelbase: number;
   wheels: THREE.Mesh[];
   frontWheelPivots: THREE.Group[];
+  getDriverDoorPivot?: () => THREE.Group | undefined;
   headlightGlowLeft: THREE.Mesh;
   headlightGlowRight: THREE.Mesh;
   headlightMat?: THREE.MeshStandardMaterial;
@@ -50,8 +51,11 @@ export interface CharacterRig {
   mixer?: THREE.AnimationMixer;
   actions?: Map<string, THREE.AnimationAction>;
   usesGlbRig?: boolean;
+  hasVisibleMesh?: boolean;
+  getHasVisibleMesh?: () => boolean;
+  setCharLimbPose?: (limb: HumanLimbName, rx: number, ry: number, rz: number) => void;
   playClip?: (name: string, fadeSec?: number) => void;
-  updateAnimation?: (dt: number, speed?: number, isTalking?: boolean) => void;
+  updateAnimation?: (dt: number, speed?: number, isTalking?: boolean, skipLimbProcedural?: boolean) => void;
   dispose: () => void;
 }
 
@@ -289,6 +293,7 @@ export function createRoadVehicle(
     wheelbase: cloned.spec.targetLength * 0.58,
     wheels: cloned.wheels,
     frontWheelPivots: cloned.frontWheelPivots,
+    getDriverDoorPivot: () => cloned.driverDoorPivot,
     headlightGlowLeft,
     headlightGlowRight,
     headlightMat: cloned.headlightMat,
@@ -364,6 +369,7 @@ export function createPersonCharacter(
         rigRef.coatMat = res.coatMat;
         rigRef.pantMat = res.pantMat;
         rigRef.usesGlbRig = Boolean(res.usesGlbRig);
+        rigRef.hasVisibleMesh = Boolean(res.hasVisibleMesh);
       }
       onAttach?.(res);
     },
@@ -419,6 +425,9 @@ export function createPersonCharacter(
     mixer: cloned.mixer,
     actions: cloned.actions,
     usesGlbRig: cloned.usesGlbRig,
+    hasVisibleMesh: cloned.hasVisibleMesh,
+    getHasVisibleMesh: () => cloned.hasVisibleMesh,
+    setCharLimbPose: cloned.setCharLimbPose,
     playClip: cloned.playClip,
     updateAnimation: cloned.update,
     dispose: () => {

@@ -397,6 +397,7 @@ export default function App() {
             onWaitUntilDeparture={() => engineRef.current?.waitUntilDeparture()}
             onOpenMaps={openPhoneToMaps}
             onClearGpsWaypoint={() => engineRef.current?.clearGpsWaypoint()}
+            onSelectLiftFloor={(floor) => engineRef.current?.selectLiftFloor(floor)}
           />
           <GamePhone
             snap={snap}

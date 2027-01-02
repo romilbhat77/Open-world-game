@@ -16,6 +16,7 @@ import { buildDistrictPlaceLayer, buildEverydayWorldLayer, MovingMicroUnit } fro
 import { buildMacroWorldLayer } from './macroWorldPack';
 import { ShaderUniformHandles } from '../rendering/shaders';
 import type { OBB } from '../physics/deterministicPhysics';
+import type { EnterableBuildingSlot } from '../types';
 import {
   getAddressForBuildingKey,
   getColonyAtPosition,
@@ -80,6 +81,7 @@ export interface BuiltStatesRefs {
   obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   obstacleObbs: OBB[];
   enterableBuildings: EnterableBuildingData[];
+  enterableSlots: EnterableBuildingSlot[];
   physicalDoors: PhysicalDoorRef[];
   walkInShops: WalkInShopRef[];
   travelTerminals: WalkableTerminalRef[];
@@ -99,8 +101,10 @@ function addBoxCollider(
   cz: number,
   hw: number,
   hd: number,
-): void {
-  boxes.push({ minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd });
+): { minX: number; maxX: number; minZ: number; maxZ: number } {
+  const b = { minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd };
+  boxes.push(b);
+  return b;
 }
 
 interface StateChunk {
@@ -109,6 +113,7 @@ interface StateChunk {
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   obbs: OBB[];
   buildings: EnterableBuildingData[];
+  enterableSlots: EnterableBuildingSlot[];
   doors: PhysicalDoorRef[];
   shops: WalkInShopRef[];
   terminals: WalkableTerminalRef[];
@@ -247,6 +252,7 @@ export function buildIndiaStatesWorld(
   const baseObstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   const baseObstacleObbs: OBB[] = [];
   const baseEnterableBuildings: EnterableBuildingData[] = [];
+  const baseEnterableSlots: EnterableBuildingSlot[] = [];
   const basePhysicalDoors: PhysicalDoorRef[] = [];
   const baseWalkInShops: WalkInShopRef[] = [];
   const globalShopPool = createWalkInShopPool(textures);
@@ -256,6 +262,7 @@ export function buildIndiaStatesWorld(
   const obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [...baseObstacleBoxes];
   const obstacleObbs: OBB[] = [...baseObstacleObbs];
   const enterableBuildings: EnterableBuildingData[] = [...baseEnterableBuildings];
+  const enterableSlots: EnterableBuildingSlot[] = [...baseEnterableSlots];
   const physicalDoors: PhysicalDoorRef[] = [...basePhysicalDoors];
   const walkInShops: WalkInShopRef[] = [...baseWalkInShops];
   const travelTerminals: WalkableTerminalRef[] = [];
@@ -278,6 +285,7 @@ export function buildIndiaStatesWorld(
   group.add(jkCivic.group);
   baseObstacleBoxes.push(...jkCivic.boxes);
   baseObstacleObbs.push(...jkCivic.obstacleObbs);
+  baseEnterableSlots.push(...jkCivic.enterableSlots);
   basePhysicalDoors.push(...jkCivic.physicalDoors);
   baseWalkInShops.push(...jkCivic.walkInShops);
   globalDisposables.push(...jkCivic.disposables);
@@ -287,6 +295,7 @@ export function buildIndiaStatesWorld(
   group.add(jkCommerce.group);
   baseObstacleBoxes.push(...jkCommerce.boxes);
   baseObstacleObbs.push(...jkCommerce.obstacleObbs);
+  baseEnterableSlots.push(...jkCommerce.enterableSlots);
   basePhysicalDoors.push(...jkCommerce.physicalDoors);
   baseWalkInShops.push(...jkCommerce.walkInShops);
   globalDisposables.push(...jkCommerce.disposables);
@@ -561,6 +570,8 @@ export function buildIndiaStatesWorld(
     obstacleObbs.push(...baseObstacleObbs);
     enterableBuildings.length = 0;
     enterableBuildings.push(...baseEnterableBuildings);
+    enterableSlots.length = 0;
+    enterableSlots.push(...baseEnterableSlots);
     physicalDoors.length = 0;
     physicalDoors.push(...basePhysicalDoors);
     walkInShops.length = 0;
@@ -579,6 +590,7 @@ export function buildIndiaStatesWorld(
       obstacleBoxes.push(...chunk.boxes);
       obstacleObbs.push(...chunk.obbs);
       enterableBuildings.push(...chunk.buildings);
+      enterableSlots.push(...chunk.enterableSlots);
       physicalDoors.push(...chunk.doors);
       walkInShops.push(...chunk.shops);
       travelTerminals.push(...chunk.terminals);
@@ -599,6 +611,7 @@ export function buildIndiaStatesWorld(
     const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
     const obbs: OBB[] = [];
     const buildings: EnterableBuildingData[] = [];
+    const chunkSlots: EnterableBuildingSlot[] = [];
     const doors: PhysicalDoorRef[] = [];
     const shops: WalkInShopRef[] = [];
     const terminals: WalkableTerminalRef[] = [];
@@ -735,7 +748,7 @@ export function buildIndiaStatesWorld(
         bg.add(win);
       }
       cg.add(bg);
-      addBoxCollider(boxes, x, z, w * 0.5 + 0.4, d * 0.5 + 0.4);
+      const bBox = addBoxCollider(boxes, x, z, w * 0.5 + 0.4, d * 0.5 + 0.4);
       if (kind) {
         const bKey = `${st.id}_${kind}_${Math.round(x)}_${Math.round(z)}`;
         const addrEntry = getAddressForBuildingKey(bKey);
@@ -764,6 +777,37 @@ export function buildIndiaStatesWorld(
         }, doorAssets);
         cg.add(doorOut.group);
         doors.push(...doorOut.doors);
+
+        const slotKind: EnterableBuildingSlot['kind'] =
+          kind === 'school' || kind === 'university'
+            ? 'school'
+            : kind === 'hospital'
+              ? 'hospital'
+              : kind === 'bank' || kind === 'skyscraper'
+                ? 'office'
+                : 'commercial';
+        chunkSlots.push({
+          id: bKey,
+          name,
+          kind: slotKind,
+          cx: x,
+          cz: z,
+          yaw: 0,
+          width: w,
+          depth: d,
+          height: h,
+          totalFloors: Math.max(1, Math.min(6, floors)),
+          seed: Math.abs(Math.round(x * 7 + z * 13)) + st.id.charCodeAt(0) * 41,
+          hasLift: floors >= 2,
+          wallHex,
+          roofHex,
+          accentHex: trimHex,
+          noSnow: st.snowFactor <= 0.05,
+          proxyGroup: bg,
+          outerColliderBox: bBox,
+          doorOpenWidth: w >= 18 ? 2.8 : 1.75,
+          doorOpenHeight: 2.75,
+        });
       }
     };
 
@@ -859,7 +903,7 @@ export function buildIndiaStatesWorld(
         houseGroup.position.set(hx, 0, hz);
         houseGroup.rotation.y = row === 0 ? 0 : Math.PI;
         cg.add(houseGroup);
-        addBoxCollider(boxes, hx, hz, 5.2, 4.4);
+        const hBox = addBoxCollider(boxes, hx, hz, 5.2, 4.4);
         // Attach real physical hinged door with 3D handle to every regional district house!
         const doorSide = row === 0 ? 1 : -1;
         const houseKey = `${st.id}_d${dIdx}_h${h}`;
@@ -888,6 +932,29 @@ export function buildIndiaStatesWorld(
         }, doorAssets);
         cg.add(hDoorOut.group);
         doors.push(...hDoorOut.doors);
+
+        chunkSlots.push({
+          id: houseKey,
+          name: `${dist.name} Home #${h + 1}`,
+          kind: 'house',
+          cx: hx,
+          cz: hz,
+          yaw: row === 0 ? 0 : Math.PI,
+          width: 10.0,
+          depth: 8.2,
+          height: 5.8,
+          totalFloors: (h + dIdx) % 2 === 0 ? 2 : 1,
+          seed: 3100 + dIdx * 37 + h * 13 + st.id.charCodeAt(0),
+          hasLift: false,
+          wallHex: st.wallHex,
+          roofHex: st.roofHex,
+          accentHex: st.accentHex,
+          noSnow: st.snowFactor <= 0.05,
+          proxyGroup: houseGroup,
+          outerColliderBox: hBox,
+          doorOpenWidth: 1.25,
+          doorOpenHeight: 2.15,
+        });
       }
 
       // Mount Colony entrance signboard beside every District residential enclave
@@ -1007,6 +1074,7 @@ export function buildIndiaStatesWorld(
     cg.add(stateCivic.group);
     boxes.push(...stateCivic.boxes);
     obbs.push(...stateCivic.obstacleObbs);
+    chunkSlots.push(...stateCivic.enterableSlots);
     doors.push(...stateCivic.physicalDoors);
     shops.push(...stateCivic.walkInShops);
     disposables.push(...stateCivic.disposables);
@@ -1016,6 +1084,7 @@ export function buildIndiaStatesWorld(
     cg.add(stateCommerce.group);
     boxes.push(...stateCommerce.boxes);
     obbs.push(...stateCommerce.obstacleObbs);
+    chunkSlots.push(...stateCommerce.enterableSlots);
     doors.push(...stateCommerce.physicalDoors);
     shops.push(...stateCommerce.walkInShops);
     disposables.push(...stateCommerce.disposables);
@@ -1030,6 +1099,7 @@ export function buildIndiaStatesWorld(
       boxes,
       obbs,
       buildings,
+      enterableSlots: chunkSlots,
       doors,
       shops,
       terminals,
@@ -1177,6 +1247,7 @@ export function buildIndiaStatesWorld(
     obstacleBoxes,
     obstacleObbs,
     enterableBuildings,
+    enterableSlots,
     physicalDoors,
     walkInShops,
     travelTerminals,

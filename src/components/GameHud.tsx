@@ -34,6 +34,7 @@ interface GameHudProps {
   onWaitUntilDeparture?: () => void;
   onOpenMaps?: () => void;
   onClearGpsWaypoint?: () => void;
+  onSelectLiftFloor?: (floor: number) => void;
 }
 
 function formatClock(sec: number): string {
@@ -68,6 +69,7 @@ export function GameHud({
   onWaitUntilDeparture,
   onOpenMaps,
   onClearGpsWaypoint,
+  onSelectLiftFloor,
 }: GameHudProps) {
   const [selectedQuizChoice, setSelectedQuizChoice] = useState<number | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -179,7 +181,15 @@ export function GameHud({
           ? snap.nearbyDoorPrompt.isOpen
             ? 'Close Door'
             : 'Open Door'
-          : canTravelAction && snap.travelActionPrompt
+          : !inside && snap.nearbyLiftPrompt
+            ? snap.nearbyLiftPrompt.insideCab
+              ? `Next Floor · Lift (Floor ${snap.nearbyLiftPrompt.cabFloor === 1 ? 'G' : snap.nearbyLiftPrompt.cabFloor})`
+              : snap.nearbyLiftPrompt.cabFloor === snap.nearbyLiftPrompt.currentFloor
+                ? snap.nearbyLiftPrompt.state === 'doors_open'
+                  ? 'Close Lift Doors'
+                  : 'Open Lift Doors'
+                : `Call Lift (Now Floor ${snap.nearbyLiftPrompt.cabFloor === 1 ? 'G' : snap.nearbyLiftPrompt.cabFloor})`
+            : canTravelAction && snap.travelActionPrompt
             ? snap.travelActionPrompt.label
             : snap.playerPosture === 'lying'
               ? `Wake Up (${snap.sleepPoseLabel || 'Sleeping'})`
@@ -1228,6 +1238,40 @@ export function GameHud({
               </span>
               <span>Wait Until Departure</span>
             </button>
+          )}
+          {snap.nearbyLiftPrompt && (snap.nearbyLiftPrompt.insideCab || snap.nearbyLiftPrompt.state === 'doors_open') && (
+            <div className="pointer-events-auto flex flex-col items-center gap-1.5 rounded-xl border border-[#38bdf8]/45 bg-[#0f172a] px-3.5 py-2.5 text-[#f8fafc] shadow-xl">
+              <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wide text-[#7dd3fc]">
+                <span>{snap.nearbyLiftPrompt.buildingName} Lift</span>
+                <span className="rounded bg-[#1e293b] px-1.5 py-0.5 font-mono text-[10px] text-[#fde68a]">
+                  {snap.nearbyLiftPrompt.state === 'moving'
+                    ? `Moving → ${snap.nearbyLiftPrompt.targetFloor === 1 ? 'G' : snap.nearbyLiftPrompt.targetFloor}`
+                    : `Floor ${snap.nearbyLiftPrompt.cabFloor === 1 ? 'G' : snap.nearbyLiftPrompt.cabFloor}/${snap.nearbyLiftPrompt.totalFloors}`}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {Array.from({ length: snap.nearbyLiftPrompt.totalFloors }, (_, idx) => idx + 1).map((fl) => {
+                  const isCurrent = snap.nearbyLiftPrompt!.cabFloor === fl;
+                  const isTarget = snap.nearbyLiftPrompt!.targetFloor === fl && snap.nearbyLiftPrompt!.state === 'moving';
+                  return (
+                    <button
+                      key={fl}
+                      type="button"
+                      onClick={() => onSelectLiftFloor?.(fl)}
+                      className={`min-w-8 cursor-pointer rounded-md border px-2 py-1 font-mono text-xs font-bold transition-colors ${
+                        isCurrent
+                          ? 'border-[#f2c46d] bg-[#f2c46d] text-[#0f172a]'
+                          : isTarget
+                            ? 'border-[#38bdf8] bg-[#0284c7] text-white'
+                            : 'border-[#334155] bg-[#1e293b] text-[#e2e8f0] hover:border-[#38bdf8] hover:bg-[#334155]'
+                      }`}
+                    >
+                      {fl === 1 ? 'G' : fl}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
           {centerPromptLabel && (
             <button

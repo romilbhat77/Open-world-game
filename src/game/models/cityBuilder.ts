@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CityLayout, EnterableBuildingData, JAMMU_STATION_X, LightingMood, RAIL_TRACK_Z, SRINAGAR_STATION_X } from '../cityLayout';
 import { OCEAN_START_Z } from '../indiaStates';
 import { OBB } from '../physics/deterministicPhysics';
+import type { EnterableBuildingSlot } from '../types';
 import { GameTextures } from '../textures';
 import { buildHingedDoorway, PhysicalDoorRef } from './hingedDoors';
 import { isHeroStreetBuilding } from './heroStreetKit';
@@ -108,6 +109,7 @@ export interface BuiltCityRefs {
   obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   obstacleObbs: OBB[];
   enterableBuildings: EnterableBuildingData[];
+  enterableSlots: EnterableBuildingSlot[];
   physicalDoors: PhysicalDoorRef[];
   walkInShops: WalkInShopRef[];
   travelTerminals: WalkableTerminalRef[];
@@ -138,6 +140,7 @@ export function buildKashmirCity(
   const obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   const obstacleObbs: OBB[] = [];
   const enterableBuildings: EnterableBuildingData[] = [];
+  const enterableSlots: EnterableBuildingSlot[] = [];
   const physicalDoors: PhysicalDoorRef[] = [];
   const walkInShops: WalkInShopRef[] = [];
   const travelTerminals: WalkableTerminalRef[] = [];
@@ -492,13 +495,38 @@ export function buildKashmirCity(
     mountPlaqueLocal(hg, `hotel_${idx}`, `Bldg #H${idx + 1}`, 2.15, 2.15, d * 0.5 + 0.06, h.x, h.z, '#fbbf24', 1.15);
     hg.position.set(h.x, 0, h.z);
     hg.rotation.y = h.rot;
+    hg.userData.noMerge = true;
+    const hMerged = mergeStaticByMaterial(hg, { sectorSize: 64, shadowRadiusThreshold: 1.3, namePrefix: `hotel_proxy_${idx}` });
+    for (const mg of hMerged) disposables.push(mg);
     group.add(hg);
 
     const isRot90 = Math.abs(Math.sin(h.rot)) > 0.5;
     const hx = isRot90 ? d * 0.55 : w * 0.52;
     const hz = isRot90 ? w * 0.52 : d * 0.55;
-    obstacleBoxes.push({ minX: h.x - hx, maxX: h.x + hx, minZ: h.z - hz, maxZ: h.z + hz });
+    const hBox = { minX: h.x - hx, maxX: h.x + hx, minZ: h.z - hz, maxZ: h.z + hz };
+    obstacleBoxes.push(hBox);
     registerDoor(`hotel_${idx}`, h.name, h.signKey, h.x, h.z, h.rot, d * 0.5 + 0.14, 2.2, 2.65, 0.08, 'glass_shop');
+    enterableSlots.push({
+      id: `city_hotel_${idx}`,
+      name: h.name,
+      kind: 'commercial',
+      cx: h.x,
+      cz: h.z,
+      yaw: h.rot,
+      width: w,
+      depth: d,
+      height: bodyH,
+      totalFloors: Math.max(2, h.stories),
+      seed: 100 + idx * 17,
+      hasLift: h.stories >= 2,
+      wallHex: h.color,
+      roofHex: 0x2f434e,
+      accentHex: 0xd97706,
+      proxyGroup: hg,
+      outerColliderBox: hBox,
+      doorOpenWidth: 2.2,
+      doorOpenHeight: 2.65,
+    });
   });
 
   // Kashmir Public School (Enterable!)
@@ -559,9 +587,34 @@ export function buildKashmirCity(
     mountPlaqueLocal(sch, 'school_main', 'Bldg #S1', 2.4, 2.2, 5.16, s.x, s.z, '#f97316', 1.18);
     sch.position.set(s.x, 0, s.z);
     sch.rotation.y = s.rot;
+    sch.userData.noMerge = true;
+    const sMerged = mergeStaticByMaterial(sch, { sectorSize: 64, shadowRadiusThreshold: 1.3, namePrefix: 'school_proxy' });
+    for (const mg of sMerged) disposables.push(mg);
     group.add(sch);
-    obstacleBoxes.push({ minX: s.x - 8.2, maxX: s.x + 8.2, minZ: s.z - 4.4, maxZ: s.z + 5.2 });
+    const sBox = { minX: s.x - 8.2, maxX: s.x + 8.2, minZ: s.z - 4.4, maxZ: s.z + 5.2 };
+    obstacleBoxes.push(sBox);
     registerDoor('school_main', s.name, 'school', s.x, s.z, s.rot, 5.22, 2.3, 2.75, 0.08, 'wood');
+    enterableSlots.push({
+      id: 'city_school_main',
+      name: s.name,
+      kind: 'school',
+      cx: s.x,
+      cz: s.z,
+      yaw: s.rot,
+      width: 15.2,
+      depth: 8.6,
+      height: 7.2,
+      totalFloors: 3,
+      seed: 401,
+      hasLift: true,
+      wallHex: 0xdccbb2,
+      roofHex: 0x2d4b44,
+      accentHex: 0x8f4338,
+      proxyGroup: sch,
+      outerColliderBox: sBox,
+      doorOpenWidth: 2.3,
+      doorOpenHeight: 2.75,
+    });
   }
 
   // BIG KASHMIR CENTRAL HOSPITAL (Multi-wing, Helipad, Red Cross Emblem, Enterable!)
@@ -632,9 +685,34 @@ export function buildKashmirCity(
     addEntranceDoor(hg, 8.1, 3.6, 3.2, 0.05);
     mountPlaqueLocal(hg, 'hospital_main', 'Med Block 1', 3.4, 2.2, 8.15, hp.x, hp.z, '#ef4444', 1.25);
     hg.position.set(hp.x, 0, hp.z);
+    hg.userData.noMerge = true;
+    const hMerged = mergeStaticByMaterial(hg, { sectorSize: 96, shadowRadiusThreshold: 1.3, namePrefix: 'hospital_proxy' });
+    for (const mg of hMerged) disposables.push(mg);
     group.add(hg);
-    obstacleBoxes.push({ minX: hp.x - 28, maxX: hp.x + 28, minZ: hp.z - 8.5, maxZ: hp.z + 8.5 });
+    const hpBox = { minX: hp.x - 28, maxX: hp.x + 28, minZ: hp.z - 8.5, maxZ: hp.z + 8.5 };
+    obstacleBoxes.push(hpBox);
     registerDoor('hospital_main', hp.name, 'hospital', hp.x, hp.z, 0, 8.18, 3.0, 2.9, 0.08, 'glass_shop');
+    enterableSlots.push({
+      id: 'city_hospital_main',
+      name: hp.name,
+      kind: 'hospital',
+      cx: hp.x,
+      cz: hp.z,
+      yaw: 0,
+      width: 28,
+      depth: 16,
+      height: 17,
+      totalFloors: 5,
+      seed: 505,
+      hasLift: true,
+      wallHex: 0xf4f8fb,
+      roofHex: 0x0f766e,
+      accentHex: 0xd62828,
+      proxyGroup: hg,
+      outerColliderBox: hpBox,
+      doorOpenWidth: 3.0,
+      doorOpenHeight: 2.9,
+    });
   }
 
   // BIG MULTI-ACRE KASHMIR GRAND UNIVERSITY (Domed Rotunda, Clock Tower, 4 Wings, Sports Field, Quad, Enterable!)
@@ -787,9 +865,32 @@ export function buildKashmirCity(
     addEntranceDoor(lodge, 3.65, 2.4, 2.6, 0.05);
     mountPlaqueLocal(lodge, 'zoo_lodge', 'Zoo Gate 1', 2.4, 2.1, 3.66, zoo.lodgeX, zoo.lodgeZ, '#4ade80', 1.15);
     lodge.position.set(zoo.lodgeX, 0, zoo.lodgeZ);
+    lodge.userData.noMerge = true;
     zg.add(lodge);
-    obstacleBoxes.push({ minX: zoo.lodgeX - 6.2, maxX: zoo.lodgeX + 6.2, minZ: zoo.lodgeZ - 3.8, maxZ: zoo.lodgeZ + 3.8 });
+    const lodgeBox = { minX: zoo.lodgeX - 6.2, maxX: zoo.lodgeX + 6.2, minZ: zoo.lodgeZ - 3.8, maxZ: zoo.lodgeZ + 3.8 };
+    obstacleBoxes.push(lodgeBox);
     registerDoor('zoo_lodge', 'Zoo Visitor Center', 'zoo_lodge', zoo.lodgeX, zoo.lodgeZ, 0, 3.72, 2.2, 2.5, 0.08, 'wood');
+    enterableSlots.push({
+      id: 'city_zoo_lodge',
+      name: 'Zoo Visitor Center',
+      kind: 'civic',
+      cx: zoo.lodgeX,
+      cz: zoo.lodgeZ,
+      yaw: 0,
+      width: 12,
+      depth: 7.2,
+      height: 4.6,
+      totalFloors: 1,
+      seed: 612,
+      hasLift: false,
+      wallHex: 0x6e4f3a,
+      roofHex: 0x354d3e,
+      accentHex: 0x4ade80,
+      proxyGroup: lodge,
+      outerColliderBox: lodgeBox,
+      doorOpenWidth: 2.2,
+      doorOpenHeight: 2.5,
+    });
 
     // Build fenced enclosures & spawn animated 3D animals!
     const fenceMat = track(new THREE.MeshStandardMaterial({ color: 0x5c4230, roughness: 0.85 }));
@@ -941,9 +1042,32 @@ export function buildKashmirCity(
       mountPlaqueLocal(bg, bk.id, 'Camp Block', 2.6, 2.1, 5.08, bk.x, bk.z, '#84cc16', 1.1);
       bg.position.set(bk.x, 0, bk.z);
       bg.rotation.y = bk.rot;
+      bg.userData.noMerge = true;
       mg.add(bg);
-      obstacleBoxes.push({ minX: bk.x - 11.2, maxX: bk.x + 11.2, minZ: bk.z - 5.2, maxZ: bk.z + 5.2 });
+      const bkBox = { minX: bk.x - 11.5, maxX: bk.x + 11.5, minZ: bk.z - 5.2, maxZ: bk.z + 5.2 };
+      obstacleBoxes.push(bkBox);
       registerDoor(bk.id, bk.name, 'barracks', bk.x, bk.z, bk.rot, 5.14, 2.2, 2.55, 0.08, 'wood');
+      enterableSlots.push({
+        id: `city_${bk.id}`,
+        name: bk.name,
+        kind: 'civic',
+        cx: bk.x,
+        cz: bk.z,
+        yaw: bk.rot,
+        width: 22,
+        depth: 10,
+        height: 5.2,
+        totalFloors: 2,
+        seed: 700 + bk.id.length * 19,
+        hasLift: false,
+        wallHex: 0x4b583d,
+        roofHex: 0x353f2c,
+        accentHex: 0x84cc16,
+        proxyGroup: bg,
+        outerColliderBox: bkBox,
+        doorOpenWidth: 2.2,
+        doorOpenHeight: 2.55,
+      });
     }
 
     group.add(mg);
@@ -1074,15 +1198,19 @@ export function buildKashmirCity(
       const skyKey = `sky_${tw.name.toLowerCase().replace(/\s+/g, '_')}`;
       mountPlaqueLocal(tg, skyKey, `${tw.floors}F Tower`, Math.min(tw.w * 0.36, 3.2), 2.35, tw.d * 0.5 + 0.08, tw.x, tw.z, '#38bdf8', 1.2);
       tg.position.set(tw.x, 0, tw.z);
+      tg.userData.noMerge = true;
+      const tMerged = mergeStaticByMaterial(tg, { sectorSize: 64, shadowRadiusThreshold: 1.5, namePrefix: `${skyKey}_proxy` });
+      for (const mg of tMerged) disposables.push(mg);
       group.add(tg);
-      obstacleBoxes.push({
+      const tBox = {
         minX: tw.x - tw.w * 0.52,
         maxX: tw.x + tw.w * 0.52,
         minZ: tw.z - tw.d * 0.52,
         maxZ: tw.z + tw.d * 0.52,
-      });
+      };
+      obstacleBoxes.push(tBox);
       registerDoor(
-        `sky_${tw.name.toLowerCase().replace(/\s+/g, '_')}`,
+        skyKey,
         `${tw.name} (${tw.floors}F)`,
         'skyscraper',
         tw.x,
@@ -1094,6 +1222,27 @@ export function buildKashmirCity(
         0.08,
         'glass_shop',
       );
+      enterableSlots.push({
+        id: `city_${skyKey}_${Math.round(tw.x)}`,
+        name: tw.name,
+        kind: 'office',
+        cx: tw.x,
+        cz: tw.z,
+        yaw: 0,
+        width: tw.w,
+        depth: tw.d,
+        height: tw.h,
+        totalFloors: Math.max(3, tw.floors),
+        seed: 800 + Math.abs(Math.round(tw.x + tw.z)),
+        hasLift: true,
+        wallHex: tw.color,
+        roofHex: 0x0f172a,
+        accentHex: tw.accent,
+        proxyGroup: tg,
+        outerColliderBox: tBox,
+        doorOpenWidth: 3.0,
+        doorOpenHeight: 3.0,
+      });
     }
   }
 
@@ -1233,7 +1382,34 @@ export function buildKashmirCity(
       mountPlaqueLocal(sg, site.id, 'Heritage Site', 3.0, 2.25, frontDoorZ, site.x, site.z, '#fbbf24', 1.15);
       sg.position.set(site.x, 0, site.z);
       sg.rotation.y = site.rot;
+      sg.userData.noMerge = true;
+      const rMerged = mergeStaticByMaterial(sg, { sectorSize: 64, shadowRadiusThreshold: 1.4, namePrefix: `relig_${site.id}_proxy` });
+      for (const mg of rMerged) disposables.push(mg);
       group.add(sg);
+      const rW = site.kind === 'temple' ? 22 : site.kind === 'mosque' ? 24 : site.kind === 'church' ? 16 : 22;
+      const rD = site.kind === 'temple' ? 18 : site.kind === 'mosque' ? 19 : site.kind === 'church' ? 22 : 20;
+      const rLastBox = obstacleBoxes[obstacleBoxes.length - 1];
+      enterableSlots.push({
+        id: `city_${site.id}`,
+        name: site.name,
+        kind: 'religious',
+        cx: site.x,
+        cz: site.z,
+        yaw: site.rot,
+        width: rW,
+        depth: rD,
+        height: 8.5,
+        totalFloors: 1,
+        seed: 910 + site.id.length * 13,
+        hasLift: false,
+        wallHex: site.kind === 'temple' ? 0xebd0a7 : 0xf8fafc,
+        roofHex: site.kind === 'mosque' ? 0x0f766e : 0x334155,
+        accentHex: 0xf4b942,
+        proxyGroup: sg,
+        outerColliderBox: rLastBox,
+        doorOpenWidth: 2.6,
+        doorOpenHeight: 2.8,
+      });
     }
   }
 
@@ -1285,9 +1461,34 @@ export function buildKashmirCity(
       mountPlaqueLocal(bg, bk.id, 'Bank Branch', 3.1, 2.25, 7.08, bk.x, bk.z, '#14b8a6', 1.18);
       bg.position.set(bk.x, 0, bk.z);
       bg.rotation.y = bk.rot;
+      bg.userData.noMerge = true;
+      const bkMerged = mergeStaticByMaterial(bg, { sectorSize: 64, shadowRadiusThreshold: 1.4, namePrefix: `bank_${bk.id}_proxy` });
+      for (const mg of bkMerged) disposables.push(mg);
       group.add(bg);
-      obstacleBoxes.push({ minX: bk.x - 11.5, maxX: bk.x + 11.5, minZ: bk.z - 7.5, maxZ: bk.z + 7.5 });
+      const bkBox = { minX: bk.x - 11.5, maxX: bk.x + 11.5, minZ: bk.z - 7.5, maxZ: bk.z + 7.5 };
+      obstacleBoxes.push(bkBox);
       registerDoor(bk.id, bk.name, 'bank', bk.x, bk.z, bk.rot, 7.14, 2.8, 2.9, 0.08, 'glass_shop');
+      enterableSlots.push({
+        id: `city_${bk.id}`,
+        name: bk.name,
+        kind: 'office',
+        cx: bk.x,
+        cz: bk.z,
+        yaw: bk.rot,
+        width: 22,
+        depth: 14,
+        height: 9.8,
+        totalFloors: 2,
+        seed: 950 + bk.id.length * 7,
+        hasLift: true,
+        wallHex: 0xe8e4dc,
+        roofHex: 0x0f766e,
+        accentHex: 0xeab308,
+        proxyGroup: bg,
+        outerColliderBox: bkBox,
+        doorOpenWidth: 2.8,
+        doorOpenHeight: 2.9,
+      });
     }
   }
 
@@ -1523,9 +1724,34 @@ export function buildKashmirCity(
     mountPlaqueLocal(sg, sr.id, 'Showroom #1', 3.6, 2.3, 10.08, sr.x, sr.z, '#e11d48', 1.2);
     sg.position.set(sr.x, 0, sr.z);
     sg.rotation.y = sr.rot;
+    sg.userData.noMerge = true;
+    const srMerged = mergeStaticByMaterial(sg, { sectorSize: 64, shadowRadiusThreshold: 1.4, namePrefix: 'showroom_proxy' });
+    for (const mg of srMerged) disposables.push(mg);
     group.add(sg);
-    obstacleBoxes.push({ minX: sr.x - 17.5, maxX: sr.x + 17.5, minZ: sr.z - 10.5, maxZ: sr.z + 10.5 });
+    const srBox = { minX: sr.x - 17.5, maxX: sr.x + 17.5, minZ: sr.z - 10.5, maxZ: sr.z + 10.5 };
+    obstacleBoxes.push(srBox);
     registerDoor(sr.id, sr.name, 'showroom', sr.x, sr.z, sr.rot, 10.14, 3.2, 3.0, 0.08, 'glass_shop');
+    enterableSlots.push({
+      id: `city_${sr.id}`,
+      name: sr.name,
+      kind: 'commercial',
+      cx: sr.x,
+      cz: sr.z,
+      yaw: sr.rot,
+      width: 34,
+      depth: 20,
+      height: 8.2,
+      totalFloors: 2,
+      seed: 1024,
+      hasLift: true,
+      wallHex: 0x1e293b,
+      roofHex: 0x0f172a,
+      accentHex: 0xe11d48,
+      proxyGroup: sg,
+      outerColliderBox: srBox,
+      doorOpenWidth: 3.2,
+      doorOpenHeight: 3.0,
+    });
   }
 
   // =========================================================================
@@ -1646,9 +1872,32 @@ export function buildKashmirCity(
     addEntranceDoor(club, -6.05, 3.0, 2.8, 0.05);
     mountPlaqueLocal(club, scData.id, 'Clubhouse #1', -2.8, 2.15, -6.06, scData.clubhouseX, scData.clubhouseZ, '#22c55e', 1.15, Math.PI);
     club.position.set(scData.clubhouseX, 0, scData.clubhouseZ);
+    club.userData.noMerge = true;
     cg.add(club);
-    obstacleBoxes.push({ minX: scData.clubhouseX - 12.5, maxX: scData.clubhouseX + 12.5, minZ: scData.clubhouseZ - 6.5, maxZ: scData.clubhouseZ + 6.5 });
+    const clubBox = { minX: scData.clubhouseX - 12.5, maxX: scData.clubhouseX + 12.5, minZ: scData.clubhouseZ - 6.5, maxZ: scData.clubhouseZ + 6.5 };
+    obstacleBoxes.push(clubBox);
     registerDoor(scData.id, scData.name, 'sports_club', scData.clubhouseX, scData.clubhouseZ, Math.PI, 6.14, 2.6, 2.7, 0.08, 'glass_shop');
+    enterableSlots.push({
+      id: `city_${scData.id}`,
+      name: scData.name,
+      kind: 'sports',
+      cx: scData.clubhouseX,
+      cz: scData.clubhouseZ,
+      yaw: Math.PI,
+      width: 24,
+      depth: 12,
+      height: 6.2,
+      totalFloors: 2,
+      seed: 1088,
+      hasLift: false,
+      wallHex: 0xf1f5f9,
+      roofHex: 0x15803d,
+      accentHex: 0x22c55e,
+      proxyGroup: club,
+      outerColliderBox: clubBox,
+      doorOpenWidth: 2.6,
+      doorOpenHeight: 2.7,
+    });
     group.add(cg);
   }
 
@@ -1696,9 +1945,34 @@ export function buildKashmirCity(
     mountPlaqueLocal(gg, gm.id, 'Fitness Gym', 2.8, 2.2, 6.58, gm.x, gm.z, '#f97316', 1.15);
     gg.position.set(gm.x, 0, gm.z);
     gg.rotation.y = gm.rot;
+    gg.userData.noMerge = true;
+    const gmMerged = mergeStaticByMaterial(gg, { sectorSize: 64, shadowRadiusThreshold: 1.4, namePrefix: 'gym_proxy' });
+    for (const mg of gmMerged) disposables.push(mg);
     group.add(gg);
-    obstacleBoxes.push({ minX: gm.x - 10.5, maxX: gm.x + 10.5, minZ: gm.z - 7.0, maxZ: gm.z + 7.0 });
+    const gmBox = { minX: gm.x - 10.5, maxX: gm.x + 10.5, minZ: gm.z - 7.0, maxZ: gm.z + 7.0 };
+    obstacleBoxes.push(gmBox);
     registerDoor(gm.id, gm.name, 'gym', gm.x, gm.z, gm.rot, 6.64, 2.6, 2.75, 0.08, 'glass_shop');
+    enterableSlots.push({
+      id: `city_${gm.id}`,
+      name: gm.name,
+      kind: 'sports',
+      cx: gm.x,
+      cz: gm.z,
+      yaw: gm.rot,
+      width: 20,
+      depth: 13,
+      height: 7.6,
+      totalFloors: 2,
+      seed: 1122,
+      hasLift: false,
+      wallHex: 0x1f2937,
+      roofHex: 0x111827,
+      accentHex: 0xf97316,
+      proxyGroup: gg,
+      outerColliderBox: gmBox,
+      doorOpenWidth: 2.6,
+      doorOpenHeight: 2.75,
+    });
   }
 
   // =========================================================================
@@ -2126,22 +2400,30 @@ export function buildKashmirCity(
 
       bg.position.set(b.x, 0, b.z);
       bg.rotation.y = b.rot;
+      bg.userData.noMerge = true;
+      const bMerged = mergeStaticByMaterial(bg, { sectorSize: 64, shadowRadiusThreshold: 1.2, namePrefix: `house_${idx}_proxy` });
+      for (const mg of bMerged) disposables.push(mg);
       group.add(bg);
+      var houseProxy: THREE.Group | undefined = bg;
     }
 
     const sinR = Math.abs(Math.sin(b.rot));
     const cosR = Math.abs(Math.cos(b.rot));
+    let houseObb: OBB | undefined;
+    let houseBox: { minX: number; maxX: number; minZ: number; maxZ: number } | undefined;
     if (sinR > 0.03 && cosR > 0.03) {
-      obstacleObbs.push({ cx: b.x, cz: b.z, halfW: w * 0.52, halfD: d * 0.52, yaw: b.rot });
+      houseObb = { cx: b.x, cz: b.z, halfW: w * 0.52, halfD: d * 0.52, yaw: b.rot };
+      obstacleObbs.push(houseObb);
     } else {
       const hx = (w * cosR + d * sinR) * 0.52;
       const hz = (w * sinR + d * cosR) * 0.52;
-      obstacleBoxes.push({
+      houseBox = {
         minX: b.x - hx,
         maxX: b.x + hx,
         minZ: b.z - hz,
         maxZ: b.z + hz,
-      });
+      };
+      obstacleBoxes.push(houseBox);
     }
     registerDoor(
       `bld_${idx}`,
@@ -2156,6 +2438,29 @@ export function buildKashmirCity(
       0.08,
       'wood',
     );
+    enterableSlots.push({
+      id: `city_house_${idx}`,
+      name: b.name,
+      kind: 'house',
+      cx: b.x,
+      cz: b.z,
+      yaw: b.rot,
+      width: w,
+      depth: d,
+      height: h,
+      totalFloors: Math.max(1, b.stories),
+      seed: 2000 + idx * 31,
+      hasLift: b.stories >= 3,
+      wallHex: b.color,
+      roofHex: b.roofColor,
+      accentHex: 0x3b281c,
+      noSnow: b.noSnow,
+      proxyGroup: houseProxy,
+      outerColliderBox: houseBox,
+      outerColliderObb: houseObb,
+      doorOpenWidth: 1.25,
+      doorOpenHeight: 2.05,
+    });
     {
       const plx = Math.min(w * 0.34, 1.35);
       const plz = d * 0.5 + 0.1;
@@ -2473,6 +2778,7 @@ export function buildKashmirCity(
     obstacleBoxes,
     obstacleObbs,
     enterableBuildings,
+    enterableSlots,
     physicalDoors,
     walkInShops,
     travelTerminals,

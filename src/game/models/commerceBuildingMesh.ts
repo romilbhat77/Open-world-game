@@ -10,6 +10,7 @@ import {
 } from '../rendering/shaders';
 import type { GameTextures } from '../textures';
 import type { OBB } from '../physics/deterministicPhysics';
+import type { EnterableBuildingSlot } from '../types';
 import { buildHingedDoorway, PhysicalDoorRef } from './hingedDoors';
 import { buildInstancedStreetStructures } from './streetStructuresInstanced';
 import {
@@ -28,6 +29,7 @@ export interface BuiltCommerceResult {
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   obstacleObbs: OBB[];
   buildings: EnterableBuildingData[];
+  enterableSlots: EnterableBuildingSlot[];
   physicalDoors: PhysicalDoorRef[];
   walkInShops: WalkInShopRef[];
   disposables: Array<{ dispose: () => void }>;
@@ -92,6 +94,7 @@ export function buildCommerceBuildingsForState(
   const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   const obstacleObbs: OBB[] = [];
   const buildings: EnterableBuildingData[] = [];
+  const enterableSlots: EnterableBuildingSlot[] = [];
   const physicalDoors: PhysicalDoorRef[] = [];
   const walkInShops: WalkInShopRef[] = [];
   const shopPool = createWalkInShopPool(textures);
@@ -445,11 +448,13 @@ export function buildCommerceBuildingsForState(
     group.add(g);
 
     // Solid collision box (skip helipad flat pad, water-only houseboat & open-land event_ground!)
+    let outerBox: { minX: number; maxX: number; minZ: number; maxZ: number } | undefined;
     if (spec.id !== 'helipad' && spec.id !== 'houseboat' && spec.id !== 'event_ground') {
       const rotSwap = Math.abs(Math.sin(plot.yaw)) > 0.7;
       const hw = rotSwap ? d * 0.5 + 0.25 : w * 0.5 + 0.25;
       const hd = rotSwap ? w * 0.5 + 0.25 : d * 0.5 + 0.25;
-      boxes.push({ minX: worldX - hw, maxX: worldX + hw, minZ: worldZ - hd, maxZ: worldZ + hd });
+      outerBox = { minX: worldX - hw, maxX: worldX + hw, minZ: worldZ - hd, maxZ: worldZ + hd };
+      boxes.push(outerBox);
     }
 
     // Attach real physical hinged door with 3D handle to non-shop enterable commerce structures (no teleport triggers!)
@@ -477,8 +482,32 @@ export function buildCommerceBuildingsForState(
       }, shopPool.doorAssets);
       group.add(doorOut.group);
       physicalDoors.push(...doorOut.doors);
+
+      const floors = Math.max(1, Math.min(6, spec.floors || Math.round(h / 3.6)));
+      enterableSlots.push({
+        id: `${state.id}_com_${spec.id}`,
+        name: `${spec.name} (${state.capital})`,
+        kind: spec.id === 'hotel' || spec.id === 'office_building' || spec.id === 'it_park' ? 'office' : 'commercial',
+        cx: worldX,
+        cz: worldZ,
+        yaw: plot.yaw,
+        width: w,
+        depth: d,
+        height: h,
+        totalFloors: floors,
+        seed: i + state.id.charCodeAt(0) * 131,
+        hasLift: floors >= 2,
+        wallHex: spec.wallHex,
+        roofHex: spec.roofHex,
+        accentHex: spec.accentHex,
+        noSnow: state.snowFactor <= 0.05,
+        proxyGroup: g,
+        outerColliderBox: outerBox,
+        doorOpenWidth: w >= 18 ? 2.6 : 1.55,
+        doorOpenHeight: 2.55,
+      });
     }
   }
 
-  return { group, boxes, obstacleObbs, buildings, physicalDoors, walkInShops, disposables };
+  return { group, boxes, obstacleObbs, buildings, enterableSlots, physicalDoors, walkInShops, disposables };
 }

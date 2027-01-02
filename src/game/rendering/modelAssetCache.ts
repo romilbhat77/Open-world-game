@@ -97,6 +97,7 @@ export interface ClonedVehicleResult {
   bodyPivot: THREE.Group;
   wheels: THREE.Mesh[];
   frontWheelPivots: THREE.Group[];
+  driverDoorPivot?: THREE.Group;
   rotors: THREE.Group[];
   mainRotor?: THREE.Group;
   tailRotor?: THREE.Group;
@@ -105,6 +106,15 @@ export interface ClonedVehicleResult {
   spec: VehicleAssetSpec;
   boundingRadius: number;
 }
+
+export type HumanLimbName =
+  | 'head'
+  | 'leftArm'
+  | 'rightArm'
+  | 'leftForearm'
+  | 'rightForearm'
+  | 'leftLeg'
+  | 'rightLeg';
 
 export interface ClonedHumanResult {
   root: THREE.Group;
@@ -123,11 +133,19 @@ export interface ClonedHumanResult {
   mixer: THREE.AnimationMixer;
   actions: Map<string, THREE.AnimationAction>;
   usesGlbRig?: boolean;
+  hasVisibleMesh: boolean;
+  setCharLimbPose: (limb: HumanLimbName, rx: number, ry: number, rz: number) => void;
   playClip: (name: string, fadeSec?: number) => void;
-  update: (dt: number, speed?: number, isTalking?: boolean) => void;
+  update: (dt: number, speed?: number, isTalking?: boolean, skipLimbProcedural?: boolean) => void;
 }
 
 const _tmpVec3 = new THREE.Vector3();
+const _tmpVec3B = new THREE.Vector3();
+const _tmpEuler = new THREE.Euler();
+const _tmpQuatA = new THREE.Quaternion();
+const _tmpQuatB = new THREE.Quaternion();
+const _tmpQuatC = new THREE.Quaternion();
+const _tmpQuatD = new THREE.Quaternion();
 
 class ModelAssetCacheManager {
   private gltfLoader: GLTFLoader;
@@ -331,7 +349,7 @@ class ModelAssetCacheManager {
       const m = obj as THREE.Mesh;
       m.castShadow = false;
       m.receiveShadow = false;
-      m.frustumCulled = true;
+      m.frustumCulled = !(m as THREE.SkinnedMesh).isSkinnedMesh;
       if (!m.material) return;
       if (Array.isArray(m.material)) {
         m.material = m.material.map((mat) => {
@@ -537,13 +555,8 @@ class ModelAssetCacheManager {
 
   public flushSwapQueue(): void {
     if (this.pendingSwapQueue.length === 0) return;
-    // During active gameplay, skip heavy SkeletonUtils.clone() human swaps completely to prevent periodic stalls
-    if (this.liveGameplay) {
-      this.pendingSwapQueue = this.pendingSwapQueue.filter((item) => item.kind === 'vehicle');
-      if (this.pendingSwapQueue.length === 0) return;
-    }
     this.swapFrameCounter++;
-    if (this.swapFrameCounter < 20) return;
+    if (this.swapFrameCounter < 8) return;
     this.swapFrameCounter = 0;
     const item = this.pendingSwapQueue.shift();
     if (item) {
@@ -662,9 +675,9 @@ class ModelAssetCacheManager {
   }
 
   public async preloadCoreAssets(): Promise<void> {
-    // Preload clothed male player avatars + key NPC humans
-    for (const spec of [HUMAN_MODEL_SPECS[2], HUMAN_MODEL_SPECS[5], HUMAN_MODEL_SPECS[0], HUMAN_MODEL_SPECS[1]]) {
-      if (spec) await this.loadHumanModel(spec).catch(() => null);
+    // Preload ALL 6 human character prototypes so every NPC attaches immediately with visible skinned meshes
+    for (const spec of HUMAN_MODEL_SPECS) {
+      await this.loadHumanModel(spec).catch(() => null);
     }
 
     const coreVehicleNames = [
@@ -821,29 +834,64 @@ class ModelAssetCacheManager {
       this.gltfLoader.load(spec.url, resolve, undefined, reject);
     })
       .then((gltf) => {
-        const root = gltf.scene;
-        root.name = `vehicle_proto_${spec.fileName}`;
+        const sceneRoot = gltf.scene;
 
-        // Normalize dimensions to real-world target length
-        const box = new THREE.Box3().setFromObject(root);
+        // Strip studio fabric drapes, helper cameras, and ground planes before Box3 normalization
+        const stripNodes: THREE.Object3D[] = [];
+        sceneRoot.traverse((obj) => {
+          const lname = (obj.name || '').toLowerCase();
+          if (
+            obj !== sceneRoot &&
+            (lname === 'fabric' ||
+              lname.includes('backdrop') ||
+              lname.includes('studio') ||
+              lname.startsWith('camera') ||
+              lname === 'plane' ||
+              lname === 'floor')
+          ) {
+            stripNodes.push(obj);
+          }
+        });
+        for (const n of stripNodes) n.removeFromParent();
+
+        // Normalize model orientation so +Z = Front Hood, +Y = Up, +X = Left
+        if (spec.fileName === 'car_luxury_concept.glb') {
+          sceneRoot.rotation.set(-Math.PI / 2, 0, 0);
+        } else if (spec.fileName === 'car_ferrari_supercar.glb') {
+          sceneRoot.rotation.set(0, Math.PI, 0);
+        } else if (spec.fileName === 'car_classic_coupe.glb') {
+          sceneRoot.rotation.set(0, Math.PI, 0);
+        } else if (spec.fileName === 'truck_heavy_delivery.glb') {
+          sceneRoot.rotation.set(0, Math.PI, 0);
+        }
+
+        // Wrap normalized child inside an identity outer prototype group so clone() inherits rotation+scale+offset cleanly
+        const wrapper = new THREE.Group();
+        wrapper.name = `vehicle_proto_${spec.fileName}`;
+        wrapper.add(sceneRoot);
+        wrapper.updateMatrixWorld(true);
+
+        const box = new THREE.Box3().setFromObject(wrapper);
         const size = box.getSize(new THREE.Vector3());
-        const maxDim = Math.max(size.x, size.z);
-        const scale = spec.targetLength / Math.max(0.1, maxDim);
-        root.scale.set(scale, scale, scale);
-        root.updateMatrixWorld(true);
+        const maxDim = Math.max(0.1, size.x, size.z);
+        const scale = spec.targetLength / maxDim;
+        sceneRoot.scale.multiplyScalar(scale);
+        wrapper.updateMatrixWorld(true);
 
-        // Re-center X/Z and plant wheels bottom strictly at y = 0
-        const shiftedBox = new THREE.Box3().setFromObject(root);
-        root.position.y -= shiftedBox.min.y;
-        root.position.x -= (shiftedBox.min.x + shiftedBox.max.x) * 0.5;
-        root.position.z -= (shiftedBox.min.z + shiftedBox.max.z) * 0.5;
+        // Re-center X/Z and plant wheel bottoms strictly at y = 0
+        const shiftedBox = new THREE.Box3().setFromObject(wrapper);
+        if (Number.isFinite(shiftedBox.min.y) && Number.isFinite(shiftedBox.max.y)) {
+          sceneRoot.position.y -= shiftedBox.min.y;
+          sceneRoot.position.x -= (shiftedBox.min.x + shiftedBox.max.x) * 0.5;
+          sceneRoot.position.z -= (shiftedBox.min.z + shiftedBox.max.z) * 0.5;
+        }
+        wrapper.updateMatrixWorld(true);
 
         // Downgrade MeshPhysicalMaterial -> lightweight MeshStandardMaterial & downscale 2K/4K textures to <=512px
-        // BEFORE storing prototype or queueing any swap callback
-        this.downgradeModelMaterialsAndTextures(root);
+        this.downgradeModelMaterialsAndTextures(wrapper);
 
-        this.vehiclePrototypes.set(spec.fileName, { group: root, spec });
-        return root;
+        this.vehiclePrototypes.set(spec.fileName, { group: wrapper, spec });
+        return wrapper;
       })
       .catch((err) => {
         this.vehiclePromises.delete(spec.fileName);
@@ -958,6 +1006,21 @@ class ModelAssetCacheManager {
       roughness: 0.2,
     });
 
+    const resultObj: ClonedVehicleResult = {
+      root,
+      bodyPivot,
+      wheels,
+      frontWheelPivots,
+      driverDoorPivot: undefined,
+      rotors,
+      mainRotor,
+      tailRotor,
+      headlightMat,
+      brakeLightMat,
+      spec,
+      boundingRadius: spec.targetLength * 0.52,
+    };
+
     const populateModel = (protoGroup: THREE.Group) => {
       // Remove temporary grounded procedural fallback body once real GLB attaches
       const prevFallback = bodyPivot.getObjectByName('procedural_vehicle_fallback');
@@ -967,17 +1030,36 @@ class ModelAssetCacheManager {
         frontWheelPivots.length = 0;
       }
 
-      // Shared geometry clone using pre-normalized prototype transform (zero Box3.setFromObject per spawn!)
+      // Clone identity wrapper (inherits normalized inner transform + orientation cleanly)
       const clone = protoGroup.clone(true);
-      clone.position.copy(protoGroup.position);
-      clone.scale.copy(protoGroup.scale);
       bodyPivot.add(clone);
+      clone.updateMatrixWorld(true);
 
       const steerMeshes: THREE.Mesh[] = [];
+      const seenSteerGroups = new Set<THREE.Group>();
+      let foundDoorPivot: THREE.Group | undefined;
 
-      // Extract wheels and rotors without modifying scene graph during traversal
       clone.traverse((child) => {
-        const name = child.name.toLowerCase();
+        const name = (child.name || '').toLowerCase();
+        if (
+          !foundDoorPivot &&
+          (name === 'door-fl' ||
+            name === 'door_fl' ||
+            name === 'door-l' ||
+            name === 'bodydoorlcolor1')
+        ) {
+          if (child instanceof THREE.Group) {
+            foundDoorPivot = child;
+          } else if (child instanceof THREE.Mesh) {
+            const dp = new THREE.Group();
+            dp.position.copy(child.position);
+            child.position.set(0, 0, 0);
+            child.parent?.add(dp);
+            dp.add(child);
+            foundDoorPivot = dp;
+          }
+        }
+
         if ((child as THREE.Mesh).isMesh) {
           const mesh = child as THREE.Mesh;
           mesh.castShadow = false;
@@ -985,7 +1067,15 @@ class ModelAssetCacheManager {
           mesh.frustumCulled = true;
           if (name.includes('wheel') || name.includes('tire') || name.includes('tyre')) {
             wheels.push(mesh);
-            if (name.includes('front') || name.includes('steer') || mesh.position.z > 0.5) {
+            mesh.getWorldPosition(_tmpVec3);
+            const parentGroup = mesh.parent instanceof THREE.Group ? mesh.parent : null;
+            const parentName = (parentGroup?.name || '').toLowerCase();
+            if (parentName.includes('steer') && parentGroup) {
+              if (!seenSteerGroups.has(parentGroup)) {
+                seenSteerGroups.add(parentGroup);
+                frontWheelPivots.push(parentGroup);
+              }
+            } else if (name.includes('front') || name.includes('steer') || name.includes('fl') || name.includes('fr') || _tmpVec3.z > 0.25) {
               steerMeshes.push(mesh);
             }
           }
@@ -994,7 +1084,7 @@ class ModelAssetCacheManager {
           if (
             colorOverride !== undefined &&
             !Array.isArray(mesh.material) &&
-            (name.includes('body') || name.includes('paint') || name.includes('chassis') || name.includes('car_'))
+            (name.includes('body') || name.includes('paint') || name.includes('chassis') || name.includes('car_') || name === 'toycar')
           ) {
             mesh.material = this.getTintedMaterial(mesh.material, colorOverride);
           }
@@ -1009,7 +1099,7 @@ class ModelAssetCacheManager {
         }
       });
 
-      // Wrap steer wheels in pivots AFTER traversal completes
+      // Wrap loose front steer meshes in dedicated pivots AFTER traversal completes
       for (const mesh of steerMeshes) {
         if (!mesh.parent) continue;
         const pivot = new THREE.Group();
@@ -1020,16 +1110,26 @@ class ModelAssetCacheManager {
         frontWheelPivots.push(pivot);
       }
 
+      if (!foundDoorPivot && spec.physicsClass === 'car') {
+        const dp = new THREE.Group();
+        dp.name = 'synth_driver_door_pivot';
+        dp.position.set(0.92, 0.72, 0.42);
+        bodyPivot.add(dp);
+        foundDoorPivot = dp;
+      }
+
       if (!mainRotor && rotors.length > 0) mainRotor = rotors[0];
       if (!tailRotor && rotors.length > 1) tailRotor = rotors[1];
+      resultObj.driverDoorPivot = foundDoorPivot;
+      resultObj.mainRotor = mainRotor;
+      resultObj.tailRotor = tailRotor;
     };
 
     const cached = this.vehiclePrototypes.get(spec.fileName);
     if (cached) {
       populateModel(cached.group);
     } else {
-      // Immediately populate a visible, grounded chassis fallback so NO vehicle (like City Black Taxi)
-      // can ever spawn as an empty invisible bodyPivot!
+      // Immediately populate a visible, grounded chassis fallback so no vehicle spawns invisible
       const fallback = this.buildFallbackVehicleBody(
         spec,
         colorOverride,
@@ -1040,8 +1140,6 @@ class ModelAssetCacheManager {
       );
       bodyPivot.add(fallback);
 
-      // Always load real GLB model asynchronously (throttled via pendingSwapQueue) so parked mansion supercars
-      // never stay permanently stuck on squashed placeholder geometry!
       void this.loadVehicleModel(spec)
         .then((proto) => {
           this.pendingSwapQueue.push({ kind: 'vehicle', task: () => populateModel(proto) });
@@ -1049,21 +1147,7 @@ class ModelAssetCacheManager {
         .catch(() => {});
     }
 
-    const boundingRadius = spec.targetLength * 0.52;
-
-    return {
-      root,
-      bodyPivot,
-      wheels,
-      frontWheelPivots,
-      rotors,
-      mainRotor,
-      tailRotor,
-      headlightMat,
-      brakeLightMat,
-      spec,
-      boundingRadius,
-    };
+    return resultObj;
   }
 
   public cloneVehicleRigByFileName(
@@ -1139,16 +1223,48 @@ class ModelAssetCacheManager {
     let procPhase = 0;
     let hasAttachedModel = false;
     let hasEmbeddedWalk = false;
-    // Rest-pose Euler snapshots captured once per bone after attach (so T-pose arms drop cleanly to sides!)
-    const restRot = {
-      lArmX: 0, lArmZ: 0,
-      rArmX: 0, rArmZ: 0,
-      lLegX: 0, rLegX: 0,
-      lForeX: 0, rForeX: 0,
-      armNeedsDrop: false,
+
+    const boneRestQ: Partial<Record<HumanLimbName, THREE.Quaternion>> = {};
+    const charToLocalQ: Partial<Record<HumanLimbName, THREE.Quaternion>> = {};
+
+    const getBoneForLimb = (limb: HumanLimbName): THREE.Object3D | undefined => {
+      switch (limb) {
+        case 'head':
+          return head;
+        case 'leftArm':
+          return leftArm;
+        case 'rightArm':
+          return rightArm;
+        case 'leftForearm':
+          return leftForearm;
+        case 'rightForearm':
+          return rightForearm;
+        case 'leftLeg':
+          return leftLeg;
+        case 'rightLeg':
+          return rightLeg;
+      }
     };
 
-    const update = (dt: number, speed = 0, isTalking = false) => {
+    const setCharLimbPose = (limb: HumanLimbName, rx: number, ry: number, rz: number) => {
+      const bone = getBoneForLimb(limb);
+      if (!bone) return;
+      const rq = boneRestQ[limb];
+      const clq = charToLocalQ[limb];
+      if (!hasAttachedModel || !rq || !clq) {
+        bone.rotation.set(rx, ry, rz);
+        return;
+      }
+      _tmpEuler.set(rx, ry, rz, 'XYZ');
+      _tmpQuatA.setFromEuler(_tmpEuler); // desired delta in character space
+      // Convert delta into bone's parent frame: localDelta = clq * qChar * clq^-1
+      _tmpQuatB.copy(clq).multiply(_tmpQuatA);
+      _tmpQuatC.copy(clq).invert();
+      _tmpQuatB.multiply(_tmpQuatC);
+      bone.quaternion.copy(_tmpQuatB).multiply(rq);
+    };
+
+    const update = (dt: number, speed = 0, isTalking = false, skipLimbProcedural = false) => {
       mixer.update(dt);
 
       // Drive Walk/Run/Idle states via AnimationMixer when embedded clips exist
@@ -1166,36 +1282,30 @@ class ModelAssetCacheManager {
         }
       }
 
-      // Procedural fallback animation for GLB avatars without embedded walk/run clips (eliminates T-pose ghost sliding!)
-      if (hasAttachedModel && !hasEmbeddedWalk) {
+      // Clean procedural fallback animation in true character space for GLB avatars without walk/run clips
+      if (hasAttachedModel && !hasEmbeddedWalk && !skipLimbProcedural) {
         const isMoving = speed > 0.15;
         const isRun = speed > 4.2;
         if (isMoving) {
           procPhase += dt * (isRun ? 13.5 : 8.5);
-          const amp = isRun ? 0.68 : 0.48;
+          const amp = isRun ? 0.65 : 0.44;
           const swing = Math.sin(procPhase) * amp;
-          leftLeg.rotation.x = restRot.lLegX + swing;
-          rightLeg.rotation.x = restRot.rLegX - swing;
-          leftArm.rotation.x = restRot.lArmX - swing * 0.72;
-          rightArm.rotation.x = restRot.rArmX + swing * 0.72;
-          if (restRot.armNeedsDrop) {
-            leftArm.rotation.z = restRot.lArmZ + 1.18;
-            rightArm.rotation.z = restRot.rArmZ - 1.18;
-          }
-          if (leftForearm) leftForearm.rotation.x = restRot.lForeX - (isRun ? 0.95 : 0.35 + Math.max(0, -swing) * 0.4);
-          if (rightForearm) rightForearm.rotation.x = restRot.rForeX - (isRun ? 0.95 : 0.35 + Math.max(0, swing) * 0.4);
+          setCharLimbPose('leftLeg', swing, 0, 0);
+          setCharLimbPose('rightLeg', -swing, 0, 0);
+          setCharLimbPose('leftArm', -swing * 0.72, 0, 0);
+          setCharLimbPose('rightArm', swing * 0.72, 0, 0);
+          setCharLimbPose('leftForearm', -(isRun ? 0.72 : 0.22 + Math.max(0, -swing) * 0.28), 0, 0);
+          setCharLimbPose('rightForearm', -(isRun ? 0.72 : 0.22 + Math.max(0, swing) * 0.28), 0, 0);
         } else {
-          // Natural relaxed idle breathing posture with arms lowered down at sides
+          // Relaxed natural idle: arms hanging down at sides with gentle breathing sway
           procPhase += dt * 1.9;
           const breath = Math.sin(procPhase) * 0.025;
-          leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, restRot.lLegX, 10, dt);
-          rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, restRot.rLegX, 10, dt);
-          leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, restRot.lArmX + breath, 10, dt);
-          rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, restRot.rArmX - breath, 10, dt);
-          if (restRot.armNeedsDrop) {
-            leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, restRot.lArmZ + 1.24, 10, dt);
-            rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, restRot.rArmZ - 1.24, 10, dt);
-          }
+          setCharLimbPose('leftLeg', 0, 0, 0);
+          setCharLimbPose('rightLeg', 0, 0, 0);
+          setCharLimbPose('leftArm', breath, 0, 0);
+          setCharLimbPose('rightArm', -breath, 0, 0);
+          setCharLimbPose('leftForearm', -0.08, 0, 0);
+          setCharLimbPose('rightForearm', -0.08, 0, 0);
         }
       }
 
@@ -1223,6 +1333,8 @@ class ModelAssetCacheManager {
       mixer,
       actions,
       usesGlbRig: false,
+      hasVisibleMesh: false,
+      setCharLimbPose,
       playClip,
       update,
     };
@@ -1243,18 +1355,16 @@ class ModelAssetCacheManager {
       }
 
       // Apply cached prototype normalization (1.72m height, feet flush at y = 0, centered X/Z)
-      // with zero recursive Box3.setFromObject calls per spawned NPC
       clone.scale.setScalar(normScale);
       clone.position.copy(normOffset);
       clone.updateMatrixWorld(true);
 
-      // Guarantee parent root scale stays 1 so clone.scale is never multiplied twice
+      // Keep parent root scale 1 so clone.scale is never double-scaled
       root.scale.setScalar(1);
       root.add(clone);
 
       let rightHandBone: THREE.Object3D | null = null;
 
-      // Locate skeletal bones without modifying scene graph during traversal
       clone.traverse((obj) => {
         const name = obj.name.toLowerCase();
         if (name.includes('head') && !name.includes('top')) head = obj;
@@ -1283,23 +1393,15 @@ class ModelAssetCacheManager {
         }
       });
 
-      // Safely attach hand socket AFTER traversal completes, compensating parent bone scale
       const attachTarget: THREE.Object3D = rightHandBone ?? clone;
       attachTarget.updateMatrixWorld(true);
       attachTarget.getWorldScale(_tmpVec3);
       if (_tmpVec3.x > 0.001 && _tmpVec3.y > 0.001 && _tmpVec3.z > 0.001) {
-        rightHandSocket.scale.set(
-          1 / _tmpVec3.x,
-          1 / _tmpVec3.y,
-          1 / _tmpVec3.z,
-        );
+        rightHandSocket.scale.set(1 / _tmpVec3.x, 1 / _tmpVec3.y, 1 / _tmpVec3.z);
       }
       attachTarget.add(rightHandSocket);
 
-      // Only bind mouth to an actual jaw/mouth bone (never fall back to head bone!)
       mouth = jaw;
-
-      // Sync real bone references back onto the returned handle
       result.head = head;
       result.jaw = jaw;
       result.leftLeg = leftLeg;
@@ -1310,7 +1412,6 @@ class ModelAssetCacheManager {
       result.rightForearm = rightForearm;
       result.mouth = mouth;
 
-      // Register animation clips (lowercased for Idle/Walk/Run state matching)
       for (const clip of clips) {
         const act = mixer.clipAction(clip, clone);
         actions.set(clip.name.toLowerCase(), act);
@@ -1319,23 +1420,49 @@ class ModelAssetCacheManager {
       hasAttachedModel = true;
       result.usesGlbRig = true;
 
-      // Capture rest rotations & detect horizontal T-pose arms so procedural animations drop them naturally
-      restRot.lArmX = leftArm.rotation.x;
-      restRot.lArmZ = leftArm.rotation.z;
-      restRot.rArmX = rightArm.rotation.x;
-      restRot.rArmZ = rightArm.rotation.z;
-      restRot.lLegX = leftLeg.rotation.x;
-      restRot.rLegX = rightLeg.rotation.x;
-      restRot.lForeX = leftForearm?.rotation.x ?? 0;
-      restRot.rForeX = rightForearm?.rotation.x ?? 0;
-      // Ready Player Me / Mixamo GLBs without embedded idle clips start in horizontal T-pose
-      restRot.armNeedsDrop = !hasEmbeddedWalk && Math.abs(leftArm.rotation.z) < 0.45 && leftArm !== rightArm;
-      if (restRot.armNeedsDrop) {
-        leftArm.rotation.z = restRot.lArmZ + 1.24;
-        rightArm.rotation.z = restRot.rArmZ - 1.24;
+      // Measure true character-space bone vectors and drop T-pose / A-pose arms naturally down to sides!
+      root.updateMatrixWorld(true);
+      root.getWorldQuaternion(_tmpQuatA);
+      const rootInvQ = _tmpQuatD.copy(_tmpQuatA).invert();
+
+      const dropUpperArmToSide = (armBone: THREE.Object3D, childBone?: THREE.Object3D) => {
+        const targetChild = childBone ?? armBone.children[0];
+        if (!targetChild || armBone === clone || !armBone.parent) return;
+        armBone.updateMatrixWorld(true);
+        armBone.getWorldPosition(_tmpVec3);
+        targetChild.getWorldPosition(_tmpVec3B);
+        _tmpVec3B.sub(_tmpVec3).applyQuaternion(rootInvQ);
+        if (_tmpVec3B.lengthSq() < 1e-5) return;
+        _tmpVec3B.normalize();
+        // If upper arm isn't already pointing downward along the torso (y <= -0.82), rotate it down to side!
+        if (_tmpVec3B.y > -0.82) {
+          const xSign = _tmpVec3B.x >= 0 ? 1 : -1;
+          _tmpVec3.set(xSign * 0.14, -0.99, 0.02).normalize();
+          _tmpQuatB.setFromUnitVectors(_tmpVec3B, _tmpVec3); // character-space delta
+          armBone.parent.getWorldQuaternion(_tmpQuatC);
+          _tmpQuatC.invert().multiply(_tmpQuatA); // charToLocal = parentWorldQ^-1 * rootWorldQ
+          const localDelta = _tmpQuatC.clone().multiply(_tmpQuatB).multiply(_tmpQuatC.clone().invert());
+          armBone.quaternion.premultiply(localDelta);
+          armBone.updateMatrixWorld(true);
+        }
+      };
+
+      if (!hasEmbeddedWalk) {
+        dropUpperArmToSide(leftArm, leftForearm);
+        dropUpperArmToSide(rightArm, rightForearm);
       }
 
-      // Default action matching current motion state
+      // Snapshot true rest quaternions & char->local frame conversions AFTER arm drop
+      root.updateMatrixWorld(true);
+      const limbs: HumanLimbName[] = ['head', 'leftArm', 'rightArm', 'leftForearm', 'rightForearm', 'leftLeg', 'rightLeg'];
+      for (const limb of limbs) {
+        const bone = getBoneForLimb(limb);
+        if (!bone || !bone.parent) continue;
+        boneRestQ[limb] = bone.quaternion.clone();
+        bone.parent.getWorldQuaternion(_tmpQuatC);
+        charToLocalQ[limb] = _tmpQuatC.clone().invert().multiply(_tmpQuatA);
+      }
+
       const initialAct =
         actions.get(currentActionName) ??
         actions.get('idle') ??
@@ -1345,13 +1472,15 @@ class ModelAssetCacheManager {
         initialAct.play();
       }
 
-      // Share identical materials across clones; strip shadows on ALL high-poly GLB human sub-meshes
+      // Prevent SkinnedMesh frustum-culling disappearance + strip shadows across clones
+      let visibleMeshCount = 0;
       clone.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
           const mesh = child as THREE.Mesh;
-          mesh.frustumCulled = true;
+          mesh.frustumCulled = false;
           mesh.castShadow = false;
           mesh.receiveShadow = false;
+          visibleMeshCount++;
           if (!Array.isArray(mesh.material)) {
             const lname = mesh.name.toLowerCase();
             if (options.coatColor !== undefined && (lname.includes('top') || lname.includes('coat') || lname.includes('body'))) {
@@ -1362,6 +1491,7 @@ class ModelAssetCacheManager {
           }
         }
       });
+      result.hasVisibleMesh = visibleMeshCount > 0;
 
       if (options.onAttach) {
         try {
@@ -1375,7 +1505,7 @@ class ModelAssetCacheManager {
     const cached = this.humanPrototypes.get(chosenSpec.id);
     if (cached) {
       attachModel(cached.group, cached.clips, cached.normScale, cached.normOffset);
-    } else if (options.isPlayer || !this.liveGameplay) {
+    } else {
       void this.loadHumanModel(chosenSpec)
         .then((proto) => {
           if (options.isPlayer) {
