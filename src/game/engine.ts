@@ -566,8 +566,18 @@ export class SnowplowGameEngine {
   private combinedObstacles: AABB[] = [];
   private combinedObbs: OBB[] = [];
   private obstacleGrid = new ObstacleSpatialGrid(24);
+  private obbGrid = new ObstacleSpatialGrid(24);
+  private doorGrid = new ObstacleSpatialGrid(24);
+  private obbGridBoxes: AABB[] = [];
+  private doorGridBoxes: AABB[] = [];
   private gridQueryOut: number[] = [];
+  private obbQueryOut: number[] = [];
+  private doorQueryOut: number[] = [];
   private gridBoxScratch: AABB[] = [];
+  private nearVehiclesScratch: DrivableVehicle[] = [];
+  private nearPedsScratch: PedestrianEntity[] = [];
+  private nearCrowdScratch: CrowdPersonRef[] = [];
+  private physicsFrameCounter = 0;
   private wantedLevel = 0;
   private wantedDecayTimer = 0;
   private wantedReason: string | null = null;
@@ -594,8 +604,9 @@ export class SnowplowGameEngine {
   private ambientFrameCount = 0;
   private ambientDtAccum = 0;
   private ambientSlowMode = false;
-  private watchdogState: Record<string, { throttleUntilMs: number; frameCount: number; lastMs: number }> = {};
+  private watchdogState: Record<string, { throttleUntilMs: number; frameCount: number; lastMs: number; wasThrottled?: boolean }> = {};
   private watchdogCulprit: string | null = null;
+  private watchdogCulpritMs: number | null = null;
   private simPausedByFocus = false;
   private tabHidden = false;
   private windowBlurred = false;
@@ -892,6 +903,8 @@ export class SnowplowGameEngine {
       stencil: false,
       depth: true,
     });
+    // Eliminate 23.9s synchronous gl.getProgramInfoLog() stalls on Windows DirectX/ANGLE
+    this.renderer.debug.checkShaderErrors = false;
     this.renderBackendLabel = this.isSoftwareGl ? 'WebGL2 (Software)' : 'WebGL2';
     if (!this.isWebGpu) {
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1270,26 +1283,42 @@ export class SnowplowGameEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private resetAccumulatedTimers(): void {
+    this.ambientDtAccum = 0;
+    this.smokeSpawnTimer = 0;
+    this.shadowUpdateAccum = 0;
+    this.mirrorRefreshAccum = 0;
+    this.drsDtAccum = 0;
+    this.drsFrameCount = 0;
+  }
+
   private runWatched(name: string, fn: () => void, isRender = false): number {
     const now = performance.now();
     let st = this.watchdogState[name];
     if (!st) {
-      st = { throttleUntilMs: 0, frameCount: 0, lastMs: 0 };
+      st = { throttleUntilMs: 0, frameCount: 0, lastMs: 0, wasThrottled: false };
       this.watchdogState[name] = st;
     }
     if (!isRender && now < st.throttleUntilMs) {
+      st.wasThrottled = true;
       st.frameCount++;
       if (st.frameCount % 15 !== 0) return 0;
+    } else if (st.wasThrottled) {
+      // Discard accumulated timers when exiting a 5s throttle window so recovery never spikes again
+      st.wasThrottled = false;
+      this.resetAccumulatedTimers();
     }
     const t0 = now;
     fn();
     const elapsed = performance.now() - t0;
     st.lastMs = elapsed;
     if (!isRender && elapsed > 40) {
-      console.warn(`[WATCHDOG] Subsystem ${name} took ${elapsed.toFixed(1)} ms`);
+      console.warn(`[SLOW_SUBSYSTEM] ${name}: ${elapsed.toFixed(1)} ms`);
       st.throttleUntilMs = performance.now() + 5000;
+      st.wasThrottled = true;
       st.frameCount = 0;
       this.watchdogCulprit = name;
+      this.watchdogCulpritMs = elapsed;
     }
     return elapsed;
   }
@@ -1298,15 +1327,21 @@ export class SnowplowGameEngine {
     const now = performance.now();
     let st = this.watchdogState[name];
     if (!st) {
-      st = { throttleUntilMs: 0, frameCount: 0, lastMs: 0 };
+      st = { throttleUntilMs: 0, frameCount: 0, lastMs: 0, wasThrottled: false };
       this.watchdogState[name] = st;
+    }
+    if (st.wasThrottled && now >= st.throttleUntilMs) {
+      st.wasThrottled = false;
+      this.resetAccumulatedTimers();
     }
     st.lastMs = elapsedMs;
     if (elapsedMs > 40) {
-      console.warn(`[WATCHDOG] Subsystem ${name} took ${elapsedMs.toFixed(1)} ms`);
+      console.warn(`[SLOW_SUBSYSTEM] ${name}: ${elapsedMs.toFixed(1)} ms`);
       st.throttleUntilMs = now + 5000;
+      st.wasThrottled = true;
       st.frameCount = 0;
       this.watchdogCulprit = name;
+      this.watchdogCulpritMs = elapsedMs;
     }
   }
 
@@ -1317,11 +1352,19 @@ export class SnowplowGameEngine {
     for (const key in this.watchdogState) {
       if (nowMs < this.watchdogState[key].throttleUntilMs) {
         this.watchdogCulprit = key;
+        this.watchdogCulpritMs = this.watchdogState[key].lastMs;
         return key;
       }
     }
     this.watchdogCulprit = null;
+    this.watchdogCulpritMs = null;
     return null;
+  }
+
+  private getActiveWatchdogCulpritMs(nowMs: number): number | null {
+    const name = this.getActiveWatchdogCulprit(nowMs);
+    if (!name) return null;
+    return this.watchdogCulpritMs ?? this.watchdogState[name]?.lastMs ?? null;
   }
 
   private innerWatchedAccumMs = 0;
@@ -2803,6 +2846,17 @@ export class SnowplowGameEngine {
         }
 
         // Keep tires on ground OR sink smoothly beneath water surface when in lake/ocean!
+        // Always sanitize finite coordinates & keep active vehicle visible even when stalled at 99% damage
+        if (!Number.isFinite(v.x)) v.x = this.footX;
+        if (!Number.isFinite(v.z)) v.z = this.footZ;
+        if (!Number.isFinite(v.y)) v.y = 0.145;
+        if (!Number.isFinite(v.yaw)) v.yaw = 0;
+        if (!Number.isFinite(this.bodyPitch)) this.bodyPitch = 0;
+        if (!Number.isFinite(this.bodyRoll)) this.bodyRoll = 0;
+        if (!Number.isFinite(this.bodySquash) || this.bodySquash <= 0.1) this.bodySquash = 1.0;
+        this.bodySquash = THREE.MathUtils.clamp(this.bodySquash, 0.78, 1.22);
+
+        v.root.visible = true;
         v.root.position.set(v.x, v.y, v.z);
         v.root.rotation.y = v.yaw;
         v.bodyPivot.rotation.x = this.bodyPitch;
@@ -2829,12 +2883,13 @@ export class SnowplowGameEngine {
         const showLights = this.isNightTime && flickerMult > 0.15;
         v.headlightGlowLeft.visible = showLights;
         v.headlightGlowRight.visible = showLights && curHeadlightDmg < 72 && v.kind !== 'motorbike' && v.kind !== 'scooter';
-        const dentZ = v.dentLevel ?? 0;
+        const dentZ = THREE.MathUtils.clamp(Number.isFinite(v.dentLevel) ? (v.dentLevel as number) : 0, 0, 1);
         v.bodyPivot.rotation.z = (isTwoWheeler ? -this.bodyRoll : this.bodyRoll) + dentZ * 0.08;
+        const invSq = 1 / Math.sqrt(this.bodySquash);
         v.bodyPivot.scale.set(
-          (1 / Math.sqrt(this.bodySquash)) * (1 + dentZ * 0.04),
+          invSq * (1 + dentZ * 0.04),
           this.bodySquash * (1 - dentZ * 0.05),
-          (1 / Math.sqrt(this.bodySquash)) * (1 - dentZ * 0.06),
+          invSq * (1 - dentZ * 0.06),
         );
         v.wheelSpin += (v.speed * dt) / (isTwoWheeler ? 0.32 : 0.46);
         for (const w of v.wheels) w.rotation.x = v.wheelSpin;
@@ -3430,20 +3485,33 @@ export class SnowplowGameEngine {
 
   private syncVehicleCameraVisibility(v: DrivableVehicle): void {
     const isTwoWheeler = v.kind === 'motorbike' || v.kind === 'scooter';
-    const inCockpit = this.cameraMode === 'cockpit' && this.playerMode === 'vehicle' && this.activeVehicle === v;
+    const isActive = this.playerMode === 'vehicle' && this.activeVehicle === v;
+    const inCockpit = this.cameraMode === 'cockpit' && isActive;
+    if (isActive) {
+      // Never hide the active vehicle (even when stalled at 99% engine damage)
+      v.root.visible = true;
+    }
     if (v.exteriorShell && v.cockpit) {
       v.exteriorShell.visible = !inCockpit;
       v.cockpit.group.visible = inCockpit;
     }
-    if (isTwoWheeler && this.activeVehicle === v) {
+    if (isTwoWheeler && isActive) {
       // Show player's own dressed driverRig (never hide both!)
       if (v.riderGroup) v.riderGroup.visible = false;
       this.driverRig.root.visible = this.isChaseCamera();
+    } else if (isActive) {
+      // Enclosed vehicle (taxi/car/suv/bus): hide on-foot player rig and any un-seated rider mesh
+      // so the player is never seen standing in a static T-pose!
+      this.driverRig.root.visible = false;
+      if (v.riderGroup) v.riderGroup.visible = false;
+      if (v.driverGroup && v.driverGroup !== v.riderGroup && !this.bookedRide) {
+        v.driverGroup.visible = false;
+      }
     } else {
       if (v.riderGroup) {
-        v.riderGroup.visible = v.isTraffic || (this.activeVehicle === v && this.isChaseCamera());
+        v.riderGroup.visible = Boolean(v.isTraffic && isTwoWheeler);
       }
-      if (v.driverGroup && v.driverGroup !== v.riderGroup && this.activeVehicle === v && !this.bookedRide) {
+      if (v.driverGroup && v.driverGroup !== v.riderGroup && !this.bookedRide) {
         v.driverGroup.visible = false;
       }
     }
@@ -3462,9 +3530,12 @@ export class SnowplowGameEngine {
     // Capture world around vehicle with cockpit/shell temporarily hidden so mirrors show the real road behind!
     const prevVis = v.root.visible;
     v.root.visible = false;
-    this.mirrorCubeCam.position.set(v.x, v.y + 1.5, v.z);
-    this.mirrorCubeCam.update(this.renderer, this.scene);
-    v.root.visible = prevVis;
+    try {
+      this.mirrorCubeCam.position.set(v.x, v.y + 1.5, v.z);
+      this.mirrorCubeCam.update(this.renderer, this.scene);
+    } finally {
+      v.root.visible = prevVis;
+    }
   }
 
   private clearSnowTilesUnderJCB(jcb: DrivableVehicle, halfWidth: number): number {
@@ -4152,11 +4223,30 @@ export class SnowplowGameEngine {
   }
 
   private resolveEntityPhysics(_dt: number): void {
-    // 1) Solid Vehicle <-> Vehicle 2D OBB SAT collision resolution + Newtonian impulses (mass/restitution/friction)
-    const n = this.vehicles.length;
+    this.physicsFrameCounter++;
+    const frameMod = this.physicsFrameCounter;
+    const focus = this.getPlayerFocus();
+    const maxDistSq = 65 * 65; // Skip all collision work beyond 65m
+    const throttleDistSq = 30 * 30; // Throttle 30m-65m NPC checks to every 3rd frame
+
+    // Collect ONLY grounded vehicles within 65m of the player (zero per-frame allocations)
+    const nearVehicles = this.nearVehiclesScratch;
+    nearVehicles.length = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v.y > 1.5) continue;
+      if (v !== this.activeVehicle) {
+        const dx = v.x - focus.x;
+        const dz = v.z - focus.z;
+        if (dx * dx + dz * dz > maxDistSq) continue;
+      }
+      nearVehicles.push(v);
+    }
+
+    // 1) Solid Vehicle <-> Vehicle 2D OBB SAT collision resolution + Newtonian impulses (<= 65m only)
+    const n = nearVehicles.length;
     for (let i = 0; i < n; i++) {
-      const a = this.vehicles[i];
-      if (a.y > 1.5) continue;
+      const a = nearVehicles[i];
       const bodyA = this.getOrCreateVehicleBody(a);
       bodyA.x = a.x;
       bodyA.z = a.z;
@@ -4165,8 +4255,7 @@ export class SnowplowGameEngine {
       bodyA.vz = Math.cos(a.yaw) * a.speed;
 
       for (let j = i + 1; j < n; j++) {
-        const b = this.vehicles[j];
-        if (b.y > 1.5) continue;
+        const b = nearVehicles[j];
         // Fast broad-phase bounding-circle reject
         const broadD = a.radius + b.radius + 1.4;
         const dx = b.x - a.x;
@@ -4217,11 +4306,37 @@ export class SnowplowGameEngine {
       }
     }
 
-    const focus = this.getPlayerFocus();
+    // Collect ONLY pedestrians & crowd humans within 65m (throttling 30m-65m to every 3rd frame)
+    const nearPeds = this.nearPedsScratch;
+    nearPeds.length = 0;
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const p = this.pedestrians[i];
+      const dx = p.x - focus.x;
+      const dz = p.z - focus.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > maxDistSq) continue;
+      if (dSq > throttleDistSq && (frameMod + i) % 3 !== 0) continue;
+      nearPeds.push(p);
+    }
 
-    // 2) Solid Vehicle OBB <-> ALL Humans (Pedestrians, Crowd, State NPCs, ECS Police/Shoppers)
-    for (const v of this.vehicles) {
-      if (v.y > 1.5) continue;
+    const nearCrowd = this.nearCrowdScratch;
+    nearCrowd.length = 0;
+    if (this.indiaStatesRefs) {
+      const cpList = this.indiaStatesRefs.crowdPeople;
+      for (let i = 0; i < cpList.length; i++) {
+        const cp = cpList[i];
+        const dx = cp.x - focus.x;
+        const dz = cp.z - focus.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > maxDistSq) continue;
+        if (dSq > throttleDistSq && (frameMod + i) % 3 !== 0) continue;
+        nearCrowd.push(cp);
+      }
+    }
+
+    // 2) Solid Vehicle OBB <-> Nearby Humans (<= 65m only)
+    for (let vi = 0; vi < nearVehicles.length; vi++) {
+      const v = nearVehicles[vi];
       const bodyV = this.getOrCreateVehicleBody(v);
       bodyV.x = v.x;
       bodyV.z = v.z;
@@ -4233,7 +4348,8 @@ export class SnowplowGameEngine {
       const broadRSq = broadR * broadR;
       const byPlayer = v === this.activeVehicle;
 
-      for (const p of this.pedestrians) {
+      for (let pi = 0; pi < nearPeds.length; pi++) {
+        const p = nearPeds[pi];
         const dx = p.x - v.x;
         const dz = p.z - v.z;
         if (dx * dx + dz * dz > broadRSq) continue;
@@ -4243,24 +4359,26 @@ export class SnowplowGameEngine {
         }
       }
 
-      if (this.indiaStatesRefs) {
-        for (const cp of this.indiaStatesRefs.crowdPeople) {
-          const dx = cp.x - v.x;
-          const dz = cp.z - v.z;
-          if (dx * dx + dz * dz > broadRSq) continue;
-          const hit = resolveCircleVsObb(cp.x, cp.z, cp.radius || HUMAN_CAPSULE_RADIUS, vObb);
-          if (hit.hit) {
-            this.handleVehicleHitCrowdPerson(v, cp, vehVx - cp.vx, vehVz - cp.vz, byPlayer, hit);
-          }
+      for (let ci = 0; ci < nearCrowd.length; ci++) {
+        const cp = nearCrowd[ci];
+        const dx = cp.x - v.x;
+        const dz = cp.z - v.z;
+        if (dx * dx + dz * dz > broadRSq) continue;
+        const hit = resolveCircleVsObb(cp.x, cp.z, cp.radius || HUMAN_CAPSULE_RADIUS, vObb);
+        if (hit.hit) {
+          this.handleVehicleHitCrowdPerson(v, cp, vehVx - cp.vx, vehVz - cp.vz, byPlayer, hit);
         }
+      }
 
-        for (const sn of this.indiaStatesRefs.stateNpcs) {
+      if (this.indiaStatesRefs) {
+        const snList = this.indiaStatesRefs.stateNpcs;
+        for (let si = 0; si < snList.length; si++) {
+          const sn = snList[si];
           const dx = sn.x - v.x;
           const dz = sn.z - v.z;
           if (dx * dx + dz * dz > broadRSq) continue;
           const hit = resolveCircleVsObb(sn.x, sn.z, HUMAN_CAPSULE_RADIUS, vObb);
           if (hit.hit) {
-            // Static state cultural NPC stops/deflects the vehicle cleanly
             v.x -= hit.nx * (hit.depth + 0.02);
             v.z -= hit.nz * (hit.depth + 0.02);
             v.speed *= 0.25;
@@ -4273,6 +4391,9 @@ export class SnowplowGameEngine {
       this.worldSystems.policeUnits.forEach((unit, id) => {
         const tf = this.worldSystems.transforms.get(id);
         if (!tf) return;
+        const fdx = tf.x - focus.x;
+        const fdz = tf.z - focus.z;
+        if (fdx * fdx + fdz * fdz > maxDistSq) return;
         const dx = tf.x - v.x;
         const dz = tf.z - v.z;
         if (dx * dx + dz * dz > broadRSq) return;
@@ -4293,6 +4414,9 @@ export class SnowplowGameEngine {
       this.worldSystems.shoppers.forEach((_s, id) => {
         const tf = this.worldSystems.transforms.get(id);
         if (!tf) return;
+        const fdx = tf.x - focus.x;
+        const fdz = tf.z - focus.z;
+        if (fdx * fdx + fdz * fdz > maxDistSq) return;
         const dx = tf.x - v.x;
         const dz = tf.z - v.z;
         if (dx * dx + dz * dz > broadRSq) return;
@@ -4311,163 +4435,152 @@ export class SnowplowGameEngine {
       });
     }
 
-    // 3) Two-pass Human <-> Human Capsule Separation + Building & Vehicle Re-Clamp (zero overlapping anywhere!)
-    const nearbyCrowd: CrowdPersonRef[] = [];
-    if (this.indiaStatesRefs) {
-      for (const cp of this.indiaStatesRefs.crowdPeople) {
-        if (Math.abs(cp.x - focus.x) <= 75 && Math.abs(cp.z - focus.z) <= 75) {
-          nearbyCrowd.push(cp);
+    // 3) Single-pass nearby Human <-> Human Capsule Separation + 24m Spatial Grid Wall Re-Clamp
+    for (let i = 0; i < nearPeds.length; i++) {
+      const a = nearPeds[i];
+      const aIm = a.state === 'airborne' || a.state === 'downed' ? 0 : 1 / (a.mass ?? 70);
+      for (let j = i + 1; j < nearPeds.length; j++) {
+        const b = nearPeds[j];
+        if (Math.abs(a.x - b.x) > 1.5 || Math.abs(a.z - b.z) > 1.5) continue;
+        const bIm = b.state === 'airborne' || b.state === 'downed' ? 0 : 1 / (b.mass ?? 70);
+        const sep = resolveCapsulePair(
+          a.x,
+          a.z,
+          a.vx ?? 0,
+          a.vz ?? 0,
+          aIm,
+          HUMAN_CAPSULE_RADIUS,
+          b.x,
+          b.z,
+          b.vx ?? 0,
+          b.vz ?? 0,
+          bIm,
+          HUMAN_CAPSULE_RADIUS,
+          0.08,
+        );
+        if (sep.hit) {
+          a.x = sep.ax;
+          a.z = sep.az;
+          a.vx = sep.aVx;
+          a.vz = sep.aVz;
+          b.x = sep.bx;
+          b.z = sep.bz;
+          b.vx = sep.bVx;
+          b.vz = sep.bVz;
         }
       }
     }
 
-    for (let pass = 0; pass < 2; pass++) {
-      // 3a) Pedestrians <-> Pedestrians
-      for (let i = 0; i < this.pedestrians.length; i++) {
-        const a = this.pedestrians[i];
-        const aIm = a.state === 'airborne' || a.state === 'downed' ? 0 : 1 / (a.mass ?? 70);
-        for (let j = i + 1; j < this.pedestrians.length; j++) {
-          const b = this.pedestrians[j];
-          if (Math.abs(a.x - b.x) > 1.5 || Math.abs(a.z - b.z) > 1.5) continue;
-          const bIm = b.state === 'airborne' || b.state === 'downed' ? 0 : 1 / (b.mass ?? 70);
-          const sep = resolveCapsulePair(
-            a.x,
-            a.z,
-            a.vx ?? 0,
-            a.vz ?? 0,
-            aIm,
-            HUMAN_CAPSULE_RADIUS,
-            b.x,
-            b.z,
-            b.vx ?? 0,
-            b.vz ?? 0,
-            bIm,
-            HUMAN_CAPSULE_RADIUS,
-            0.08,
-          );
-          if (sep.hit) {
-            a.x = sep.ax;
-            a.z = sep.az;
-            a.vx = sep.aVx;
-            a.vz = sep.aVz;
-            b.x = sep.bx;
-            b.z = sep.bz;
-            b.vx = sep.bVx;
-            b.vz = sep.bVz;
-          }
+    for (let i = 0; i < nearCrowd.length; i++) {
+      const a = nearCrowd[i];
+      const aIm = a.state === 'airborne' || a.state === 'downed' ? 0 : 1 / Math.max(40, a.mass || HUMAN_DEFAULT_MASS);
+      const aRad = a.radius || HUMAN_CAPSULE_RADIUS;
+      for (let j = i + 1; j < nearCrowd.length; j++) {
+        const b = nearCrowd[j];
+        if (Math.abs(a.x - b.x) > 1.5 || Math.abs(a.z - b.z) > 1.5) continue;
+        const bIm = b.state === 'airborne' || b.state === 'downed' ? 0 : 1 / Math.max(40, b.mass || HUMAN_DEFAULT_MASS);
+        const sep = resolveCapsulePair(
+          a.x,
+          a.z,
+          a.vx,
+          a.vz,
+          aIm,
+          aRad,
+          b.x,
+          b.z,
+          b.vx,
+          b.vz,
+          bIm,
+          b.radius || HUMAN_CAPSULE_RADIUS,
+          0.08,
+        );
+        if (sep.hit) {
+          a.x = sep.ax;
+          a.z = sep.az;
+          a.vx = sep.aVx;
+          a.vz = sep.aVz;
+          b.x = sep.bx;
+          b.z = sep.bz;
+          b.vx = sep.bVx;
+          b.vz = sep.bVz;
         }
       }
 
-      // 3b) Nearby Crowd Humans <-> Nearby Crowd Humans
-      for (let i = 0; i < nearbyCrowd.length; i++) {
-        const a = nearbyCrowd[i];
-        const aIm = a.state === 'airborne' || a.state === 'downed' ? 0 : 1 / Math.max(40, a.mass || HUMAN_DEFAULT_MASS);
-        const aRad = a.radius || HUMAN_CAPSULE_RADIUS;
-        for (let j = i + 1; j < nearbyCrowd.length; j++) {
-          const b = nearbyCrowd[j];
-          if (Math.abs(a.x - b.x) > 1.5 || Math.abs(a.z - b.z) > 1.5) continue;
-          const bIm = b.state === 'airborne' || b.state === 'downed' ? 0 : 1 / Math.max(40, b.mass || HUMAN_DEFAULT_MASS);
-          const sep = resolveCapsulePair(
-            a.x,
-            a.z,
-            a.vx,
-            a.vz,
-            aIm,
-            aRad,
-            b.x,
-            b.z,
-            b.vx,
-            b.vz,
-            bIm,
-            b.radius || HUMAN_CAPSULE_RADIUS,
-            0.08,
-          );
-          if (sep.hit) {
-            a.x = sep.ax;
-            a.z = sep.az;
-            a.vx = sep.aVx;
-            a.vz = sep.aVz;
-            b.x = sep.bx;
-            b.z = sep.bz;
-            b.vx = sep.bVx;
-            b.vz = sep.bVz;
-          }
-        }
-
-        // 3c) Nearby Crowd <-> Pedestrians
-        for (const p of this.pedestrians) {
-          if (Math.abs(a.x - p.x) > 1.5 || Math.abs(a.z - p.z) > 1.5) continue;
-          const pIm = p.state === 'airborne' || p.state === 'downed' ? 0 : 1 / (p.mass ?? 70);
-          const sep = resolveCapsulePair(
-            a.x,
-            a.z,
-            a.vx,
-            a.vz,
-            aIm,
-            aRad,
-            p.x,
-            p.z,
-            p.vx ?? 0,
-            p.vz ?? 0,
-            pIm,
-            HUMAN_CAPSULE_RADIUS,
-            0.08,
-          );
-          if (sep.hit) {
-            a.x = sep.ax;
-            a.z = sep.az;
-            a.vx = sep.aVx;
-            a.vz = sep.aVz;
-            p.x = sep.bx;
-            p.z = sep.bz;
-            p.vx = sep.bVx;
-            p.vz = sep.bVz;
-          }
+      for (let pi = 0; pi < nearPeds.length; pi++) {
+        const p = nearPeds[pi];
+        if (Math.abs(a.x - p.x) > 1.5 || Math.abs(a.z - p.z) > 1.5) continue;
+        const pIm = p.state === 'airborne' || p.state === 'downed' ? 0 : 1 / (p.mass ?? 70);
+        const sep = resolveCapsulePair(
+          a.x,
+          a.z,
+          a.vx,
+          a.vz,
+          aIm,
+          aRad,
+          p.x,
+          p.z,
+          p.vx ?? 0,
+          p.vz ?? 0,
+          pIm,
+          HUMAN_CAPSULE_RADIUS,
+          0.08,
+        );
+        if (sep.hit) {
+          a.x = sep.ax;
+          a.z = sep.az;
+          a.vx = sep.aVx;
+          a.vz = sep.aVz;
+          p.x = sep.bx;
+          p.z = sep.bz;
+          p.vx = sep.bVx;
+          p.vz = sep.bVz;
         }
       }
+    }
 
-      // 3d) Clamp moved pedestrians & crowd humans outside walls, poles, and parked vehicles
-      for (const p of this.pedestrians) {
-        const wall = this.resolveCollisions(p.x, p.z, HUMAN_CAPSULE_RADIUS);
-        p.x = wall.x;
-        p.z = wall.z;
-        for (const v of this.vehicles) {
-          if (v.y > 1.5) continue;
-          if (Math.abs(p.x - v.x) > v.radius + 2.5 || Math.abs(p.z - v.z) > v.radius + 2.5) continue;
-          const bodyV = this.getOrCreateVehicleBody(v);
-          const obbHit = resolveCircleVsObb(p.x, p.z, HUMAN_CAPSULE_RADIUS, bodyToObb(bodyV));
-          if (obbHit.hit) {
-            p.x = obbHit.x;
-            p.z = obbHit.z;
-          }
-        }
-        if (p.state !== 'airborne') {
-          const gy = this.sampleGroundHeight(p.x, p.z);
-          p.rig.root.position.set(p.x, p.state === 'downed' ? gy + 0.14 : gy, p.z);
+    // 3d) Clamp moved nearby pedestrians & crowd humans outside walls (24m spatial grid) and nearby vehicles
+    for (let i = 0; i < nearPeds.length; i++) {
+      const p = nearPeds[i];
+      const wall = this.resolveCollisions(p.x, p.z, HUMAN_CAPSULE_RADIUS);
+      p.x = wall.x;
+      p.z = wall.z;
+      for (let vi = 0; vi < nearVehicles.length; vi++) {
+        const v = nearVehicles[vi];
+        if (Math.abs(p.x - v.x) > v.radius + 2.5 || Math.abs(p.z - v.z) > v.radius + 2.5) continue;
+        const bodyV = this.getOrCreateVehicleBody(v);
+        const obbHit = resolveCircleVsObb(p.x, p.z, HUMAN_CAPSULE_RADIUS, bodyToObb(bodyV));
+        if (obbHit.hit) {
+          p.x = obbHit.x;
+          p.z = obbHit.z;
         }
       }
+      if (p.state !== 'airborne') {
+        const gy = this.sampleGroundHeight(p.x, p.z);
+        p.rig.root.position.set(p.x, p.state === 'downed' ? gy + 0.14 : gy, p.z);
+      }
+    }
 
-      for (const cp of nearbyCrowd) {
-        const r = cp.radius || HUMAN_CAPSULE_RADIUS;
-        const wall = this.resolveCollisions(cp.x, cp.z, r);
-        cp.x = wall.x;
-        cp.z = wall.z;
-        if (wall.hit) {
-          const vn = cp.vx * wall.nx + cp.vz * wall.nz;
-          if (vn < 0) {
-            cp.vx -= vn * wall.nx;
-            cp.vz -= vn * wall.nz;
-          }
+    for (let i = 0; i < nearCrowd.length; i++) {
+      const cp = nearCrowd[i];
+      const r = cp.radius || HUMAN_CAPSULE_RADIUS;
+      const wall = this.resolveCollisions(cp.x, cp.z, r);
+      cp.x = wall.x;
+      cp.z = wall.z;
+      if (wall.hit) {
+        const vn = cp.vx * wall.nx + cp.vz * wall.nz;
+        if (vn < 0) {
+          cp.vx -= vn * wall.nx;
+          cp.vz -= vn * wall.nz;
         }
-        for (const v of this.vehicles) {
-          if (v.y > 1.5) continue;
-          if (Math.abs(cp.x - v.x) > v.radius + 2.5 || Math.abs(cp.z - v.z) > v.radius + 2.5) continue;
-          const bodyV = this.getOrCreateVehicleBody(v);
-          const obbHit = resolveCircleVsObb(cp.x, cp.z, r, bodyToObb(bodyV));
-          if (obbHit.hit) {
-            cp.x = obbHit.x;
-            cp.z = obbHit.z;
-          }
+      }
+      for (let vi = 0; vi < nearVehicles.length; vi++) {
+        const v = nearVehicles[vi];
+        if (Math.abs(cp.x - v.x) > v.radius + 2.5 || Math.abs(cp.z - v.z) > v.radius + 2.5) continue;
+        const bodyV = this.getOrCreateVehicleBody(v);
+        const obbHit = resolveCircleVsObb(cp.x, cp.z, r, bodyToObb(bodyV));
+        if (obbHit.hit) {
+          cp.x = obbHit.x;
+          cp.z = obbHit.z;
         }
       }
     }
@@ -4543,8 +4656,9 @@ export class SnowplowGameEngine {
       } else {
         this.timeOfDay = nextHour;
       }
+      // Debounce periodic localStorage autosaves to >= 60s (immediate saves run on blur/hidden/exit/booking)
       this.travelSaveTimer += dt;
-      if (this.travelSaveTimer >= 5) {
+      if (this.travelSaveTimer >= 60) {
         this.travelSaveTimer = 0;
         this.saveTravelState();
       }
@@ -5438,6 +5552,22 @@ export class SnowplowGameEngine {
     for (const b of this.tollPlazas.boxes) this.combinedObstacles.push(b);
     for (const b of this.coastalWorld.boxes) this.combinedObstacles.push(b);
     this.obstacleGrid.rebuild(this.combinedObstacles);
+    // Build 24m spatial hash grids for rotated OBB walls & physical doors so collision queries stay O(1)
+    this.obbGridBoxes.length = 0;
+    for (let i = 0; i < this.combinedObbs.length; i++) {
+      const o = this.combinedObbs[i];
+      const span = Math.hypot(o.halfW, o.halfD) + 0.25;
+      this.obbGridBoxes.push({ minX: o.cx - span, maxX: o.cx + span, minZ: o.cz - span, maxZ: o.cz + span });
+    }
+    this.obbGrid.rebuild(this.obbGridBoxes);
+
+    this.doorGridBoxes.length = 0;
+    for (let i = 0; i < this.physicalDoors.length; i++) {
+      const d = this.physicalDoors[i].colliderObb;
+      const span = Math.hypot(d.halfW, d.halfD) + 0.5;
+      this.doorGridBoxes.push({ minX: d.cx - span, maxX: d.cx + span, minZ: d.cz - span, maxZ: d.cz + span });
+    }
+    this.doorGrid.rebuild(this.doorGridBoxes);
     this.physicsWorker?.setObstacles(this.combinedObstacles);
 
     // Populate shelf items inside newly active walk-in shops & clean up unmounted shop shelves
@@ -5521,8 +5651,10 @@ export class SnowplowGameEngine {
         rz -= manifold.nz * (manifold.depth + 0.008);
       }
     }
-    for (let k = 0; k < this.combinedObbs.length; k++) {
-      const wob = this.combinedObbs[k];
+    this.obbGrid.query(rx - broadRad, rx + broadRad, rz - broadRad, rz + broadRad, this.obbQueryOut);
+    for (let k = 0; k < this.obbQueryOut.length; k++) {
+      const wob = this.combinedObbs[this.obbQueryOut[k]];
+      if (!wob) continue;
       const maxSpan = broadRad + Math.hypot(wob.halfW, wob.halfD);
       if (Math.abs(rx - wob.cx) > maxSpan || Math.abs(rz - wob.cz) > maxSpan) continue;
       obb.cx = rx;
@@ -5536,9 +5668,10 @@ export class SnowplowGameEngine {
         rz -= manifold.nz * (manifold.depth + 0.008);
       }
     }
-    for (let k = 0; k < this.physicalDoors.length; k++) {
-      const door = this.physicalDoors[k];
-      if (door.isOpen && door.currentAngle >= 1.15) continue;
+    this.doorGrid.query(rx - broadRad, rx + broadRad, rz - broadRad, rz + broadRad, this.doorQueryOut);
+    for (let k = 0; k < this.doorQueryOut.length; k++) {
+      const door = this.physicalDoors[this.doorQueryOut[k]];
+      if (!door || (door.isOpen && door.currentAngle >= 1.15)) continue;
       const dob = door.colliderObb;
       const maxSpan = broadRad + dob.halfW + 0.4;
       if (Math.abs(rx - dob.cx) > maxSpan || Math.abs(rz - dob.cz) > maxSpan) continue;
@@ -5575,8 +5708,10 @@ export class SnowplowGameEngine {
     let hit = res.hit;
     let nx = res.nx;
     let nz = res.nz;
-    for (let k = 0; k < this.combinedObbs.length; k++) {
-      const wob = this.combinedObbs[k];
+    this.obbGrid.query(rx - pad, rx + pad, rz - pad, rz + pad, this.obbQueryOut);
+    for (let k = 0; k < this.obbQueryOut.length; k++) {
+      const wob = this.combinedObbs[this.obbQueryOut[k]];
+      if (!wob) continue;
       const maxSpan = radius + Math.hypot(wob.halfW, wob.halfD) + 0.5;
       if (Math.abs(rx - wob.cx) > maxSpan || Math.abs(rz - wob.cz) > maxSpan) continue;
       const obbHit = resolveCircleVsObb(rx, rz, radius, wob);
@@ -5588,9 +5723,10 @@ export class SnowplowGameEngine {
         nz = obbHit.nz;
       }
     }
-    for (let k = 0; k < this.physicalDoors.length; k++) {
-      const door = this.physicalDoors[k];
-      if (door.isOpen && door.currentAngle >= 1.15) continue;
+    this.doorGrid.query(rx - pad, rx + pad, rz - pad, rz + pad, this.doorQueryOut);
+    for (let k = 0; k < this.doorQueryOut.length; k++) {
+      const door = this.physicalDoors[this.doorQueryOut[k]];
+      if (!door || (door.isOpen && door.currentAngle >= 1.15)) continue;
       const dob = door.colliderObb;
       const maxSpan = radius + dob.halfW + 0.4;
       if (Math.abs(rx - dob.cx) > maxSpan || Math.abs(rz - dob.cz) > maxSpan) continue;
@@ -6139,6 +6275,33 @@ export class SnowplowGameEngine {
     // Synchronously merge ONLY spawn-area Residency Road chunks so first frame starts < 220 draw calls
     this.spatialChunks.mergeActiveChunksSync(this.layout.spawn.x, this.layout.spawn.z, skipChunkRoots);
 
+    // Freeze static world matrices once (buildings, roads, props) to eliminate uniformMatrix4fv overhead
+    // without freezing children of dynamic/interactive subtrees (doors, NPCs, animals, vehicles)
+    const freezeStaticTree = (obj: THREE.Object3D | null | undefined) => {
+      if (
+        !obj ||
+        skipChunkRoots.has(obj) ||
+        obj.userData?.dynamic ||
+        obj.userData?.interactive ||
+        obj.userData?.noChunk ||
+        obj.userData?.noLodCull ||
+        obj.name.toLowerCase().includes('crowd')
+      ) {
+        return;
+      }
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+      const children = obj.children;
+      for (let i = 0; i < children.length; i++) {
+        freezeStaticTree(children[i]);
+      }
+    };
+    freezeStaticTree(this.roadGroup);
+    freezeStaticTree(this.cityRefs.group);
+    freezeStaticTree(this.streetDetails.group);
+    freezeStaticTree(this.heroStreet.group);
+    freezeStaticTree(this.indiaStatesRefs.group);
+
     // Async time-sliced chunk meshing for remaining offscreen chunks (yields 12ms every ~15ms so Chrome UI never hangs)
     const runId = ++this.chunkMergeRunId;
     void this.spatialChunks
@@ -6220,20 +6383,39 @@ export class SnowplowGameEngine {
       const vs = this.layout.vehicles[vi];
       const rig: GenericVehicleRig = createRoadVehicle(vs.kind, this.textures, vs.color, vi);
       const startY = vs.isAirPatrol ? (vs.patrolAlt ?? 34) : 0.125;
+      const isTwoWheelerSpawn = vs.kind === 'motorbike' || vs.kind === 'scooter';
       if (rig.riderGroup) {
-        rig.riderGroup.visible = Boolean(vs.isTraffic);
-        if (vs.isTraffic && rig.riderGroup.children.length === 0) {
-          const rider = createPersonCharacter(vs.color ?? 0x1e3a8a, 0x111827, null, false, false, vi % 5);
+        rig.riderGroup.visible = Boolean(vs.isTraffic && isTwoWheelerSpawn);
+        if (vs.isTraffic && isTwoWheelerSpawn && rig.riderGroup.children.length === 0) {
+          const applySeated = (target: {
+            leftLeg: THREE.Object3D;
+            rightLeg: THREE.Object3D;
+            leftArm: THREE.Object3D;
+            rightArm: THREE.Object3D;
+          }) => {
+            target.leftLeg.rotation.x = -0.95;
+            target.rightLeg.rotation.x = -0.95;
+            target.leftArm.rotation.x = -1.05;
+            target.rightArm.rotation.x = -1.05;
+          };
+          const rider = createPersonCharacter(
+            vs.color ?? 0x1e3a8a,
+            0x111827,
+            null,
+            false,
+            false,
+            vi % 5,
+            undefined,
+            applySeated,
+          );
           rider.root.position.set(0, 0.1, -0.15);
-          rider.leftLeg.rotation.x = -0.95;
-          rider.rightLeg.rotation.x = -0.95;
-          rider.leftArm.rotation.x = -1.05;
-          rider.rightArm.rotation.x = -1.05;
+          applySeated(rider);
           rig.riderGroup.add(rider.root);
         }
       }
       if (rig.driverGroup) {
-        rig.driverGroup.visible = Boolean(vs.isTraffic);
+        // Never display an un-seated standing T-pose driver inside enclosed vehicles
+        rig.driverGroup.visible = false;
       }
       const veh: DrivableVehicle = {
         id: vs.id,
@@ -6301,7 +6483,7 @@ export class SnowplowGameEngine {
     const barBaseMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 });
     for (const ps of policeSpecs) {
       const rig: GenericVehicleRig = createRoadVehicle('suv', this.textures, 0x1e293b);
-      if (rig.driverGroup) rig.driverGroup.visible = true;
+      if (rig.driverGroup) rig.driverGroup.visible = false;
       const barBase = new THREE.Mesh(barBaseGeo, barBaseMat);
       barBase.position.set(0, 1.92, 0.12);
       const redMesh = new THREE.Mesh(barRedGeo, new THREE.MeshBasicMaterial({ color: 0x450a0a }));
@@ -6563,15 +6745,24 @@ export class SnowplowGameEngine {
     this.popupPendingCoins = 0;
 
     this.attachCsmToSceneObjects();
-    // Pre-compile all active scene shaders BEFORE dismissing title overlay so nothing compiles mid-stride
+    // Pre-compile ALL scene & chunk shaders once during load with chunks temporarily visible
+    // so WebGL never compiles new shader programs while running down the street
     if (!this.isSoftwareGl && !this.isWebGpu) {
       try {
-        this.renderer.compile(this.scene, this.camera);
+        this.spatialChunks.prewarmWithAllVisible(() => {
+          this.renderer.compile(this.scene, this.camera);
+        });
       } catch {
         // Fallback lazily compiles shaders per frame on unusual drivers
       }
     }
-    if (startPlaying) this.phase = 'playing';
+    if (startPlaying) {
+      this.phase = 'playing';
+      modelAssetCache.setLiveGameplay(true);
+    } else {
+      modelAssetCache.setLiveGameplay(false);
+      modelAssetCache.warmStartupPool();
+    }
     this.emitSnapshot();
   }
 
@@ -6701,6 +6892,7 @@ export class SnowplowGameEngine {
       this.renderBackendLabel,
       this.physicsWorker?.getBackendLabel() ?? 'Main Thread (Fallback)',
       this.getActiveWatchdogCulprit(perfNow),
+      this.getActiveWatchdogCulpritMs(perfNow),
     );
     return {
       drawCalls: this.renderer.info.render.calls,
@@ -7380,16 +7572,20 @@ export class SnowplowGameEngine {
           this.bodyPitch = 0;
           this.bodyRoll = 0;
           this.bodySquash = 0.94;
+          v.root.visible = true;
           if (isTwoWheeler) {
             this.driverRig.root.visible = this.isChaseCamera();
             if (v.riderGroup) v.riderGroup.visible = false;
           } else {
+            // Enclosed vehicle (taxi/car/suv/bus): never show standing driverRig or un-seated riderGroup
             this.driverRig.root.visible = false;
+            if (v.riderGroup) v.riderGroup.visible = false;
+            if (v.driverGroup && !isBookedPickup) v.driverGroup.visible = false;
           }
           if (isBookedPickup && this.bookedRide) {
             this.bookedRide.phase = 'driving';
-            if (v.driverGroup && !isTwoWheeler) v.driverGroup.visible = true;
-            if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = true;
+            if (v.driverGroup && !isTwoWheeler) v.driverGroup.visible = false;
+            if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = false;
             this.spawnPopup(
               `${this.bookedRide.driverName} driving to ${this.bookedRide.destName}`,
               v.x,
@@ -7398,7 +7594,7 @@ export class SnowplowGameEngine {
               '#38bdf8',
             );
           } else {
-            if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = this.isChaseCamera();
+            if (v.riderGroup && !isTwoWheeler) v.riderGroup.visible = false;
             this.spawnPopup(
               v.kind === 'helicopter' ? 'Flying Helicopter · Space Rise' : `Driving ${v.name}`,
               v.x,
@@ -7489,8 +7685,9 @@ export class SnowplowGameEngine {
     const spawnZ = fz + Math.sin(spawnAngle) * 72;
 
     const rig = createRoadVehicle(kind, this.textures);
-    if (rig.riderGroup) rig.riderGroup.visible = true;
-    if (rig.driverGroup) rig.driverGroup.visible = true;
+    const isBookedTwoWheeler = kind === 'motorbike' || kind === 'scooter';
+    if (rig.riderGroup) rig.riderGroup.visible = isBookedTwoWheeler;
+    if (rig.driverGroup) rig.driverGroup.visible = false;
 
     const speedMap: Record<'taxi' | 'motorbike' | 'scooter' | 'bus' | 'matador', number> = {
       taxi: 34,
@@ -8893,6 +9090,7 @@ export class SnowplowGameEngine {
       this.popups = [];
       this.phase = 'playing';
     }
+    modelAssetCache.setLiveGameplay(true);
     // Start inside the player's own fully furnished home!
     this.respawnAtHome();
   }
@@ -9962,6 +10160,7 @@ export class SnowplowGameEngine {
           this.renderBackendLabel,
           this.physicsWorker?.getBackendLabel() ?? 'Main Thread (Fallback)',
           this.getActiveWatchdogCulprit(perfNow),
+          this.getActiveWatchdogCulpritMs(perfNow),
         );
       })(),
       insideFloorLabel: this.insideBuilding && this.activeInterior
@@ -10154,6 +10353,7 @@ export class SnowplowGameEngine {
     this.isDraggingCam = false;
     this.windowBlurred = true;
     this.simPausedByFocus = true;
+    this.saveTravelState();
   };
 
   private handleFocus = (): void => {
@@ -10161,6 +10361,7 @@ export class SnowplowGameEngine {
     this.simPausedByFocus = this.tabHidden;
     if (!this.simPausedByFocus) {
       this.lastFrameTime = performance.now();
+      this.resetAccumulatedTimers();
     }
   };
 
@@ -10169,9 +10370,11 @@ export class SnowplowGameEngine {
     this.simPausedByFocus = this.tabHidden || this.windowBlurred;
     if (!this.simPausedByFocus) {
       this.lastFrameTime = performance.now();
+      this.resetAccumulatedTimers();
     } else {
       this.keys.clear();
       this.isDraggingCam = false;
+      this.saveTravelState();
     }
   };
 

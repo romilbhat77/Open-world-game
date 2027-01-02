@@ -331,6 +331,12 @@ export function createPersonCharacter(
   isSoldier = false,
   bmiIndex?: number,
   heightScale?: number,
+  onAttach?: (rig: {
+    leftLeg: THREE.Object3D;
+    rightLeg: THREE.Object3D;
+    leftArm: THREE.Object3D;
+    rightArm: THREE.Object3D;
+  }) => void,
 ): CharacterRig {
   const cloned = modelAssetCache.cloneHumanCharacter({
     isPlayer,
@@ -339,6 +345,7 @@ export function createPersonCharacter(
     capColor,
     bmiIndex,
     heightScale,
+    onAttach,
   });
 
   // GTA III / Vice City shared contact blob shadow decal beneath character feet

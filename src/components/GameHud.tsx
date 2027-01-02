@@ -266,7 +266,8 @@ export function GameHud({
             <>
               <span className="h-2.5 w-px bg-[#f4efe6]/20" />
               <span className="font-bold text-[#fbbf24]">
-                Slow: {snap.perfStats.watchdogCulprit}
+                [SLOW] {snap.perfStats.watchdogCulprit}
+                {snap.perfStats.watchdogCulpritMs != null ? ` (${Math.round(snap.perfStats.watchdogCulpritMs)}ms)` : ''}
               </span>
             </>
           )}
@@ -308,8 +309,11 @@ export function GameHud({
           </div>
           {snap.perfStats.watchdogCulprit && (
             <div className="flex items-center justify-between gap-4">
-              <span className="text-[#fbbf24]">Throttled</span>
-              <span className="font-bold text-[#fbbf24]">{snap.perfStats.watchdogCulprit}</span>
+              <span className="text-[#fbbf24]">[SLOW_SUBSYSTEM]</span>
+              <span className="font-bold text-[#fbbf24]">
+                {snap.perfStats.watchdogCulprit}
+                {snap.perfStats.watchdogCulpritMs != null ? ` (${snap.perfStats.watchdogCulpritMs}ms)` : ''}
+              </span>
             </div>
           )}
           <div className="flex items-center justify-between gap-4">

@@ -223,9 +223,40 @@ export class SpatialChunkGrid {
     for (let i = 0; i < geos.length; i++) {
       this.createdGeometries.push(geos[i]);
     }
-    // Freeze static transform matrices for zero per-frame matrix recomputation
-    cell.group.matrixAutoUpdate = false;
-    cell.group.updateMatrix();
+    // Freeze static transform matrices on chunk group and all static child meshes
+    // to eliminate uniformMatrix4fv recalculation/upload overhead every frame
+    const freezeNode = (obj: THREE.Object3D) => {
+      if (skipRoots.has(obj) || obj.userData?.dynamic || obj.userData?.interactive) return;
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+      const ch = obj.children;
+      for (let i = 0; i < ch.length; i++) {
+        freezeNode(ch[i]);
+      }
+    };
+    freezeNode(cell.group);
+  }
+
+  /**
+   * Temporarily makes all chunk groups visible so renderer.compile(scene, camera)
+   * can pre-warm every shader program once during startup loading.
+   */
+  public prewarmWithAllVisible(compileFn: () => void): void {
+    const prev: Array<[THREE.Object3D, boolean]> = [];
+    for (const [, cell] of this.chunks) {
+      prev.push([cell.group, cell.group.visible]);
+      cell.group.visible = true;
+    }
+    const prevRoot = this.root.visible;
+    this.root.visible = true;
+    try {
+      compileFn();
+    } finally {
+      this.root.visible = prevRoot;
+      for (let i = 0; i < prev.length; i++) {
+        prev[i][0].visible = prev[i][1];
+      }
+    }
   }
 
   /**

@@ -16,6 +16,7 @@ export interface PerfMetrics {
   renderBackend: string;
   physicsBackend: string;
   watchdogCulprit?: string | null;
+  watchdogCulpritMs?: number | null;
 }
 
 /**
@@ -48,6 +49,7 @@ export class PerfTracker {
     renderBackend: 'WebGL2',
     physicsBackend: 'Rapier3D Initializing…',
     watchdogCulprit: null,
+    watchdogCulpritMs: null,
   };
 
   public recordFrame(
@@ -79,6 +81,7 @@ export class PerfTracker {
     renderBackend = 'WebGL2',
     physicsBackend = 'Main Thread (Fallback)',
     watchdogCulprit: string | null = null,
+    watchdogCulpritMs: number | null = null,
   ): PerfMetrics {
     if (nowMs - this.lastSampleTime >= 180) {
       this.lastSampleTime = nowMs;
@@ -99,6 +102,10 @@ export class PerfTracker {
       this.cachedMetrics.renderBackend = renderBackend;
       this.cachedMetrics.physicsBackend = physicsBackend;
       this.cachedMetrics.watchdogCulprit = watchdogCulprit;
+      this.cachedMetrics.watchdogCulpritMs =
+        watchdogCulprit && typeof watchdogCulpritMs === 'number' && Number.isFinite(watchdogCulpritMs)
+          ? Number(watchdogCulpritMs.toFixed(1))
+          : null;
     }
     return this.cachedMetrics;
   }

@@ -158,6 +158,7 @@ class ModelAssetCacheManager {
 
   private tintedMaterialCache = new Map<string, THREE.Material>();
   private downscaledTextureCache = new Map<string, THREE.Texture>();
+  private sharedDowngradedMatPool = new Map<string, THREE.MeshStandardMaterial>();
   private static readonly MAX_GLB_TEX_SIZE = 512;
 
   private downscaleTextureToMax512(tex: THREE.Texture | null | undefined): THREE.Texture | null {
@@ -238,23 +239,46 @@ class ModelAssetCacheManager {
     const isStd = Boolean((rawMat as THREE.MeshStandardMaterial).isMeshStandardMaterial);
 
     const safeMap = this.downscaleTextureToMax512(src.map ?? null);
-    const std = new THREE.MeshStandardMaterial({
-      name: src.name,
-      color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
-      map: safeMap,
-      roughness: isStd || isPhys ? (Number.isFinite(src.roughness) ? Math.max(0.35, src.roughness) : 0.7) : 0.7,
-      metalness: isStd || isPhys ? (Number.isFinite(src.metalness) ? Math.min(0.85, src.metalness) : 0.1) : 0.05,
-      transparent: Boolean(src.transparent),
-      opacity: Number.isFinite(src.opacity) ? src.opacity : 1.0,
-      side: src.side ?? THREE.FrontSide,
-      alphaTest: src.alphaTest ?? 0,
-      vertexColors: Boolean(src.vertexColors),
-      envMapIntensity: Math.min(0.9, Number.isFinite(src.envMapIntensity) ? src.envMapIntensity : 0.75),
-      depthWrite: src.depthWrite ?? true,
-    });
-    if (src.emissive && src.emissiveIntensity > 0) {
-      std.emissive.copy(src.emissive);
-      std.emissiveIntensity = Math.min(2.0, src.emissiveIntensity);
+    const rough = isStd || isPhys ? (Number.isFinite(src.roughness) ? Math.max(0.35, src.roughness) : 0.7) : 0.7;
+    const metal = isStd || isPhys ? (Number.isFinite(src.metalness) ? Math.min(0.85, src.metalness) : 0.1) : 0.05;
+    const isTransparent = Boolean(src.transparent);
+    const opacity = Number.isFinite(src.opacity) && src.opacity > 0.05 ? src.opacity : 1.0;
+    const side = src.side ?? THREE.FrontSide;
+    const alphaTest = src.alphaTest ?? 0;
+    const hasEmissive = Boolean(src.emissive && src.emissiveIntensity > 0);
+    const colorObj = src.color ? src.color : null;
+
+    // Aggressively reuse a compact shared pool of MeshStandardMaterial instances across GLBs
+    // so WebGL never compiles redundant shader programs mid-walk.
+    const rBucket = Math.round(rough * 2) / 2; // 0.5 / 1.0
+    const mBucket = metal > 0.45 ? 1 : 0; // matte vs metallic
+    const poolKey = safeMap
+      ? `tex:${safeMap.uuid}:${isTransparent ? 1 : 0}:${side}:${alphaTest > 0 ? 1 : 0}`
+      : hasEmissive
+        ? `em:${colorObj ? colorObj.getHex() : 0xffffff}:${src.emissive.getHex()}:${Math.round(src.emissiveIntensity * 2)}`
+        : `std:${rBucket}:${mBucket}:${isTransparent ? 1 : 0}:${side}:${colorObj ? (colorObj.getHex() & 0xf0f0f0) : 0xffffff}`;
+
+    let std = this.sharedDowngradedMatPool.get(poolKey);
+    if (!std) {
+      std = new THREE.MeshStandardMaterial({
+        name: src.name,
+        color: colorObj ? colorObj.clone() : new THREE.Color(0xffffff),
+        map: safeMap,
+        roughness: rBucket,
+        metalness: mBucket === 1 ? 0.75 : 0.08,
+        transparent: isTransparent,
+        opacity,
+        side,
+        alphaTest,
+        vertexColors: Boolean(src.vertexColors),
+        envMapIntensity: Math.min(0.9, Number.isFinite(src.envMapIntensity) ? src.envMapIntensity : 0.75),
+        depthWrite: src.depthWrite ?? true,
+      });
+      if (hasEmissive && src.emissive) {
+        std.emissive.copy(src.emissive);
+        std.emissiveIntensity = Math.min(2.0, src.emissiveIntensity);
+      }
+      this.sharedDowngradedMatPool.set(poolKey, std);
     }
 
     // Dispose heavy stripped PBR maps (4K normal/ao/roughness/metalness/clearcoat/transmission/sheen)
@@ -343,19 +367,187 @@ class ModelAssetCacheManager {
   private loadQueue: Array<() => void> = [];
   private failedUrlCooldown = new Map<string, number>();
 
-  // Staggered GLB swap queue: executes at most 1 model clone/attachment per 10 frames
-  private pendingSwapQueue: Array<() => void> = [];
+  // Staggered GLB swap queue: executes at most 1 pre-loaded model attachment per 20 frames
+  // Never performs SkeletonUtils.clone() or canvas.getContext('2d') texture downscaling during live play
+  private pendingSwapQueue: Array<{ kind: 'vehicle' | 'human'; task: () => void }> = [];
   private swapFrameCounter = 0;
+  private liveGameplay = false;
+  private fallbackMatCache = new Map<number, THREE.MeshStandardMaterial>();
+  private fallbackWheelGeo: THREE.CylinderGeometry | null = null;
+  private fallbackWheelMat: THREE.MeshStandardMaterial | null = null;
+  private fallbackGlassMat: THREE.MeshStandardMaterial | null = null;
+  private fallbackLightGeo: THREE.BoxGeometry | null = null;
+  private warmupStarted = false;
+
+  public setLiveGameplay(active: boolean): void {
+    this.liveGameplay = active;
+  }
+
+  public isLiveGameplay(): boolean {
+    return this.liveGameplay;
+  }
+
+  private getFallbackBodyMat(colorHex: number): THREE.MeshStandardMaterial {
+    let mat = this.fallbackMatCache.get(colorHex);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        roughness: 0.48,
+        metalness: 0.35,
+      });
+      this.fallbackMatCache.set(colorHex, mat);
+    }
+    return mat;
+  }
+
+  private buildFallbackVehicleBody(
+    spec: VehicleAssetSpec,
+    colorOverride: number | undefined,
+    headlightMat: THREE.MeshStandardMaterial,
+    brakeLightMat: THREE.MeshStandardMaterial,
+    outWheels: THREE.Mesh[],
+    outFrontWheelPivots: THREE.Group[],
+  ): THREE.Group {
+    const g = new THREE.Group();
+    g.name = 'procedural_vehicle_fallback';
+
+    const isTaxi = spec.fileName.includes('taxi') || spec.kindEquivalent === 'taxi';
+    const isBlackTaxi = spec.fileName.includes('black-taxi');
+    const isTwoWheeler = spec.physicsClass === 'cycle' || spec.physicsClass === 'scooter' || spec.physicsClass === 'motorcycle';
+    const isHeavy = spec.physicsClass === 'heavy';
+    const isAircraft = spec.physicsClass === 'aircraft';
+
+    const len = THREE.MathUtils.clamp(spec.targetLength || 4.6, 1.6, 14.0);
+    const width = isTwoWheeler ? 0.62 : isHeavy ? 2.4 : isAircraft ? 2.6 : 1.92;
+    const bodyHeight = isTwoWheeler ? 0.58 : isHeavy ? 1.55 : isAircraft ? 1.3 : 0.72;
+    const baseColor =
+      colorOverride !== undefined
+        ? colorOverride
+        : isBlackTaxi
+          ? 0x16191f
+          : isTaxi
+            ? 0xf4b41a
+            : spec.fileName.includes('police')
+              ? 0x1e293b
+              : spec.fileName.includes('ambulance')
+                ? 0xf1f5f9
+                : 0x334155;
+
+    const bodyMat = this.getFallbackBodyMat(baseColor);
+    if (!this.fallbackGlassMat) {
+      this.fallbackGlassMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.18, metalness: 0.72 });
+    }
+    if (!this.fallbackWheelGeo) {
+      this.fallbackWheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.24, 12);
+      this.fallbackWheelGeo.rotateZ(Math.PI / 2);
+    }
+    if (!this.fallbackWheelMat) {
+      this.fallbackWheelMat = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.85, metalness: 0.1 });
+    }
+    if (!this.fallbackLightGeo) {
+      this.fallbackLightGeo = new THREE.BoxGeometry(0.34, 0.14, 0.08);
+    }
+
+    const wheelRadius = isTwoWheeler ? 0.3 : isHeavy ? 0.48 : 0.36;
+    const lowerGeo = new THREE.BoxGeometry(width, bodyHeight, len * 0.94);
+    const lower = new THREE.Mesh(lowerGeo, bodyMat);
+    lower.position.y = wheelRadius + bodyHeight * 0.48;
+    g.add(lower);
+
+    if (!isTwoWheeler && !isAircraft) {
+      const cabinH = isHeavy ? 1.15 : 0.62;
+      const cabinLen = isHeavy ? len * 0.84 : len * 0.52;
+      const cabinGeo = new THREE.BoxGeometry(width * 0.86, cabinH, cabinLen);
+      const cabin = new THREE.Mesh(cabinGeo, bodyMat);
+      cabin.position.set(0, wheelRadius + bodyHeight + cabinH * 0.44, isHeavy ? 0 : -len * 0.04);
+      g.add(cabin);
+
+      const glassGeo = new THREE.BoxGeometry(width * 0.88, cabinH * 0.68, cabinLen * 0.88);
+      const glass = new THREE.Mesh(glassGeo, this.fallbackGlassMat);
+      glass.position.copy(cabin.position);
+      g.add(glass);
+
+      if (isTaxi) {
+        const signGeo = new THREE.BoxGeometry(0.56, 0.18, 0.24);
+        const sign = new THREE.Mesh(
+          signGeo,
+          new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xf59e0b, emissiveIntensity: 0.9, roughness: 0.3 }),
+        );
+        sign.position.set(0, cabin.position.y + cabinH * 0.5 + 0.09, cabin.position.z + 0.05);
+        g.add(sign);
+      }
+    }
+
+    if (isAircraft) {
+      const rotorGeo = new THREE.BoxGeometry(len * 0.92, 0.06, 0.24);
+      const rotor = new THREE.Mesh(rotorGeo, this.fallbackWheelMat);
+      rotor.position.set(0, wheelRadius + bodyHeight + 0.45, 0);
+      g.add(rotor);
+    }
+
+    const headL = new THREE.Mesh(this.fallbackLightGeo, headlightMat);
+    const headR = new THREE.Mesh(this.fallbackLightGeo, headlightMat);
+    const tailL = new THREE.Mesh(this.fallbackLightGeo, brakeLightMat);
+    const tailR = new THREE.Mesh(this.fallbackLightGeo, brakeLightMat);
+    const frontZ = len * 0.47;
+    const lx = isTwoWheeler ? 0 : width * 0.34;
+    const ly = wheelRadius + bodyHeight * 0.58;
+    headL.position.set(-lx, ly, frontZ);
+    headR.position.set(lx, ly, frontZ);
+    tailL.position.set(-lx, ly, -frontZ);
+    tailR.position.set(lx, ly, -frontZ);
+    g.add(headL, tailL);
+    if (!isTwoWheeler) g.add(headR, tailR);
+
+    if (!isAircraft) {
+      const wScale = wheelRadius / 0.36;
+      const wz = len * 0.31;
+      const wx = isTwoWheeler ? 0 : width * 0.49;
+      const coords: Array<[number, number, boolean]> = isTwoWheeler
+        ? [
+            [0, wz, true],
+            [0, -wz, false],
+          ]
+        : [
+            [-wx, wz, true],
+            [wx, wz, true],
+            [-wx, -wz, false],
+            [wx, -wz, false],
+          ];
+      for (const [x, z, isFront] of coords) {
+        const wMesh = new THREE.Mesh(this.fallbackWheelGeo, this.fallbackWheelMat);
+        wMesh.scale.setScalar(wScale);
+        if (isFront) {
+          const pivot = new THREE.Group();
+          pivot.position.set(x, wheelRadius, z);
+          pivot.add(wMesh);
+          g.add(pivot);
+          outFrontWheelPivots.push(pivot);
+        } else {
+          wMesh.position.set(x, wheelRadius, z);
+          g.add(wMesh);
+        }
+        outWheels.push(wMesh);
+      }
+    }
+
+    return g;
+  }
 
   public flushSwapQueue(): void {
     if (this.pendingSwapQueue.length === 0) return;
+    // During active gameplay, skip heavy SkeletonUtils.clone() human swaps completely to prevent periodic stalls
+    if (this.liveGameplay) {
+      this.pendingSwapQueue = this.pendingSwapQueue.filter((item) => item.kind === 'vehicle');
+      if (this.pendingSwapQueue.length === 0) return;
+    }
     this.swapFrameCounter++;
-    if (this.swapFrameCounter < 10) return;
+    if (this.swapFrameCounter < 20) return;
     this.swapFrameCounter = 0;
-    const task = this.pendingSwapQueue.shift();
-    if (task) {
+    const item = this.pendingSwapQueue.shift();
+    if (item) {
       try {
-        task();
+        item.task();
       } catch (err) {
         console.warn('[ModelAssetCache] Staggered swap error:', err);
       }
@@ -458,25 +650,27 @@ class ModelAssetCacheManager {
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
     this.fbxLoader = new FBXLoader();
 
-    // Gently stream only core character rigs after first paint so startup never bursts preview proxy rate limits
-    if (typeof window !== 'undefined') {
-      setTimeout(() => {
-        for (const spec of HUMAN_MODEL_SPECS.slice(0, 3)) {
-          void this.loadHumanModel(spec).catch(() => {});
-        }
-      }, 2200);
-    }
+    // Do NOT fire un-gated mid-gameplay GLB fetches from a constructor setTimeout.
+    // Core vehicle/character models are warmed explicitly once via warmStartupPool().
+  }
+
+  public warmStartupPool(): void {
+    if (this.warmupStarted || typeof window === 'undefined') return;
+    this.warmupStarted = true;
+    void this.preloadCoreAssets();
   }
 
   public async preloadCoreAssets(): Promise<void> {
-    // Feed core assets through the paced queue instead of bursting all GLBs concurrently
+    // Fixed startup core pool: preload 3 human prototypes + 8 core vehicles (including City Black Taxi!)
     for (const spec of HUMAN_MODEL_SPECS.slice(0, 3)) {
       await this.loadHumanModel(spec).catch(() => null);
     }
 
     const coreVehicleNames = [
       'car_classic_coupe.glb',
+      'car_ferrari_supercar.glb',
       'pf_amsterdam-black-taxi-4483ef.glb',
+      'pf_berlin-ivory-taxi-8b5577.glb',
       'pf_police-cruiser-a2d25e.glb',
       'pf_classic-italian-scooter-1960s-f41fe3.glb',
       'pf_touring-motorcycle-3b1ad3.glb',
@@ -761,6 +955,14 @@ class ModelAssetCacheManager {
     });
 
     const populateModel = (protoGroup: THREE.Group) => {
+      // Remove temporary grounded procedural fallback body once real GLB attaches
+      const prevFallback = bodyPivot.getObjectByName('procedural_vehicle_fallback');
+      if (prevFallback) {
+        bodyPivot.remove(prevFallback);
+        wheels.length = 0;
+        frontWheelPivots.length = 0;
+      }
+
       // Shared geometry clone using pre-normalized prototype transform (zero Box3.setFromObject per spawn!)
       const clone = protoGroup.clone(true);
       clone.position.copy(protoGroup.position);
@@ -822,11 +1024,27 @@ class ModelAssetCacheManager {
     if (cached) {
       populateModel(cached.group);
     } else {
-      void this.loadVehicleModel(spec)
-        .then((proto) => {
-          this.pendingSwapQueue.push(() => populateModel(proto));
-        })
-        .catch(() => {});
+      // Immediately populate a visible, grounded chassis fallback so NO vehicle (like City Black Taxi)
+      // can ever spawn as an empty invisible bodyPivot!
+      const fallback = this.buildFallbackVehicleBody(
+        spec,
+        colorOverride,
+        headlightMat,
+        brakeLightMat,
+        wheels,
+        frontWheelPivots,
+      );
+      bodyPivot.add(fallback);
+
+      // Avoid kicking off heavy 4K texture downloads/downscales mid-gameplay;
+      // only attach asynchronously when still in startup/loading phase.
+      if (!this.liveGameplay) {
+        void this.loadVehicleModel(spec)
+          .then((proto) => {
+            this.pendingSwapQueue.push({ kind: 'vehicle', task: () => populateModel(proto) });
+          })
+          .catch(() => {});
+      }
     }
 
     const boundingRadius = spec.targetLength * 0.52;
@@ -874,6 +1092,7 @@ class ModelAssetCacheManager {
       bmiIndex?: number; // 0..4 (Slim, Athletic, Average, Stocky, Heavy)
       ageGroup?: 'teen' | 'young' | 'middle' | 'senior';
       heightScale?: number;
+      onAttach?: (res: ClonedHumanResult) => void;
     } = {},
   ): ClonedHumanResult {
     const root = new THREE.Group();
@@ -1077,17 +1296,26 @@ class ModelAssetCacheManager {
           }
         }
       });
+
+      if (options.onAttach) {
+        try {
+          options.onAttach(result);
+        } catch {
+          // ignore pose callback errors
+        }
+      }
     };
 
     const cached = this.humanPrototypes.get(chosenSpec.id);
     if (cached) {
       attachModel(cached.group, cached.clips, cached.normScale, cached.normOffset);
-    } else {
+    } else if (!this.liveGameplay) {
       void this.loadHumanModel(chosenSpec)
         .then((proto) => {
-          this.pendingSwapQueue.push(() =>
-            attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset),
-          );
+          this.pendingSwapQueue.push({
+            kind: 'human',
+            task: () => attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset),
+          });
         })
         .catch(() => {});
     }
