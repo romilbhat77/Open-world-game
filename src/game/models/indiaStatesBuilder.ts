@@ -15,8 +15,31 @@ import { buildRealHumanCrowd, BuiltCrowdSystem, CrowdPersonRef } from './crowdHu
 import { buildDistrictPlaceLayer, buildEverydayWorldLayer, MovingMicroUnit } from './ecosystemPack';
 import { buildMacroWorldLayer } from './macroWorldPack';
 import { ShaderUniformHandles } from '../rendering/shaders';
+import type { OBB } from '../physics/deterministicPhysics';
+import {
+  getAddressForBuildingKey,
+  getColonyAtPosition,
+  getColonyZonesForState,
+} from '../worldAddresses';
+import {
+  buildBuildingAddressPlaque,
+  buildColonyEntranceSign,
+  createAddressSignPool,
+} from './addressSignboards';
 import { buildCivicBuildingsForState } from './civicBuildingMesh';
 import { buildCommerceBuildingsForState } from './commerceBuildingMesh';
+import { buildHingedDoorway, createHingedDoorAssets, PhysicalDoorRef } from './hingedDoors';
+import {
+  buildWalkInShop,
+  createWalkInShopPool,
+  WalkInShopRef,
+} from './walkInShopBuilder';
+import { getTerminalForState } from '../travelTypes';
+import {
+  buildWalkableTravelTerminal,
+  createTravelTerminalPool,
+  WalkableTerminalRef,
+} from './travelTerminals';
 import {
   animateCharacterLips,
   getBuildingRoofStyle,
@@ -25,6 +48,9 @@ import {
   makeRegionalHouseMesh,
   makeStateWelcomeArch,
 } from './monumentsAndCulture';
+
+const _oceanDayColor = new THREE.Color(0x0284c7);
+const _wantedSet = new Set<string>();
 
 export interface StateNpcRef {
   id: string;
@@ -52,12 +78,16 @@ export interface OceanEntityRef {
 export interface BuiltStatesRefs {
   group: THREE.Group;
   obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  obstacleObbs: OBB[];
   enterableBuildings: EnterableBuildingData[];
+  physicalDoors: PhysicalDoorRef[];
+  walkInShops: WalkInShopRef[];
+  travelTerminals: WalkableTerminalRef[];
   stateNpcs: StateNpcRef[];
   crowdPeople: CrowdPersonRef[];
   dialoguePairs: AmbientDialoguePair[];
   oceanEntities: OceanEntityRef[];
-  updateStreaming: (playerX: number, playerZ: number, dt: number, elapsed: number, timeOfDay?: number, playerSpeed?: number) => void;
+  updateStreaming: (playerX: number, playerZ: number, dt: number, elapsed: number, timeOfDay?: number, playerSpeed?: number, actorCullDistance?: number) => void;
   getChunkVersion: () => number;
   getActiveChunkCount: () => number;
   dispose: () => void;
@@ -77,7 +107,11 @@ interface StateChunk {
   state: IndianStateDef;
   group: THREE.Group;
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  obbs: OBB[];
   buildings: EnterableBuildingData[];
+  doors: PhysicalDoorRef[];
+  shops: WalkInShopRef[];
+  terminals: WalkableTerminalRef[];
   npcs: StateNpcRef[];
   crowd: BuiltCrowdSystem;
   dialoguePairs: AmbientDialoguePair[];
@@ -211,16 +245,20 @@ export function buildIndiaStatesWorld(
   // Continuous local hub roads + railway bed (rendered dynamically following active chunks!)
   const chunks = new Map<string, StateChunk>();
   const baseObstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
-  const baseEnterableBuildings: EnterableBuildingData[] = [
-    // Immediate Srinagar City Center Armory (Gun Store), Pub & Regional Fruit Market!
-    { id: 'armory_jk', name: 'Kashmir Sports Armory & Gun Store', kind: 'armory', doorX: -54, doorZ: -12, doorYaw: 0, totalFloors: 2 },
-    { id: 'pub_jk', name: 'Dal Lounge & Pub', kind: 'pub', doorX: 54, doorZ: -12, doorYaw: 0, totalFloors: 2 },
-    { id: 'fruit_jk', name: 'Kashmir Apple & Saffron Fruit Market', kind: 'fruit_market', doorX: -6, doorZ: -16, doorYaw: 0, totalFloors: 1 },
-  ];
+  const baseObstacleObbs: OBB[] = [];
+  const baseEnterableBuildings: EnterableBuildingData[] = [];
+  const basePhysicalDoors: PhysicalDoorRef[] = [];
+  const baseWalkInShops: WalkInShopRef[] = [];
+  const globalShopPool = createWalkInShopPool(textures);
+  globalDisposables.push(globalShopPool);
 
   // Dynamic obstacle/building/dialogue/unit arrays mutated cleanly when chunks stream in/out
   const obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [...baseObstacleBoxes];
+  const obstacleObbs: OBB[] = [...baseObstacleObbs];
   const enterableBuildings: EnterableBuildingData[] = [...baseEnterableBuildings];
+  const physicalDoors: PhysicalDoorRef[] = [...basePhysicalDoors];
+  const walkInShops: WalkInShopRef[] = [...baseWalkInShops];
+  const travelTerminals: WalkableTerminalRef[] = [];
   const stateNpcs: StateNpcRef[] = [];
   const crowdPeople: CrowdPersonRef[] = [];
   const activeCrowds: BuiltCrowdSystem[] = [];
@@ -239,14 +277,18 @@ export function buildIndiaStatesWorld(
   const jkCivic = buildCivicBuildingsForState(0, INDIAN_STATES[0], textures, shaderRegistry);
   group.add(jkCivic.group);
   baseObstacleBoxes.push(...jkCivic.boxes);
-  baseEnterableBuildings.push(...jkCivic.buildings);
+  baseObstacleObbs.push(...jkCivic.obstacleObbs);
+  basePhysicalDoors.push(...jkCivic.physicalDoors);
+  baseWalkInShops.push(...jkCivic.walkInShops);
   globalDisposables.push(...jkCivic.disposables);
 
   // Distributed food, shops, hotels, houseboat (on Dal Lake!), transport, utilities & instanced street structures in J&K
   const jkCommerce = buildCommerceBuildingsForState(0, INDIAN_STATES[0], textures, shaderRegistry);
   group.add(jkCommerce.group);
   baseObstacleBoxes.push(...jkCommerce.boxes);
-  baseEnterableBuildings.push(...jkCommerce.buildings);
+  baseObstacleObbs.push(...jkCommerce.obstacleObbs);
+  basePhysicalDoors.push(...jkCommerce.physicalDoors);
+  baseWalkInShops.push(...jkCommerce.walkInShops);
   globalDisposables.push(...jkCommerce.disposables);
 
   // Mount full ecosystem in Jammu City (J&K) as well (offset industrial belt east to stay clear of Airport & Jammu Tawi Station)!
@@ -309,8 +351,8 @@ export function buildIndiaStatesWorld(
   const baseCrowds: BuiltCrowdSystem[] = [jkCrowdSrinagar, jkCrowdJammu];
   group.add(jkCrowdSrinagar.group, jkCrowdJammu.group);
 
-  // Build visible street storefronts in Srinagar for Armory, Pub & Fruit Market right near spawn!
-  const addStarterStorefront = (x: number, z: number, color: number, accent: number) => {
+  // Build Srinagar Armory, Pub & Walk-In Fruit Market with real physical hinged doors (clear of shops & Dal Lake!)
+  const addStarterStorefront = (id: string, label: string, x: number, z: number, color: number, accent: number) => {
     const fg = new THREE.Group();
     fg.position.set(x, 0, z);
     const body = new THREE.Mesh(
@@ -323,18 +365,52 @@ export function buildIndiaStatesWorld(
       trackGlobal(new THREE.MeshStandardMaterial({ color: accent, roughness: 0.4, emissive: accent, emissiveIntensity: 0.25 })),
     );
     awning.position.set(0, 3.6, 4.9);
-    const door = new THREE.Mesh(
-      trackGlobal(new THREE.BoxGeometry(2.8, 3.0, 0.22)),
-      trackGlobal(new THREE.MeshStandardMaterial({ color: 0xfde68a, emissive: accent, emissiveIntensity: 0.35 })),
-    );
-    door.position.set(0, 1.5, 4.18);
-    fg.add(body, awning, door);
+    fg.add(body, awning);
     group.add(fg);
     addBoxCollider(baseObstacleBoxes, x, z, 5.4, 4.2);
+    const doorOut = buildHingedDoorway({
+      id,
+      label,
+      worldDoorX: x,
+      worldDoorZ: z + 4.18,
+      buildingYaw: 0,
+      baseY: 0.08,
+      openingWidth: 2.4,
+      openingHeight: 2.6,
+      style: 'glass_shop',
+      doubleLeaf: true,
+    }, globalShopPool.doorAssets);
+    group.add(doorOut.group);
+    basePhysicalDoors.push(...doorOut.doors);
   };
-  addStarterStorefront(-54, -18, 0x334155, 0xf59e0b);
-  addStarterStorefront(54, -18, 0x1e1b4b, 0xd946ef);
-  addStarterStorefront(-6, -22, 0xfef3c7, 0x16a34a);
+  addStarterStorefront('starter_armory_jk', 'Kashmir Sports Armory Door', -58, -18, 0x334155, 0xf59e0b);
+  addStarterStorefront('starter_pub_jk', 'Dal Lounge & Pub Door', 34, -29, 0x1e1b4b, 0xd946ef);
+  const fruitWalkIn = buildWalkInShop(
+    {
+      id: 'jk_fruit_market_walkin',
+      name: 'Kashmir Apple & Saffron Fruit Market',
+      shopKind: 'vegetable_shop',
+      x: -7,
+      z: -31,
+      yaw: 0,
+      width: 14.0,
+      depth: 11.0,
+      height: 4.8,
+      wallHex: 0xfef3c7,
+      roofHex: 0x166534,
+      accentHex: 0x16a34a,
+      hasSnow: true,
+      spawnShopkeeper: true,
+      seedIndex: 77,
+    },
+    globalShopPool,
+    textures,
+    baseObstacleBoxes,
+    baseObstacleObbs,
+  );
+  group.add(fruitWalkIn.group);
+  baseWalkInShops.push(fruitWalkIn.shopRef);
+  basePhysicalDoors.push(...fruitWalkIn.doors);
 
   // Moving Ocean anchored below player X so coastal states, Arabian Sea & Bay of Bengal ALWAYS teem with life!
   const oceanGroup = new THREE.Group();
@@ -347,9 +423,9 @@ export function buildIndiaStatesWorld(
       opacity: 0.88,
     }),
   );
-  const oceanPlane = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 1800)), oceanMat);
+  const oceanPlane = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 2800)), oceanMat);
   oceanPlane.rotation.x = -Math.PI / 2;
-  oceanPlane.position.set(0, -0.18, OCEAN_START_Z + 900);
+  oceanPlane.position.set(0, -0.18, OCEAN_START_Z + 1400);
   oceanGroup.add(oceanPlane);
 
   // Sandy Coastal Shoreline Strip
@@ -361,9 +437,9 @@ export function buildIndiaStatesWorld(
 
   // Deep Ocean Seabed Floor (visible when diving underwater!)
   const seabedMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0x0f2e3d, roughness: 0.98 }));
-  const seabed = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 1800)), seabedMat);
+  const seabed = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 2800)), seabedMat);
   seabed.rotation.x = -Math.PI / 2;
-  seabed.position.set(0, -13.0, OCEAN_START_Z + 900);
+  seabed.position.set(0, -13.0, OCEAN_START_Z + 1400);
   oceanGroup.add(seabed);
 
   // Underwater Coral Reefs & Swaying Kelp clusters across the seabed
@@ -438,8 +514,15 @@ export function buildIndiaStatesWorld(
   const rebuildActiveArrays = () => {
     obstacleBoxes.length = 0;
     obstacleBoxes.push(...baseObstacleBoxes);
+    obstacleObbs.length = 0;
+    obstacleObbs.push(...baseObstacleObbs);
     enterableBuildings.length = 0;
     enterableBuildings.push(...baseEnterableBuildings);
+    physicalDoors.length = 0;
+    physicalDoors.push(...basePhysicalDoors);
+    walkInShops.length = 0;
+    walkInShops.push(...baseWalkInShops);
+    travelTerminals.length = 0;
     stateNpcs.length = 0;
     crowdPeople.length = 0;
     activeCrowds.length = 0;
@@ -451,7 +534,11 @@ export function buildIndiaStatesWorld(
     activeMovingUnits.push(...baseMovingUnits);
     for (const chunk of chunks.values()) {
       obstacleBoxes.push(...chunk.boxes);
+      obstacleObbs.push(...chunk.obbs);
       enterableBuildings.push(...chunk.buildings);
+      physicalDoors.push(...chunk.doors);
+      walkInShops.push(...chunk.shops);
+      travelTerminals.push(...chunk.terminals);
       stateNpcs.push(...chunk.npcs);
       activeCrowds.push(chunk.crowd);
       crowdPeople.push(...chunk.crowd.people);
@@ -460,12 +547,22 @@ export function buildIndiaStatesWorld(
     }
   };
 
+  const sharedTerminalPool = createTravelTerminalPool();
+  globalDisposables.push(sharedTerminalPool);
+
   const buildStateChunk = (st: IndianStateDef): StateChunk => {
     const cg = new THREE.Group();
     const disposables: Array<{ dispose: () => void }> = [];
     const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+    const obbs: OBB[] = [];
     const buildings: EnterableBuildingData[] = [];
+    const doors: PhysicalDoorRef[] = [];
+    const shops: WalkInShopRef[] = [];
+    const terminals: WalkableTerminalRef[] = [];
     const npcs: StateNpcRef[] = [];
+    const doorAssets = createHingedDoorAssets();
+    const addrPool = createAddressSignPool();
+    disposables.push(doorAssets, addrPool);
     const track = <T extends THREE.BufferGeometry | THREE.Material | THREE.Texture>(x: T): T => {
       disposables.push(x);
       return x;
@@ -529,12 +626,7 @@ export function buildIndiaStatesWorld(
       roof.position.y = h + 0.45;
       const canopy = new THREE.Mesh(track(new THREE.BoxGeometry(5.6, 0.35, 2.8)), track(new THREE.MeshStandardMaterial({ color: trimHex, roughness: 0.45 })));
       canopy.position.set(0, 3.8, d * 0.5 + 1.1);
-      const door = new THREE.Mesh(
-        track(new THREE.BoxGeometry(3.2, 3.2, 0.25)),
-        track(new THREE.MeshStandardMaterial({ color: 0xfde68a, emissive: trimHex, emissiveIntensity: 0.45 })),
-      );
-      door.position.set(0, 1.6, d * 0.5 + 0.12);
-      bg.add(plinth, body, roof, canopy, door);
+      bg.add(plinth, body, roof, canopy);
 
       const roofStyle = getBuildingRoofStyle(st);
       if (roofStyle === 'chhatri_dome') {
@@ -602,22 +694,51 @@ export function buildIndiaStatesWorld(
       cg.add(bg);
       addBoxCollider(boxes, x, z, w * 0.5 + 0.4, d * 0.5 + 0.4);
       if (kind) {
-        buildings.push({
-          id: `${st.id}_${kind}_${Math.round(x)}_${Math.round(z)}`,
-          name,
-          kind,
-          doorX: x,
-          doorZ: z + d * 0.5 + 2.4,
-          doorYaw: 0,
-          totalFloors: floors,
-        });
+        const bKey = `${st.id}_${kind}_${Math.round(x)}_${Math.round(z)}`;
+        const addrEntry = getAddressForBuildingKey(bKey);
+        const colZone = getColonyAtPosition(x, z);
+        const plaque = buildBuildingAddressPlaque(
+          addrPool,
+          addrEntry?.buildingNo ?? `${kind.toUpperCase()} #1`,
+          addrEntry?.colony ?? colZone.name,
+          `#${trimHex.toString(16).padStart(6, '0')}`,
+          1.15,
+        );
+        plaque.position.set(Math.min(w * 0.36, 3.1), 2.15, d * 0.5 + 0.08);
+        bg.add(plaque);
+
+        const doorOut = buildHingedDoorway({
+          id: bKey,
+          label: `${name} Door`,
+          worldDoorX: x,
+          worldDoorZ: z + d * 0.5 + 0.14,
+          buildingYaw: 0,
+          baseY: 0.08,
+          openingWidth: w >= 18 ? 2.8 : 1.75,
+          openingHeight: 2.75,
+          style: 'glass_shop',
+          doubleLeaf: w >= 18,
+        }, doorAssets);
+        cg.add(doorOut.group);
+        doors.push(...doorOut.doors);
       }
     };
 
-    // State Urban Hub: Airport + Railway Station + School + Hospital + University + Hotel + Bank + Skyscraper + Armory + Pub + Fruit Market!
-    addBuilding(cx, RAIL_TRACK_Z - 34, 44, 18, 14, st.wallHex, st.accentHex, st.roofHex, 15, `${st.stationName} Station`, 'station');
-    addBuilding(cx - 190, 180, 40, 22, 16, 0xe2e8f0, 0x0284c7, 0x0f172a, 16, st.airportName, 'airport');
-    // Airport Runway & Parked Aeroplane
+    // State Urban Hub: Walkable Airport + Walkable Railway Station + Walkable Bus Stand + Civic Hubs!
+    for (const mode of ['train', 'flight', 'bus'] as const) {
+      const termSpec = getTerminalForState(st.id, mode, cx);
+      const builtTerm = buildWalkableTravelTerminal(
+        termSpec,
+        sharedTerminalPool,
+        boxes,
+        obbs,
+        doors,
+        true,
+      );
+      cg.add(builtTerm.group);
+      terminals.push(builtTerm.terminal);
+    }
+    // Airport Runway & Outer-Apron Static Jet
     const runway = new THREE.Mesh(track(new THREE.BoxGeometry(240, 0.2, 22)), hwyMat);
     runway.position.set(cx - 190, 0.08, 132);
     cg.add(runway);
@@ -629,7 +750,7 @@ export function buildIndiaStatesWorld(
     const tail = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 4.2, 0.4)), track(new THREE.MeshStandardMaterial({ color: st.accentHex, roughness: 0.3 })));
     tail.position.set(-8.5, 2.2, 0);
     jet.add(fuse, wings, tail);
-    jet.position.set(cx - 180, 2.4, 132);
+    jet.position.set(cx - 275, 2.4, 132);
     cg.add(jet);
 
     addBuilding(cx - 58, -76, 26, 20, 34, st.wallHex, st.accentHex, st.roofHex, 16, `${st.name} Public School`, 'school');
@@ -648,6 +769,24 @@ export function buildIndiaStatesWorld(
     const welcomeArch = makeStateWelcomeArch(st, track);
     welcomeArch.position.set(cx, 0, 42);
     cg.add(welcomeArch);
+
+    // Roadside Colony / Market Entrance Signboards for Main Bazaar, Gandhi Market & Sector 1
+    {
+      const zones = getColonyZonesForState(st.id);
+      const urbanSpots: Array<{ idx: number; x: number; z: number; yaw: number }> = [
+        { idx: 0, x: cx + 10, z: -26, yaw: -Math.PI * 0.5 },
+        { idx: 1, x: cx + 10, z: 54, yaw: -Math.PI * 0.5 },
+        { idx: 2, x: cx - 32, z: -56, yaw: 0 },
+      ];
+      for (const sp of urbanSpots) {
+        const col = zones[sp.idx];
+        if (!col) continue;
+        const cSign = buildColonyEntranceSign(addrPool, col.name, `${st.name} · ${col.shortName}`, col.accentColor);
+        cSign.position.set(sp.x, 0, sp.z);
+        cSign.rotation.y = sp.yaw;
+        cg.add(cSign);
+      }
+    }
 
     // ALL 35 Real-World-Inspired Named Monuments per State & UT (1,260+ nationwide!)
     const stateMonuments = getMonumentsForState(st.id);
@@ -678,18 +817,46 @@ export function buildIndiaStatesWorld(
         houseGroup.rotation.y = row === 0 ? 0 : Math.PI;
         cg.add(houseGroup);
         addBoxCollider(boxes, hx, hz, 5.2, 4.4);
-        // Make EVERY regional district house enterable with a furnished interior!
+        // Attach real physical hinged door with 3D handle to every regional district house!
         const doorSide = row === 0 ? 1 : -1;
-        buildings.push({
-          id: `${st.id}_d${dIdx}_h${h}`,
-          name: `${dist.name} Home #${h + 1} (${st.name})`,
-          kind: 'house',
-          doorX: hx,
-          doorZ: hz + doorSide * 4.9,
-          doorYaw: row === 0 ? 0 : Math.PI,
-          totalFloors: (dIdx + h) % 2 === 0 ? 2 : 1,
-        });
+        const houseKey = `${st.id}_d${dIdx}_h${h}`;
+        const houseAddr = getAddressForBuildingKey(houseKey);
+        const hPlaque = buildBuildingAddressPlaque(
+          addrPool,
+          houseAddr?.buildingNo ?? `House No. ${dIdx * 6 + h + 1}`,
+          houseAddr?.colony ?? `${dist.name} Colony`,
+          '#38bdf8',
+          0.95,
+        );
+        hPlaque.position.set(hx + (row === 0 ? 1.35 : -1.35), 1.95, hz + doorSide * 4.02);
+        hPlaque.rotation.y = row === 0 ? 0 : Math.PI;
+        cg.add(hPlaque);
+
+        const hDoorOut = buildHingedDoorway({
+          id: houseKey,
+          label: `${dist.name} Home #${h + 1} Door`,
+          worldDoorX: hx,
+          worldDoorZ: hz + doorSide * 4.1,
+          buildingYaw: row === 0 ? 0 : Math.PI,
+          baseY: 0.08,
+          openingWidth: 1.25,
+          openingHeight: 2.15,
+          style: 'wood',
+        }, doorAssets);
+        cg.add(hDoorOut.group);
+        doors.push(...hDoorOut.doors);
       }
+
+      // Mount Colony entrance signboard beside every District residential enclave
+      const distColSign = buildColonyEntranceSign(
+        addrPool,
+        `${dist.name} Colony`,
+        `${st.name} · Sector ${dIdx + 1}`,
+        st.mapColor,
+      );
+      distColSign.position.set(dx + (dIdx % 2 === 0 ? 22 : -22), 0, dz + 20);
+      distColSign.rotation.y = dIdx % 2 === 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      cg.add(distColSign);
 
       // Mount full neighborhood ecosystem inside this district hub (primary place)
       const primaryPlace = dist.places[0] ?? dist.name;
@@ -796,14 +963,18 @@ export function buildIndiaStatesWorld(
     const stateCivic = buildCivicBuildingsForState(cx, st, textures, shaderRegistry);
     cg.add(stateCivic.group);
     boxes.push(...stateCivic.boxes);
-    buildings.push(...stateCivic.buildings);
+    obbs.push(...stateCivic.obstacleObbs);
+    doors.push(...stateCivic.physicalDoors);
+    shops.push(...stateCivic.walkInShops);
     disposables.push(...stateCivic.disposables);
 
     // Distributed food, shops, hotels, water-only houseboat, metro (if hasMetro), utilities & instanced street props
     const stateCommerce = buildCommerceBuildingsForState(cx, st, textures, shaderRegistry);
     cg.add(stateCommerce.group);
     boxes.push(...stateCommerce.boxes);
-    buildings.push(...stateCommerce.buildings);
+    obbs.push(...stateCommerce.obstacleObbs);
+    doors.push(...stateCommerce.physicalDoors);
+    shops.push(...stateCommerce.walkInShops);
     disposables.push(...stateCommerce.disposables);
 
     // Full articulated moving human crowd scaled to state's share of 0.44B population!
@@ -814,7 +985,11 @@ export function buildIndiaStatesWorld(
       state: st,
       group: cg,
       boxes,
+      obbs,
       buildings,
+      doors,
+      shops,
+      terminals,
       npcs,
       crowd,
       dialoguePairs: chunkDialoguePairs,
@@ -824,7 +999,7 @@ export function buildIndiaStatesWorld(
   };
 
   // Stream ONLY current + immediate adjacent states (skips J&K index 0 city which cityBuilder owns!)
-  const updateStreaming = (playerX: number, _playerZ: number, dt: number, elapsed: number, timeOfDay = 12, playerSpeed = 0) => {
+  const updateStreaming = (playerX: number, _playerZ: number, dt: number, elapsed: number, timeOfDay = 12, playerSpeed = 0, actorCullDistance?: number) => {
     // Keep ocean smoothly centered below the player X across the entire continent!
     oceanGroup.position.x = playerX;
 
@@ -835,7 +1010,7 @@ export function buildIndiaStatesWorld(
       0,
       1,
     );
-    oceanMat.color.setHex(0x030c18).lerp(new THREE.Color(0x0284c7), oceanDay);
+    oceanMat.color.setHex(0x030c18).lerp(_oceanDayColor, oceanDay);
     oceanMat.metalness = 0.14 + 0.18 * oceanDay;
 
     // Animate Ships, Submarines, Dolphins, Whales, Turtles & Schooling Fish!
@@ -862,13 +1037,14 @@ export function buildIndiaStatesWorld(
     }
 
     // Stream current + immediate adjacent states using compact WORLD_CONFIG.streamRadius
-    const wanted = new Set<string>();
+    _wantedSet.clear();
     for (const st of INDIAN_STATES) {
       if (st.id === 'jk') continue;
       if (Math.abs(st.centerX - playerX) <= WORLD_CONFIG.streamRadius) {
-        wanted.add(st.id);
+        _wantedSet.add(st.id);
       }
     }
+    const wanted = _wantedSet;
 
     let dirty = false;
     for (const [id, chunk] of chunks.entries()) {
@@ -908,7 +1084,7 @@ export function buildIndiaStatesWorld(
 
     // Animate full articulated walking/shopping/commuting/talking human crowds near the player!
     for (const cr of activeCrowds) {
-      cr.update(dt, elapsed, playerX, _playerZ, timeOfDay, playerSpeed);
+      cr.update(dt, elapsed, playerX, _playerZ, timeOfDay, playerSpeed, undefined, actorCullDistance);
     }
 
     // Animate moving garbage collection vans & street sweepers across Srinagar + active states!
@@ -936,7 +1112,11 @@ export function buildIndiaStatesWorld(
   return {
     group,
     obstacleBoxes,
+    obstacleObbs,
     enterableBuildings,
+    physicalDoors,
+    walkInShops,
+    travelTerminals,
     stateNpcs,
     crowdPeople,
     dialoguePairs,

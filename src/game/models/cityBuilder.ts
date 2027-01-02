@@ -2,8 +2,31 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CityLayout, EnterableBuildingData, JAMMU_STATION_X, LightingMood, RAIL_TRACK_Z, SRINAGAR_STATION_X } from '../cityLayout';
 import { OCEAN_START_Z } from '../indiaStates';
+import { OBB } from '../physics/deterministicPhysics';
 import { GameTextures } from '../textures';
+import { buildHingedDoorway, PhysicalDoorRef } from './hingedDoors';
 import { isHeroStreetBuilding } from './heroStreetKit';
+import {
+  buildWalkInShop,
+  createWalkInShopPool,
+  WalkInShopRef,
+} from './walkInShopBuilder';
+import { JAMMU_CITY_X } from '../cityLayout';
+import {
+  getAddressForBuildingKey,
+  getColonyAtPosition,
+  getColonyZonesForState,
+} from '../worldAddresses';
+import {
+  buildBuildingAddressPlaque,
+  buildColonyEntranceSign,
+} from './addressSignboards';
+import { getJkTerminalsForSubregion } from '../travelTypes';
+import {
+  buildWalkableTravelTerminal,
+  createTravelTerminalPool,
+  WalkableTerminalRef,
+} from './travelTerminals';
 
 export interface AnimatedAnimal {
   group: THREE.Group;
@@ -82,7 +105,11 @@ export interface BuiltCityRefs {
   chimneyTips: THREE.Vector3[];
   bobbingBoats: Array<{ group: THREE.Group; baseY: number; phase: number }>;
   obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  obstacleObbs: OBB[];
   enterableBuildings: EnterableBuildingData[];
+  physicalDoors: PhysicalDoorRef[];
+  walkInShops: WalkInShopRef[];
+  travelTerminals: WalkableTerminalRef[];
   animals: AnimatedAnimal[];
   pets: AnimatedPet[];
   birds: AnimatedBird[];
@@ -108,7 +135,15 @@ export function buildKashmirCity(
   const chimneyTips: THREE.Vector3[] = [];
   const bobbingBoats: Array<{ group: THREE.Group; baseY: number; phase: number }> = [];
   const obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  const obstacleObbs: OBB[] = [];
   const enterableBuildings: EnterableBuildingData[] = [];
+  const physicalDoors: PhysicalDoorRef[] = [];
+  const walkInShops: WalkInShopRef[] = [];
+  const travelTerminals: WalkableTerminalRef[] = [];
+  const shopPool = createWalkInShopPool(textures);
+  disposables.push(shopPool);
+  const terminalPool = createTravelTerminalPool();
+  disposables.push(terminalPool);
   const animals: AnimatedAnimal[] = [];
   const pets: AnimatedPet[] = [];
   const birds: AnimatedBird[] = [];
@@ -124,14 +159,6 @@ export function buildKashmirCity(
   const woodDarkMat = track(new THREE.MeshStandardMaterial({ color: 0x4b3628, roughness: 0.84 }));
   const woodCarvedMat = track(new THREE.MeshStandardMaterial({ color: 0x6e4f3a, roughness: 0.78 }));
   const brickMat = track(new THREE.MeshStandardMaterial({ color: 0x82473b, roughness: 0.9 }));
-  const doorGlowMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xd9a868,
-      emissive: 0xc27a2d,
-      emissiveIntensity: 0.24,
-      roughness: 0.55,
-    }),
-  );
   const windowMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xebd0a2,
@@ -152,33 +179,50 @@ export function buildKashmirCity(
     new THREE.MeshStandardMaterial({ color: 0x7b8187, map: textures.plasterMap, roughness: 0.86 }),
   );
 
-  // Helper to attach a glowing visible enterable doorway on the front (+Z) of any building
+  // Helper to attach threshold doorstep mat below a building facade doorway
   const addEntranceDoor = (
     parent: THREE.Group,
     doorLocalZ: number,
     doorW: number,
-    doorH: number,
-    plinthY = 0.45,
+    _doorH: number,
+    _plinthY = 0.45,
   ) => {
-    const frame = new THREE.Mesh(
-      track(new THREE.BoxGeometry(doorW + 0.36, doorH + 0.28, 0.24)),
-      woodDarkMat,
-    );
-    frame.position.set(0, plinthY + doorH * 0.5, doorLocalZ);
-    const inner = new THREE.Mesh(
-      track(new THREE.BoxGeometry(doorW, doorH, 0.14)),
-      doorGlowMat,
-    );
-    inner.position.set(0, plinthY + doorH * 0.5 - 0.04, doorLocalZ + 0.08);
     const mat = new THREE.Mesh(
       track(new THREE.BoxGeometry(doorW + 0.5, 0.08, 0.95)),
       brickMat,
     );
     mat.position.set(0, 0.04, doorLocalZ + 0.52);
-    parent.add(frame, inner, mat);
+    parent.add(mat);
   };
 
-  // Register door world coordinates given building center, rotation Y, and local door Z offset
+  const mountPlaqueLocal = (
+    parent: THREE.Object3D,
+    buildingKey: string,
+    fallbackNo: string,
+    lx: number,
+    ly: number,
+    lz: number,
+    worldX: number,
+    worldZ: number,
+    accentHex = '#fbbf24',
+    width = 1.05,
+    yaw = 0,
+  ) => {
+    const addr = getAddressForBuildingKey(buildingKey);
+    const col = getColonyAtPosition(worldX, worldZ);
+    const p = buildBuildingAddressPlaque(
+      shopPool.addressSignPool,
+      addr?.buildingNo ?? fallbackNo,
+      addr?.colony ?? col.name,
+      accentHex,
+      width,
+    );
+    p.position.set(lx, ly, lz);
+    p.rotation.y = yaw;
+    parent.add(p);
+  };
+
+  // Mount a real 3D physical hinged door with brass handle at a building facade (no teleport triggers!)
   const registerDoor = (
     id: string,
     name: string,
@@ -187,19 +231,28 @@ export function buildKashmirCity(
     bz: number,
     rot: number,
     localDoorZ: number,
-    totalFloors?: number,
+    doorW = 1.6,
+    doorH = 2.45,
+    baseY = 0.08,
+    style: 'glass_shop' | 'wood' = 'glass_shop',
   ) => {
     const sinR = Math.sin(rot);
     const cosR = Math.cos(rot);
-    enterableBuildings.push({
-      id,
-      name,
-      kind,
-      doorX: bx + sinR * localDoorZ,
-      doorZ: bz + cosR * localDoorZ,
-      doorYaw: rot,
-      totalFloors,
-    });
+    const facadeZ = localDoorZ;
+    const doorOut = buildHingedDoorway({
+      id: `city_${id}`,
+      label: `${name} Door`,
+      worldDoorX: bx + sinR * facadeZ,
+      worldDoorZ: bz + cosR * facadeZ,
+      buildingYaw: rot,
+      baseY,
+      openingWidth: doorW,
+      openingHeight: doorH,
+      style: style === 'wood' || kind === 'house' || kind === 'temple' || kind === 'mosque' || kind === 'church' || kind === 'gurudwara' || kind === 'school' || kind === 'university' || kind === 'library' || kind === 'zoo_lodge' || kind === 'barracks' ? 'wood' : 'glass_shop',
+      doubleLeaf: doorW >= 2.0,
+    }, shopPool.doorAssets);
+    group.add(doorOut.group);
+    physicalDoors.push(...doorOut.doors);
   };
 
   // 1) Kashmir Snow Valley (4,800 × 4,800, x: -2400..2400) — base strictly at y = -0.35!
@@ -239,6 +292,7 @@ export function buildKashmirCity(
   );
   const valley = new THREE.Mesh(valleyGeo, valleyMat);
   valley.receiveShadow = true;
+  valley.userData.noLodCull = true;
   group.add(valley);
 
   // 2) Foothills Transition Terrain (x: 900..1550) — stops cleanly at shoreline (z <= 545), never overlaps ocean!
@@ -254,6 +308,7 @@ export function buildKashmirCity(
   const foothills = new THREE.Mesh(foothillsGeo, foothillsMat);
   foothills.position.set(1225, -0.28, -530);
   foothills.receiveShadow = true;
+  foothills.userData.noLodCull = true;
   group.add(foothills);
 
   // 3) Sunny Snow-Free Jammu Plains (x: 1550..2650) — stops cleanly at shoreline (z <= 545)!
@@ -269,6 +324,7 @@ export function buildKashmirCity(
   const jammuGround = new THREE.Mesh(jammuGeo, jammuMat);
   jammuGround.position.set(2100, -0.22, -530);
   jammuGround.receiveShadow = true;
+  jammuGround.userData.noLodCull = true;
   group.add(jammuGround);
 
   // Grounded green hill ridges framing the compact Gulmarg-Jammu corridor (base tucked deep below ground!)
@@ -283,6 +339,7 @@ export function buildKashmirCity(
       const sy = 0.72 + ((hx % 3) * 0.2);
       hill.position.set(hx + (side === 1 ? 65 : -45), 60 * sy - 10, side * (260 + ((hx * 7) % 120)));
       hill.scale.set(1.1 + ((hx % 5) * 0.14), sy, 1.0);
+      hill.userData.lodCategory = 'TerrainLandmark';
       group.add(hill);
     }
   }
@@ -431,6 +488,7 @@ export function buildKashmirCity(
     }
 
     addEntranceDoor(hg, d * 0.5 + 0.06, 2.1, 2.6, 0.05);
+    mountPlaqueLocal(hg, `hotel_${idx}`, `Bldg #H${idx + 1}`, 2.15, 2.15, d * 0.5 + 0.06, h.x, h.z, '#fbbf24', 1.15);
     hg.position.set(h.x, 0, h.z);
     hg.rotation.y = h.rot;
     group.add(hg);
@@ -439,7 +497,7 @@ export function buildKashmirCity(
     const hx = isRot90 ? d * 0.55 : w * 0.52;
     const hz = isRot90 ? w * 0.52 : d * 0.55;
     obstacleBoxes.push({ minX: h.x - hx, maxX: h.x + hx, minZ: h.z - hz, maxZ: h.z + hz });
-    registerDoor(`hotel_${idx}`, h.name, h.signKey, h.x, h.z, h.rot, d * 0.5 + 2.0);
+    registerDoor(`hotel_${idx}`, h.name, h.signKey, h.x, h.z, h.rot, d * 0.5 + 0.14, 2.2, 2.65, 0.08, 'glass_shop');
   });
 
   // Kashmir Public School (Enterable!)
@@ -497,11 +555,12 @@ export function buildKashmirCity(
     sch.add(pole, flag);
 
     addEntranceDoor(sch, 5.15, 2.3, 2.8, 0.05);
+    mountPlaqueLocal(sch, 'school_main', 'Bldg #S1', 2.4, 2.2, 5.16, s.x, s.z, '#f97316', 1.18);
     sch.position.set(s.x, 0, s.z);
     sch.rotation.y = s.rot;
     group.add(sch);
     obstacleBoxes.push({ minX: s.x - 8.2, maxX: s.x + 8.2, minZ: s.z - 4.4, maxZ: s.z + 5.2 });
-    registerDoor('school_main', s.name, 'school', s.x, s.z, s.rot, 6.8);
+    registerDoor('school_main', s.name, 'school', s.x, s.z, s.rot, 5.22, 2.3, 2.75, 0.08, 'wood');
   }
 
   // BIG KASHMIR CENTRAL HOSPITAL (Multi-wing, Helipad, Red Cross Emblem, Enterable!)
@@ -570,10 +629,11 @@ export function buildKashmirCity(
     hg.add(pad);
 
     addEntranceDoor(hg, 8.1, 3.6, 3.2, 0.05);
+    mountPlaqueLocal(hg, 'hospital_main', 'Med Block 1', 3.4, 2.2, 8.15, hp.x, hp.z, '#ef4444', 1.25);
     hg.position.set(hp.x, 0, hp.z);
     group.add(hg);
     obstacleBoxes.push({ minX: hp.x - 28, maxX: hp.x + 28, minZ: hp.z - 8.5, maxZ: hp.z + 8.5 });
-    registerDoor('hospital_main', hp.name, 'hospital', hp.x, hp.z, 0, 11.2);
+    registerDoor('hospital_main', hp.name, 'hospital', hp.x, hp.z, 0, 8.18, 3.0, 2.9, 0.08, 'glass_shop');
   }
 
   // BIG MULTI-ACRE KASHMIR GRAND UNIVERSITY (Domed Rotunda, Clock Tower, 4 Wings, Sports Field, Quad, Enterable!)
@@ -675,13 +735,14 @@ export function buildKashmirCity(
     }
 
     addEntranceDoor(ug, -2.95, 4.2, 3.8, 0.05);
+    mountPlaqueLocal(ug, 'university_main', 'Bldg #U1', 3.2, 2.3, -2.85, un.x, un.z, '#818cf8', 1.25);
     ug.position.set(un.x, 0, un.z);
     group.add(ug);
     obstacleBoxes.push({ minX: un.x - 54, maxX: un.x + 54, minZ: un.z - 25, maxZ: un.z - 2.6 });
     obstacleBoxes.push({ minX: un.x - 75, maxX: un.x - 53, minZ: un.z, maxZ: un.z + 36 });
     obstacleBoxes.push({ minX: un.x + 53, maxX: un.x + 75, minZ: un.z, maxZ: un.z + 36 });
-    registerDoor('university_main', un.name, 'university', un.x, un.z, 0, 1.4);
-    registerDoor('central_library', 'Central Grand Library', 'library', un.x - 64, un.z + 18, Math.PI / 2, 12.2);
+    registerDoor('university_main', un.name, 'university', un.x, un.z, 0, -2.85, 3.0, 2.95, 0.08, 'wood');
+    registerDoor('central_library', 'Central Grand Library', 'library', un.x - 64, un.z + 18, Math.PI / 2, 11.15, 2.4, 2.75, 0.08, 'wood');
   }
 
   // KASHMIR ALPINE WILDLIFE ZOO (Gate, Visitor Lodge, Fenced Habitats & Animated 3D Animals!)
@@ -723,10 +784,11 @@ export function buildKashmirCity(
     lRoof.position.y = 6.2;
     lodge.add(lBody, lRoof);
     addEntranceDoor(lodge, 3.65, 2.4, 2.6, 0.05);
+    mountPlaqueLocal(lodge, 'zoo_lodge', 'Zoo Gate 1', 2.4, 2.1, 3.66, zoo.lodgeX, zoo.lodgeZ, '#4ade80', 1.15);
     lodge.position.set(zoo.lodgeX, 0, zoo.lodgeZ);
     zg.add(lodge);
     obstacleBoxes.push({ minX: zoo.lodgeX - 6.2, maxX: zoo.lodgeX + 6.2, minZ: zoo.lodgeZ - 3.8, maxZ: zoo.lodgeZ + 3.8 });
-    registerDoor('zoo_lodge', 'Zoo Visitor Center', 'zoo_lodge', zoo.lodgeX, zoo.lodgeZ, 0, 5.2);
+    registerDoor('zoo_lodge', 'Zoo Visitor Center', 'zoo_lodge', zoo.lodgeX, zoo.lodgeZ, 0, 3.72, 2.2, 2.5, 0.08, 'wood');
 
     // Build fenced enclosures & spawn animated 3D animals!
     const fenceMat = track(new THREE.MeshStandardMaterial({ color: 0x5c4230, roughness: 0.85 }));
@@ -875,11 +937,12 @@ export function buildKashmirCity(
       bRoof.position.y = 6.8;
       bg.add(bBody, bRoof);
       addEntranceDoor(bg, 5.05, 2.4, 2.6, 0.05);
+      mountPlaqueLocal(bg, bk.id, 'Camp Block', 2.6, 2.1, 5.08, bk.x, bk.z, '#84cc16', 1.1);
       bg.position.set(bk.x, 0, bk.z);
       bg.rotation.y = bk.rot;
       mg.add(bg);
       obstacleBoxes.push({ minX: bk.x - 11.2, maxX: bk.x + 11.2, minZ: bk.z - 5.2, maxZ: bk.z + 5.2 });
-      registerDoor(bk.id, bk.name, 'barracks', bk.x, bk.z, bk.rot, 6.8);
+      registerDoor(bk.id, bk.name, 'barracks', bk.x, bk.z, bk.rot, 5.14, 2.2, 2.55, 0.08, 'wood');
     }
 
     group.add(mg);
@@ -1007,6 +1070,8 @@ export function buildKashmirCity(
       bBoard.position.set(0, 5.6, tw.d * 0.5 + 0.16);
       tg.add(bBoard);
 
+      const skyKey = `sky_${tw.name.toLowerCase().replace(/\s+/g, '_')}`;
+      mountPlaqueLocal(tg, skyKey, `${tw.floors}F Tower`, Math.min(tw.w * 0.36, 3.2), 2.35, tw.d * 0.5 + 0.08, tw.x, tw.z, '#38bdf8', 1.2);
       tg.position.set(tw.x, 0, tw.z);
       group.add(tg);
       obstacleBoxes.push({
@@ -1022,8 +1087,11 @@ export function buildKashmirCity(
         tw.x,
         tw.z,
         0,
-        tw.d * 0.5 + 2.2,
-        tw.floors,
+        tw.d * 0.5 + 0.14,
+        3.0,
+        3.0,
+        0.08,
+        'glass_shop',
       );
     }
   }
@@ -1064,7 +1132,7 @@ export function buildKashmirCity(
         }
         addEntranceDoor(sg, 9.05, 3.0, 3.2, 0.05);
         obstacleBoxes.push({ minX: site.x - 11.5, maxX: site.x + 11.5, minZ: site.z - 9.5, maxZ: site.z + 9.5 });
-        registerDoor(site.id, site.name, 'temple', site.x, site.z, site.rot, 10.8);
+        registerDoor(site.id, site.name, 'temple', site.x, site.z, site.rot, 9.12, 2.6, 2.8, 0.08, 'wood');
       } else if (site.kind === 'mosque') {
         const base = new THREE.Mesh(track(new THREE.BoxGeometry(24, 8.2, 19)), marbleMat);
         base.position.y = 4.1;
@@ -1084,7 +1152,7 @@ export function buildKashmirCity(
         }
         addEntranceDoor(sg, 9.55, 3.2, 3.4, 0.05);
         obstacleBoxes.push({ minX: site.x - 12.5, maxX: site.x + 12.5, minZ: site.z - 10, maxZ: site.z + 10 });
-        registerDoor(site.id, site.name, 'mosque', site.x, site.z, site.rot, 11.4);
+        registerDoor(site.id, site.name, 'mosque', site.x, site.z, site.rot, 9.62, 2.6, 2.9, 0.08, 'wood');
       } else if (site.kind === 'church') {
         const nave = new THREE.Mesh(track(new THREE.BoxGeometry(16, 9.2, 22)), marbleMat);
         nave.position.y = 4.6;
@@ -1110,7 +1178,7 @@ export function buildKashmirCity(
           minZ: site.z - (isRot90 ? 8.5 : 11.5),
           maxZ: site.z + (isRot90 ? 8.5 : 11.5),
         });
-        registerDoor(site.id, site.name, 'church', site.x, site.z, site.rot, 12.8);
+        registerDoor(site.id, site.name, 'church', site.x, site.z, site.rot, 11.12, 2.5, 2.9, 0.08, 'wood');
       } else if (site.kind === 'gurudwara') {
         const base = new THREE.Mesh(track(new THREE.BoxGeometry(22, 8.5, 20)), marbleMat);
         base.position.y = 4.25;
@@ -1132,7 +1200,7 @@ export function buildKashmirCity(
           minZ: site.z - (isRot90 ? 11.5 : 10.5),
           maxZ: site.z + (isRot90 ? 11.5 : 10.5),
         });
-        registerDoor(site.id, site.name, 'gurudwara', site.x, site.z, site.rot, 11.8);
+        registerDoor(site.id, site.name, 'gurudwara', site.x, site.z, site.rot, 10.12, 2.6, 2.9, 0.08, 'wood');
       }
 
       // Signboard above shrine yard edge
@@ -1160,6 +1228,8 @@ export function buildKashmirCity(
       sBoard.position.set(0, 6.2, site.kind === 'church' ? 11.2 : 9.8);
       sg.add(sBoard);
 
+      const frontDoorZ = site.kind === 'temple' ? 9.1 : site.kind === 'mosque' ? 9.6 : site.kind === 'church' ? 11.1 : 10.1;
+      mountPlaqueLocal(sg, site.id, 'Heritage Site', 3.0, 2.25, frontDoorZ, site.x, site.z, '#fbbf24', 1.15);
       sg.position.set(site.x, 0, site.z);
       sg.rotation.y = site.rot;
       group.add(sg);
@@ -1211,11 +1281,12 @@ export function buildKashmirCity(
       bg.add(sign, coin);
 
       addEntranceDoor(bg, 7.05, 3.2, 3.2, 0.05);
+      mountPlaqueLocal(bg, bk.id, 'Bank Branch', 3.1, 2.25, 7.08, bk.x, bk.z, '#14b8a6', 1.18);
       bg.position.set(bk.x, 0, bk.z);
       bg.rotation.y = bk.rot;
       group.add(bg);
       obstacleBoxes.push({ minX: bk.x - 11.5, maxX: bk.x + 11.5, minZ: bk.z - 7.5, maxZ: bk.z + 7.5 });
-      registerDoor(bk.id, bk.name, 'bank', bk.x, bk.z, bk.rot, 9.2);
+      registerDoor(bk.id, bk.name, 'bank', bk.x, bk.z, bk.rot, 7.14, 2.8, 2.9, 0.08, 'glass_shop');
     }
   }
 
@@ -1254,57 +1325,38 @@ export function buildKashmirCity(
     sleepers.computeBoundingSphere();
     group.add(sleepers);
 
-    const stWall = track(new THREE.MeshStandardMaterial({ color: 0xeee6d8, roughness: 0.65 }));
-    const stRoof = track(new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.55 }));
-    const stAccent = track(new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.5 }));
-
     for (const st of layout.railwayStations) {
-      const stg = new THREE.Group();
-      // Main grand terminal hall
-      const hall = new THREE.Mesh(track(new THREE.BoxGeometry(44, 10.5, 18)), stWall);
-      hall.position.set(0, 5.25, -4);
-      const dome = new THREE.Mesh(track(new THREE.SphereGeometry(7.2, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5)), stRoof);
-      dome.position.set(0, 10.5, -4);
-      // Long passenger platform alongside tracks!
-      const platform = new THREE.Mesh(track(new THREE.BoxGeometry(74, 0.85, 12)), stoneMat);
-      platform.position.set(0, 0.42, 14);
-      const canopy = new THREE.Mesh(track(new THREE.BoxGeometry(68, 0.45, 9.5)), stRoof);
-      canopy.position.set(0, 5.2, 14);
-      for (const px of [-28, -14, 0, 14, 28]) {
-        const pillar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.28, 0.32, 5.0, 8)), stAccent);
-        pillar.position.set(px, 2.7, 14);
-        stg.add(pillar);
-      }
-      // Crisp Station Signboard
-      const stCanvas = document.createElement('canvas');
-      stCanvas.width = 512;
-      stCanvas.height = 128;
-      const stc = stCanvas.getContext('2d')!;
-      stc.fillStyle = '#facc15';
-      stc.fillRect(0, 0, 512, 128);
-      stc.strokeStyle = '#1e293b';
-      stc.lineWidth = 8;
-      stc.strokeRect(8, 8, 496, 112);
-      stc.fillStyle = '#1e293b';
-      stc.font = 'bold 36px sans-serif';
-      stc.textAlign = 'center';
-      stc.textBaseline = 'middle';
-      stc.fillText(st.name.toUpperCase(), 256, 48);
-      stc.font = 'bold 24px sans-serif';
-      stc.fillText('PRESS E TO RIDE EXPRESS TRAIN', 256, 94);
-      const stTex = new THREE.CanvasTexture(stCanvas);
-      stTex.colorSpace = THREE.SRGBColorSpace;
-      disposables.push(stTex);
-      const stSign = new THREE.Mesh(track(new THREE.BoxGeometry(16, 3.2, 0.28)), track(new THREE.MeshStandardMaterial({ map: stTex, roughness: 0.45 })));
-      stSign.position.set(0, 8.8, 5.2);
+      const subX = st.id.includes('jammu') ? layout.jammuCity.cx : 0;
+      const hubSpec = getJkTerminalsForSubregion(subX).station;
+      const built = buildWalkableTravelTerminal(
+        hubSpec,
+        terminalPool,
+        obstacleBoxes,
+        obstacleObbs,
+        physicalDoors,
+        true,
+      );
+      group.add(built.group);
+      travelTerminals.push(built.terminal);
+    }
+  }
 
-      stg.add(hall, dome, platform, canopy, stSign);
-      addEntranceDoor(stg, 5.05, 4.0, 3.6, 0.05);
-      stg.position.set(st.x, 0, st.z);
-      stg.rotation.y = st.rot;
-      group.add(stg);
-      obstacleBoxes.push({ minX: st.x - 22.5, maxX: st.x + 22.5, minZ: st.z - 13.5, maxZ: st.z + 4.5 });
-      registerDoor(st.id, st.name, 'station', st.x, st.z, st.rot, 8.2);
+  // =========================================================================
+  // SRINAGAR & JAMMU ISBT INTERSTATE BUS STANDS (Walkable Hinged Terminals!)
+  // =========================================================================
+  {
+    for (const subX of [0, layout.jammuCity.cx]) {
+      const busSpec = getJkTerminalsForSubregion(subX).bus_stand;
+      const builtBus = buildWalkableTravelTerminal(
+        busSpec,
+        terminalPool,
+        obstacleBoxes,
+        obstacleObbs,
+        physicalDoors,
+        true,
+      );
+      group.add(builtBus.group);
+      travelTerminals.push(builtBus.terminal);
     }
   }
 
@@ -1373,48 +1425,19 @@ export function buildKashmirCity(
         }
       }
 
-      // Grand Glass Airport Terminal Building (Enterable!)
-      const term = new THREE.Group();
-      const hall = new THREE.Mesh(track(new THREE.BoxGeometry(64, 11, 22)), termGlass);
-      hall.position.y = 5.5;
-      const roof = new THREE.Mesh(track(new THREE.BoxGeometry(68, 1.6, 26)), termRoofMat);
-      roof.position.y = 11.4;
-      const aCanvas = document.createElement('canvas');
-      aCanvas.width = 512;
-      aCanvas.height = 128;
-      const ac = aCanvas.getContext('2d')!;
-      ac.fillStyle = '#0c4a6e';
-      ac.fillRect(0, 0, 512, 128);
-      ac.strokeStyle = '#38bdf8';
-      ac.lineWidth = 8;
-      ac.strokeRect(8, 8, 496, 112);
-      ac.fillStyle = '#ffffff';
-      ac.font = 'bold 34px sans-serif';
-      ac.textAlign = 'center';
-      ac.textBaseline = 'middle';
-      ac.fillText(ap.name.toUpperCase(), 256, 48);
-      ac.font = 'bold 24px sans-serif';
-      ac.fillStyle = '#fde047';
-      ac.fillText('DEPARTURES · ARRIVALS', 256, 94);
-      const aTex = new THREE.CanvasTexture(aCanvas);
-      aTex.colorSpace = THREE.SRGBColorSpace;
-      disposables.push(aTex);
-      const aSign = new THREE.Mesh(
-        track(new THREE.BoxGeometry(20, 4.0, 0.3)),
-        track(new THREE.MeshStandardMaterial({ map: aTex, roughness: 0.35 })),
+      // Walkable Glass Airport Terminal Building (Check-In Counter, Lounge Bench, Hinged Doors!)
+      const subX = ap.noSnow ? layout.jammuCity.cx : 0;
+      const apSpec = getJkTerminalsForSubregion(subX).airport;
+      const builtAp = buildWalkableTravelTerminal(
+        apSpec,
+        terminalPool,
+        obstacleBoxes,
+        obstacleObbs,
+        physicalDoors,
+        true,
       );
-      aSign.position.set(0, 9.2, -11.3);
-      const aSignF = aSign.clone();
-      aSignF.position.set(0, 9.2, 11.3);
-      term.add(hall, roof, aSign, aSignF);
-      // Terminal front door facing the airport road (-Z)
-      const doorFrame = new THREE.Mesh(track(new THREE.BoxGeometry(4.4, 4.0, 0.3)), termRoofMat);
-      doorFrame.position.set(0, 2.0, -11.1);
-      const doorInner = new THREE.Mesh(track(new THREE.BoxGeometry(3.8, 3.6, 0.2)), doorGlowMat);
-      doorInner.position.set(0, 1.8, -11.15);
-      term.add(doorFrame, doorInner);
-      term.position.set(ap.terminalX, 0, ap.terminalZ);
-      ag.add(term);
+      ag.add(builtAp.group);
+      travelTerminals.push(builtAp.terminal);
 
       // Tall ATC Control Tower
       const atcBase = new THREE.Mesh(track(new THREE.CylinderGeometry(3.2, 4.4, 34, 12)), track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.55 })));
@@ -1425,12 +1448,12 @@ export function buildKashmirCity(
       atcCap.position.set(ap.terminalX + 54, 39.2, ap.terminalZ + 4);
       ag.add(atcBase, atcCab, atcCap);
 
-      // 2 Parked commercial airliners on the apron
+      // Static commercial airliners parked on outer wing apron (clear of boarding bay)
       const parked1 = makeJet();
-      parked1.position.set(ap.cx - 48, 0, ap.cz - 34);
+      parked1.position.set(ap.cx - 88, 0, ap.cz - 34);
       parked1.rotation.y = Math.PI * 0.12;
       const parked2 = makeJet();
-      parked2.position.set(ap.cx + 42, 0, ap.cz - 36);
+      parked2.position.set(ap.cx + 88, 0, ap.cz - 36);
       parked2.rotation.y = -Math.PI * 0.08;
       ag.add(parked1, parked2);
 
@@ -1449,8 +1472,6 @@ export function buildKashmirCity(
       });
 
       group.add(ag);
-      obstacleBoxes.push({ minX: ap.terminalX - 32.5, maxX: ap.terminalX + 32.5, minZ: ap.terminalZ - 11.5, maxZ: ap.terminalZ + 11.5 });
-      registerDoor(ap.id, ap.name, 'airport', ap.terminalX, ap.terminalZ, Math.PI, 12.8);
     }
   }
 
@@ -1498,11 +1519,12 @@ export function buildKashmirCity(
 
     sg.add(lot, body, roof, neon, sBoard);
     addEntranceDoor(sg, 10.05, 3.8, 3.4, 0.05);
+    mountPlaqueLocal(sg, sr.id, 'Showroom #1', 3.6, 2.3, 10.08, sr.x, sr.z, '#e11d48', 1.2);
     sg.position.set(sr.x, 0, sr.z);
     sg.rotation.y = sr.rot;
     group.add(sg);
     obstacleBoxes.push({ minX: sr.x - 17.5, maxX: sr.x + 17.5, minZ: sr.z - 10.5, maxZ: sr.z + 10.5 });
-    registerDoor(sr.id, sr.name, 'showroom', sr.x, sr.z, sr.rot, 12.2);
+    registerDoor(sr.id, sr.name, 'showroom', sr.x, sr.z, sr.rot, 10.14, 3.2, 3.0, 0.08, 'glass_shop');
   }
 
   // =========================================================================
@@ -1621,10 +1643,11 @@ export function buildKashmirCity(
     cRoof.position.y = 6.5;
     club.add(cBody, cRoof);
     addEntranceDoor(club, -6.05, 3.0, 2.8, 0.05);
+    mountPlaqueLocal(club, scData.id, 'Clubhouse #1', -2.8, 2.15, -6.06, scData.clubhouseX, scData.clubhouseZ, '#22c55e', 1.15, Math.PI);
     club.position.set(scData.clubhouseX, 0, scData.clubhouseZ);
     cg.add(club);
     obstacleBoxes.push({ minX: scData.clubhouseX - 12.5, maxX: scData.clubhouseX + 12.5, minZ: scData.clubhouseZ - 6.5, maxZ: scData.clubhouseZ + 6.5 });
-    registerDoor(scData.id, scData.name, 'sports_club', scData.clubhouseX, scData.clubhouseZ, Math.PI, 8.2);
+    registerDoor(scData.id, scData.name, 'sports_club', scData.clubhouseX, scData.clubhouseZ, Math.PI, 6.14, 2.6, 2.7, 0.08, 'glass_shop');
     group.add(cg);
   }
 
@@ -1669,11 +1692,12 @@ export function buildKashmirCity(
 
     gg.add(body, glassFront, band, gSign);
     addEntranceDoor(gg, 6.55, 2.8, 2.8, 0.05);
+    mountPlaqueLocal(gg, gm.id, 'Fitness Gym', 2.8, 2.2, 6.58, gm.x, gm.z, '#f97316', 1.15);
     gg.position.set(gm.x, 0, gm.z);
     gg.rotation.y = gm.rot;
     group.add(gg);
     obstacleBoxes.push({ minX: gm.x - 10.5, maxX: gm.x + 10.5, minZ: gm.z - 7.0, maxZ: gm.z + 7.0 });
-    registerDoor(gm.id, gm.name, 'gym', gm.x, gm.z, gm.rot, 8.8);
+    registerDoor(gm.id, gm.name, 'gym', gm.x, gm.z, gm.rot, 6.64, 2.6, 2.75, 0.08, 'glass_shop');
   }
 
   // =========================================================================
@@ -1954,7 +1978,6 @@ export function buildKashmirCity(
   const gableRoofGeo = track(new THREE.ConeGeometry(0.76, 1.0, 4));
   gableRoofGeo.rotateY(Math.PI / 4);
   const winBoxGeo = track(new THREE.BoxGeometry(0.76, 0.72, 0.08));
-  const awningPalette = [0xa83b32, 0x2d6a5c, 0xc7892e, 0x455a7d];
   const wallMatCache = new Map<number, THREE.MeshStandardMaterial>();
   const roofMatCache = new Map<number, THREE.MeshStandardMaterial>();
 
@@ -1975,7 +1998,64 @@ export function buildKashmirCity(
     return m;
   };
 
+  const getCityShopDims = (shopKind: string, isStreetFront: boolean): { w: number; d: number; h: number; accentHex: number } => {
+    const depthAdj = isStreetFront ? -1.0 : 0;
+    switch (shopKind) {
+      case 'mechanic_shop':
+        return { w: 14.5, d: 11.4 + depthAdj, h: 5.2, accentHex: 0xea580c };
+      case 'restaurant':
+        return { w: 14.5, d: 11.4 + depthAdj, h: 5.0, accentHex: 0xd97706 };
+      case 'vegetable_shop':
+        return { w: 13.5, d: 11.0 + depthAdj, h: 4.8, accentHex: 0x16a34a };
+      case 'bakery':
+        return { w: 13.0, d: 10.8 + depthAdj, h: 4.8, accentHex: 0xd97706 };
+      case 'pharmacy':
+        return { w: 13.5, d: 11.0 + depthAdj, h: 4.8, accentHex: 0x10b981 };
+      case 'hardware_store':
+        return { w: 14.0, d: 11.2 + depthAdj, h: 5.0, accentHex: 0xea580c };
+      case 'clothing_store':
+        return { w: 14.0, d: 11.2 + depthAdj, h: 5.0, accentHex: 0xdb2777 };
+      case 'grocery_store':
+      default:
+        return { w: 13.5, d: 10.8 + depthAdj, h: 4.8, accentHex: 0x15803d };
+    }
+  };
+
   layout.buildings.forEach((b, idx) => {
+    // All retail shops across Srinagar, Jammu & highways become 2x–3x larger full walk-in interiors with shopkeepers & shelves!
+    if (b.isShop) {
+      const sKind = b.shopKind ?? 'grocery_store';
+      const isStreetFront = Math.abs(b.z) < 20;
+      const dims = getCityShopDims(sKind, isStreetFront);
+      const built = buildWalkInShop(
+        {
+          id: `city_shop_${idx}`,
+          name: b.name,
+          shopKind: sKind,
+          x: b.x,
+          z: b.z,
+          yaw: b.rot,
+          width: dims.w,
+          depth: dims.d,
+          height: dims.h,
+          wallHex: b.color,
+          roofHex: b.roofColor,
+          accentHex: dims.accentHex,
+          hasSnow: !b.noSnow,
+          spawnShopkeeper: true,
+          seedIndex: idx,
+        },
+        shopPool,
+        textures,
+        obstacleBoxes,
+        obstacleObbs,
+      );
+      group.add(built.group);
+      walkInShops.push(built.shopRef);
+      physicalDoors.push(...built.doors);
+      return;
+    }
+
     const s = b.scale;
     const w = 4.5 * s;
     const d = 3.8 * s;
@@ -1989,150 +2069,132 @@ export function buildKashmirCity(
       plinth.position.y = 0.22;
       bg.add(plinth);
 
-    const body = new THREE.Mesh(unitBoxGeo, getWallMat(b.color));
-    body.scale.set(w, h, d);
-    body.position.y = 0.45 + h * 0.5;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    bg.add(body);
+      const body = new THREE.Mesh(unitBoxGeo, getWallMat(b.color));
+      body.scale.set(w, h, d);
+      body.position.y = 0.45 + h * 0.5;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      bg.add(body);
 
-    const roof = new THREE.Mesh(gableRoofGeo, getRoofMat(b.roofColor));
-    roof.scale.set(w * 1.12, 2.2 * s, d * 1.12);
-    roof.position.y = 0.45 + h + 1.05 * s;
-    roof.castShadow = true;
-    bg.add(roof);
+      const roof = new THREE.Mesh(gableRoofGeo, getRoofMat(b.roofColor));
+      roof.scale.set(w * 1.12, 2.2 * s, d * 1.12);
+      roof.position.y = 0.45 + h + 1.05 * s;
+      roof.castShadow = true;
+      bg.add(roof);
 
-    if (!b.noSnow) {
-      const sCap = new THREE.Mesh(gableRoofGeo, snowCapMat);
-      sCap.scale.set(w * 1.04, 1.35 * s, d * 1.04);
-      sCap.position.y = 0.45 + h + 1.52 * s;
-      bg.add(sCap);
-    }
-
-    if (b.isShop) {
-      const sKind = b.shopKind ?? 'shop';
-      const awColor =
-        sKind === 'vegetable_shop'
-          ? 0x2d7a46
-          : sKind === 'mechanic_shop'
-            ? 0x3b4e63
-            : sKind === 'restaurant'
-              ? 0xb43b2f
-              : awningPalette[idx % awningPalette.length];
-      const aw = new THREE.Mesh(unitBoxGeo, track(new THREE.MeshStandardMaterial({ color: awColor, roughness: 0.78 })));
-      aw.scale.set(w * 0.9, 0.16, 1.35);
-      aw.position.set(0, 2.38, d * 0.5 + 0.58);
-      aw.rotation.x = 0.24;
-      bg.add(aw);
-
-      // Distinct crisp storefront signboard + outdoor realistic props!
-      if (sKind === 'vegetable_shop') {
-        const sBoard = new THREE.Mesh(
-          track(new THREE.BoxGeometry(w * 0.82, 0.92, 0.14)),
-          track(new THREE.MeshStandardMaterial({ map: textures.vegShopSignMap, roughness: 0.42 })),
-        );
-        sBoard.position.set(0, 3.05, d * 0.5 + 0.12);
-        bg.add(sBoard);
-        const vegCols = [0xe85a32, 0x389c45, 0xf2b738, 0x9c3d72];
-        for (let ci = 0; ci < 4; ci++) {
-          const crate = new THREE.Mesh(unitBoxGeo, woodDarkMat);
-          crate.scale.set(0.68, 0.42, 0.55);
-          crate.position.set(-1.35 + ci * 0.9, 0.26, d * 0.5 + 1.05);
-          const mound = new THREE.Mesh(unitBoxGeo, track(new THREE.MeshStandardMaterial({ color: vegCols[ci], roughness: 0.8 })));
-          mound.scale.set(0.58, 0.24, 0.44);
-          mound.position.set(-1.35 + ci * 0.9, 0.52, d * 0.5 + 1.05);
-          bg.add(crate, mound);
-        }
-      } else if (sKind === 'mechanic_shop') {
-        const sBoard = new THREE.Mesh(
-          track(new THREE.BoxGeometry(w * 0.82, 0.92, 0.14)),
-          track(new THREE.MeshStandardMaterial({ map: textures.mechanicSignMap, roughness: 0.42 })),
-        );
-        sBoard.position.set(0, 3.05, d * 0.5 + 0.12);
-        bg.add(sBoard);
-        const tireMat = track(new THREE.MeshStandardMaterial({ color: 0x1d2226, roughness: 0.95 }));
-        for (let ti = 0; ti < 3; ti++) {
-          const tire = new THREE.Mesh(track(new THREE.TorusGeometry(0.32, 0.12, 6, 12)), tireMat);
-          tire.rotation.x = Math.PI / 2;
-          tire.position.set(-w * 0.34, 0.16 + ti * 0.22, d * 0.5 + 1.05);
-          bg.add(tire);
-        }
-        const redChest = new THREE.Mesh(unitBoxGeo, track(new THREE.MeshStandardMaterial({ color: 0xc22b2b, roughness: 0.5 })));
-        redChest.scale.set(0.95, 0.82, 0.55);
-        redChest.position.set(w * 0.32, 0.45, d * 0.5 + 1.05);
-        bg.add(redChest);
-      } else if (sKind === 'restaurant') {
-        const isDhaba = b.name.toLowerCase().includes('dhaba');
-        const sBoard = new THREE.Mesh(
-          track(new THREE.BoxGeometry(w * 0.86, 0.98, 0.14)),
-          track(new THREE.MeshStandardMaterial({ map: isDhaba ? textures.dhabaSignMap : textures.restaurantSignMap, roughness: 0.42 })),
-        );
-        sBoard.position.set(0, 3.08, d * 0.5 + 0.12);
-        bg.add(sBoard);
-        // Outdoor patio table + umbrella!
-        const tbl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.55, 0.55, 0.08, 10)), woodCarvedMat);
-        tbl.position.set(w * 0.3, 0.72, d * 0.5 + 1.45);
-        const leg = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.1, 0.72, 6)), woodDarkMat);
-        leg.position.set(w * 0.3, 0.36, d * 0.5 + 1.45);
-        bg.add(tbl, leg);
+      if (!b.noSnow) {
+        const sCap = new THREE.Mesh(gableRoofGeo, snowCapMat);
+        sCap.scale.set(w * 1.04, 1.35 * s, d * 1.04);
+        sCap.position.y = 0.45 + h + 1.52 * s;
+        bg.add(sCap);
       }
-    }
 
-    for (let fl = 0; fl < b.stories; fl++) {
-      const fy = 1.6 + fl * (h / b.stories);
-      for (const fx of [-w * 0.28, w * 0.28]) {
-        const wf = new THREE.Mesh(winBoxGeo, windowMat);
-        wf.position.set(fx, fy, d * 0.5 + 0.04);
-        bg.add(wf);
-        const wb = new THREE.Mesh(winBoxGeo, windowMat);
-        wb.position.set(fx, fy, -d * 0.5 - 0.04);
-        bg.add(wb);
+      for (let fl = 0; fl < b.stories; fl++) {
+        const fy = 1.6 + fl * (h / b.stories);
+        for (const fx of [-w * 0.28, w * 0.28]) {
+          const wf = new THREE.Mesh(winBoxGeo, windowMat);
+          wf.position.set(fx, fy, d * 0.5 + 0.04);
+          bg.add(wf);
+          const wb = new THREE.Mesh(winBoxGeo, windowMat);
+          wb.position.set(fx, fy, -d * 0.5 - 0.04);
+          bg.add(wb);
+        }
       }
-    }
 
-    addEntranceDoor(bg, d * 0.5 + 0.05, 1.18, 1.85, 0.05);
+      addEntranceDoor(bg, d * 0.5 + 0.05, 1.18, 1.85, 0.05);
 
-    // Realistic rooftop details: black water tank / parapet AC vent on every 3rd building
-    if (b.noSnow && idx % 3 === 0) {
-      const tank = new THREE.Mesh(
-        track(new THREE.CylinderGeometry(0.42, 0.42, 0.85, 10)),
-        track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 })),
-      );
-      tank.position.set(w * 0.24, 0.45 + h + 0.85, -d * 0.22);
-      bg.add(tank);
-    } else if (idx % 4 === 0) {
-      const acBox = new THREE.Mesh(
-        unitBoxGeo,
-        track(new THREE.MeshStandardMaterial({ color: 0xd1d5db, roughness: 0.55, metalness: 0.35 })),
-      );
-      acBox.scale.set(0.7, 0.5, 0.35);
-      acBox.position.set(-w * 0.32, 0.45 + h * 0.55, d * 0.5 + 0.16);
-      bg.add(acBox);
-    }
+      // Realistic rooftop details: black water tank / parapet AC vent on every 3rd building
+      if (b.noSnow && idx % 3 === 0) {
+        const tank = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(0.42, 0.42, 0.85, 10)),
+          track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 })),
+        );
+        tank.position.set(w * 0.24, 0.45 + h + 0.85, -d * 0.22);
+        bg.add(tank);
+      } else if (idx % 4 === 0) {
+        const acBox = new THREE.Mesh(
+          unitBoxGeo,
+          track(new THREE.MeshStandardMaterial({ color: 0xd1d5db, roughness: 0.55, metalness: 0.35 })),
+        );
+        acBox.scale.set(0.7, 0.5, 0.35);
+        acBox.position.set(-w * 0.32, 0.45 + h * 0.55, d * 0.5 + 0.16);
+        bg.add(acBox);
+      }
 
-    if (!b.noSnow && idx % 6 === 0) chimneyTips.push(new THREE.Vector3(b.x, 0.45 + h + 2.4 * s, b.z));
+      if (!b.noSnow && idx % 6 === 0) chimneyTips.push(new THREE.Vector3(b.x, 0.45 + h + 2.4 * s, b.z));
 
       bg.position.set(b.x, 0, b.z);
       bg.rotation.y = b.rot;
       group.add(bg);
     }
 
-    obstacleBoxes.push({
-      minX: b.x - w * 0.52,
-      maxX: b.x + w * 0.52,
-      minZ: b.z - d * 0.52,
-      maxZ: b.z + d * 0.52,
-    });
+    const sinR = Math.abs(Math.sin(b.rot));
+    const cosR = Math.abs(Math.cos(b.rot));
+    if (sinR > 0.03 && cosR > 0.03) {
+      obstacleObbs.push({ cx: b.x, cz: b.z, halfW: w * 0.52, halfD: d * 0.52, yaw: b.rot });
+    } else {
+      const hx = (w * cosR + d * sinR) * 0.52;
+      const hz = (w * sinR + d * cosR) * 0.52;
+      obstacleBoxes.push({
+        minX: b.x - hx,
+        maxX: b.x + hx,
+        minZ: b.z - hz,
+        maxZ: b.z + hz,
+      });
+    }
     registerDoor(
       `bld_${idx}`,
       b.name,
-      b.isShop ? (b.shopKind ?? 'shop') : 'house',
+      'house',
       b.x,
       b.z,
       b.rot,
-      d * 0.5 + 1.35,
+      d * 0.5 + 0.12,
+      1.15,
+      2.05,
+      0.08,
+      'wood',
     );
+    {
+      const plx = Math.min(w * 0.34, 1.35);
+      const plz = d * 0.5 + 0.1;
+      const wx = b.x + plx * cosR + plz * sinR;
+      const wz = b.z - plx * sinR + plz * cosR;
+      mountPlaqueLocal(group, `city_house_${idx}`, `House No. ${idx + 1}`, wx, 2.05, wz, b.x, b.z, '#38bdf8', 0.96, b.rot);
+    }
   });
+
+  // Roadside Green Colony & Sector Entrance Signboards across J&K
+  {
+    const colonySignSpots: Array<{ colonyId: string; x: number; z: number; yaw: number }> = [
+      { colonyId: 'jk_main_bazaar', x: -16, z: -56, yaw: 0 },
+      { colonyId: 'jk_sector_1', x: -42, z: -13, yaw: Math.PI * 0.5 },
+      { colonyId: 'jk_rajbagh_colony', x: -78, z: -14, yaw: Math.PI * 0.5 },
+      { colonyId: 'jk_dal_sector', x: 64, z: -14, yaw: -Math.PI * 0.5 },
+      { colonyId: 'jk_karan_nagar', x: -148, z: -72, yaw: 0 },
+      { colonyId: 'jk_hazratbal_campus', x: 215, z: -90, yaw: 0 },
+      { colonyId: 'jk_bemina_transit', x: -145, z: 138, yaw: 0 },
+      { colonyId: 'jk_nowgam_rail', x: 110, z: 158, yaw: 0 },
+      { colonyId: 'jk_gulmarg_colony', x: 840, z: -14, yaw: -Math.PI * 0.5 },
+      { colonyId: 'jk_raghunath_bazaar', x: JAMMU_CITY_X - 74, z: -14, yaw: Math.PI * 0.5 },
+      { colonyId: 'jk_gandhi_nagar_jammu', x: JAMMU_CITY_X + 68, z: 16, yaw: 0 },
+    ];
+    const jkZones = getColonyZonesForState('jk');
+    for (const spot of colonySignSpots) {
+      const col = jkZones.find((zDef) => zDef.id === spot.colonyId);
+      if (!col) continue;
+      const sign = buildColonyEntranceSign(
+        shopPool.addressSignPool,
+        col.name,
+        `${col.subCity} · ${col.shortName}`,
+        col.accentColor,
+      );
+      sign.position.set(spot.x, 0, spot.z);
+      sign.rotation.y = spot.yaw;
+      sign.userData.lodCategory = 'SmallClutter';
+      group.add(sign);
+    }
+  }
 
   // Moored Kashmiri Houseboats on Dal Lake
   layout.houseboats.forEach((hb, idx) => {
@@ -2162,6 +2224,7 @@ export function buildKashmirCity(
     boat.position.set(hb.x, 0.02, hb.z);
     boat.rotation.y = hb.rot ?? 0;
     boat.scale.setScalar(s);
+    boat.userData.lodCategory = 'Building';
     group.add(boat);
     bobbingBoats.push({ group: boat, baseY: 0.02, phase: idx * 1.3 });
   });
@@ -2178,6 +2241,7 @@ export function buildKashmirCity(
     sk.position.set(sh.x, 0.0, sh.z);
     sk.rotation.y = sh.rot ?? 0;
     sk.scale.setScalar(sh.scale ?? 1);
+    sk.userData.lodCategory = 'SmallClutter';
     group.add(sk);
     bobbingBoats.push({ group: sk, baseY: 0.0, phase: idx * 1.9 + 0.4 });
   });
@@ -2199,6 +2263,12 @@ export function buildKashmirCity(
     dummy.updateMatrix();
     poles.setMatrixAt(i, dummy.matrix);
     bulbs.setMatrixAt(i, dummy.matrix);
+    obstacleBoxes.push({
+      minX: layout.lamps[i].x - 0.25,
+      maxX: layout.lamps[i].x + 0.25,
+      minZ: layout.lamps[i].z - 0.25,
+      maxZ: layout.lamps[i].z + 0.25,
+    });
   }
   poles.computeBoundingSphere();
   bulbs.computeBoundingSphere();
@@ -2220,6 +2290,13 @@ export function buildKashmirCity(
     man.position.set(sm.x, 0, sm.z);
     man.scale.setScalar(sm.scale ?? 1);
     group.add(man);
+    const smRad = 0.54 * (sm.scale ?? 1);
+    obstacleBoxes.push({
+      minX: sm.x - smRad,
+      maxX: sm.x + smRad,
+      minZ: sm.z - smRad,
+      maxZ: sm.z + smRad,
+    });
   }
 
   // Dense Instanced Trees (Snow-capped in Kashmir, ZERO snow caps along Jammu Hwy & Jammu City!)
@@ -2331,14 +2408,63 @@ export function buildKashmirCity(
   c1.computeBoundingSphere();
   c2.computeBoundingSphere();
   caps.computeBoundingSphere();
+  trunks.castShadow = false;
+  c1.castShadow = false;
+  c2.castShadow = false;
+  caps.castShadow = false;
+  poles.castShadow = false;
+  bulbs.castShadow = false;
   group.add(trunks, c1, c2, caps);
+
+  // Freeze matrices on static city buildings/props (skip animated boats, animals, birds, planes, amusement, doors)
+  const dynamicRoots = new Set<THREE.Object3D>();
+  for (const b of bobbingBoats) dynamicRoots.add(b.group);
+  for (const a of animals) dynamicRoots.add(a.group);
+  for (const p of pets) dynamicRoots.add(p.group);
+  for (const bd of birds) dynamicRoots.add(bd.group);
+  for (const pl of airplanes) dynamicRoots.add(pl.group);
+  for (const sp of sportsPlayers) dynamicRoots.add(sp.group);
+  if (sportsBall) dynamicRoots.add(sportsBall);
+  dynamicRoots.add(amusementRefs.ferrisWheel);
+  for (const g of amusementRefs.ferrisGondolas) dynamicRoots.add(g);
+  dynamicRoots.add(amusementRefs.carousel);
+  dynamicRoots.add(amusementRefs.dropCarriage);
+  for (const d of physicalDoors) dynamicRoots.add(d.pivot);
+
+  const freezeStaticSubtree = (obj: THREE.Object3D, insideDynamic: boolean) => {
+    const isDyn = insideDynamic || dynamicRoots.has(obj);
+    obj.frustumCulled = true;
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = obj as THREE.Mesh;
+      if (m.geometry && !m.geometry.boundingSphere) {
+        m.geometry.computeBoundingSphere();
+      }
+      const r = m.geometry?.boundingSphere?.radius ?? 0;
+      if (r > 0 && r < 1.15) {
+        m.castShadow = false;
+      }
+    }
+    if (!isDyn) {
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+    }
+    const children = obj.children;
+    for (let i = 0; i < children.length; i++) {
+      freezeStaticSubtree(children[i], isDyn);
+    }
+  };
+  freezeStaticSubtree(group, false);
 
   return {
     group,
     chimneyTips,
     bobbingBoats,
     obstacleBoxes,
+    obstacleObbs,
     enterableBuildings,
+    physicalDoors,
+    walkInShops,
+    travelTerminals,
     animals,
     pets,
     birds,
@@ -2427,9 +2553,11 @@ function generateCityTrees(
     for (const st of layout.railwayStations) {
       if (Math.hypot(x - st.x, z - st.z) < 42) return true;
     }
-    // Exclude Srinagar & Jammu construction yards
+    // Exclude Srinagar & Jammu construction yards & Bus Stands
     if (Math.abs(x - 16) < 24 && Math.abs(z - 82) < 22) return true;
     if (Math.abs(x - (layout.jammuCity.cx + 205)) < 28 && Math.abs(z - 146) < 25) return true;
+    if (Math.hypot(x - 24, z - 152) < 26) return true;
+    if (Math.hypot(x - (layout.jammuCity.cx - 118), z - 152) < 26) return true;
     return false;
   };
 

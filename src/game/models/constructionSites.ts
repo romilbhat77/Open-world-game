@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { JAMMU_CITY_X } from '../cityLayout';
 import { INDIAN_STATES } from '../indiaStates';
 import { VehicleKind } from '../types';
+import { createPersonCharacter } from './vehicles';
 
 export type MaterialKind = 'bricks' | 'sand' | 'stones';
 
@@ -501,19 +502,10 @@ export function buildConstructionSitesSystem(
     zoneRing.position.set(bx, 0.14, bz);
     sg.add(zoneRing);
 
-    // Hard-hat construction worker NPC standing beside the site office
-    const worker = new THREE.Group();
-    worker.position.set(officeX + 4.4, 0.1, officeZ + 2.2);
-    const wLegs = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 0.78, 0.28)), pantMat);
-    wLegs.position.y = 0.39;
-    const wTorso = new THREE.Mesh(track(new THREE.BoxGeometry(0.5, 0.62, 0.3)), vestMat);
-    wTorso.position.y = 1.09;
-    const wHead = new THREE.Mesh(track(new THREE.SphereGeometry(0.2, 10, 8)), skinMat);
-    wHead.position.y = 1.58;
-    const wHelm = new THREE.Mesh(track(new THREE.SphereGeometry(0.23, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55)), helmMat);
-    wHelm.position.y = 1.62;
-    worker.add(wLegs, wTorso, wHead, wHelm);
-    sg.add(worker);
+    // Real 3D Hard-hat construction worker NPC standing beside the site office
+    const workerRig = createPersonCharacter(0xd97706, 0xfacc15, null, false, false);
+    workerRig.root.position.set(officeX + 4.4, 0.04, officeZ + 2.2);
+    sg.add(workerRig.root);
 
     // 5 Visual Stages (0..4) for the buildable building at the center of this site!
     const stageGroups: THREE.Group[] = [];

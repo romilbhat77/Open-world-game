@@ -591,6 +591,29 @@ export class CozySynthAudio {
     honk(now + 0.22, 0.26);
   }
 
+  private lastSirenTime = -10;
+  public playPoliceSirenPulse(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastSirenTime < 1.35) return;
+    this.lastSirenTime = now;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.linearRampToValueAtTime(980, now + 0.45);
+    osc.frequency.linearRampToValueAtTime(640, now + 0.9);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.09, now + 0.08);
+    gain.gain.setValueAtTime(0.08, now + 0.78);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.98);
+  }
+
   private triggerBellNote(freq: number, startTime: number, volume: number, duration: number): void {
     if (!this.ctx || !this.masterGain) return;
     const osc = this.ctx.createOscillator();

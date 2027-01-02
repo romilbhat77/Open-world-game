@@ -9,6 +9,8 @@ export interface PerfMetrics {
   activeObstacles: number;
   activeChunks: number;
   simPopulation: number;
+  renderBackend: string;
+  physicsBackend: string;
 }
 
 /**
@@ -30,6 +32,8 @@ export class PerfTracker {
     activeObstacles: 0,
     activeChunks: 0,
     simPopulation: 440_000_000,
+    renderBackend: 'WebGL2',
+    physicsBackend: 'Rapier3D Initializing…',
   };
 
   public recordFrame(frameMs: number, physicsMs: number): void {
@@ -47,6 +51,8 @@ export class PerfTracker {
     activeObstacles: number,
     activeChunks: number,
     simPopulation: number,
+    renderBackend = 'WebGL2',
+    physicsBackend = 'Main Thread (Fallback)',
   ): PerfMetrics {
     if (nowMs - this.lastSampleTime >= 200) {
       this.lastSampleTime = nowMs;
@@ -60,6 +66,8 @@ export class PerfTracker {
       this.cachedMetrics.activeObstacles = activeObstacles;
       this.cachedMetrics.activeChunks = activeChunks;
       this.cachedMetrics.simPopulation = simPopulation;
+      this.cachedMetrics.renderBackend = renderBackend;
+      this.cachedMetrics.physicsBackend = physicsBackend;
     }
     return this.cachedMetrics;
   }

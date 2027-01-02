@@ -5,10 +5,14 @@ import {
   HudSnapshot,
 } from '../game/types';
 import {
+  computeRenderDistanceTiers,
   formatPopulationCompact,
-  QUALITY_PRESET_ORDER,
   QUALITY_PRESETS,
   QualityPresetId,
+  RENDER_DISTANCE_MAX,
+  RENDER_DISTANCE_MIN,
+  RENDER_DISTANCE_STEP,
+  UI_QUALITY_PRESET_ORDER,
 } from '../game/worldConfig';
 
 interface QualitySettingsModalProps {
@@ -16,6 +20,7 @@ interface QualitySettingsModalProps {
   open: boolean;
   onClose: () => void;
   onSetQuality: (preset: QualityPresetId) => void;
+  onSetRenderDistance: (distance: number) => void;
   onSetCameraMode: (mode: CameraViewMode) => void;
   onTogglePerfOverlay: () => void;
   onToggleTexelOverlay: () => void;
@@ -26,11 +31,13 @@ export function QualitySettingsModal({
   open,
   onClose,
   onSetQuality,
+  onSetRenderDistance,
   onSetCameraMode,
   onTogglePerfOverlay,
   onToggleTexelOverlay,
 }: QualitySettingsModalProps) {
   if (!open) return null;
+  const tiers = computeRenderDistanceTiers(snap.renderDistance);
 
   return (
     <div className="pointer-events-auto fixed top-1/2 left-1/2 z-40 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[#f4efe6]/20 bg-[#14202b] p-5 text-[#f4efe6] shadow-2xl">
@@ -51,13 +58,29 @@ export function QualitySettingsModal({
         </button>
       </div>
 
+      {/* Active Render & Physics Backends */}
+      <div className="mt-3 grid grid-cols-2 gap-2 text-[10px]">
+        <div className="rounded-lg border border-[#f4efe6]/10 bg-[#1b2b39] px-2.5 py-1.5">
+          <div className="text-[#9fb2c3]">Graphics API</div>
+          <div className={`mt-0.5 font-mono font-semibold ${snap.perfStats.renderBackend.startsWith('WebGPU') ? 'text-[#4ade80]' : 'text-[#38bdf8]'}`}>
+            {snap.perfStats.renderBackend}
+          </div>
+        </div>
+        <div className="rounded-lg border border-[#f4efe6]/10 bg-[#1b2b39] px-2.5 py-1.5">
+          <div className="text-[#9fb2c3]">Physics Engine</div>
+          <div className={`mt-0.5 font-mono font-semibold ${snap.perfStats.physicsBackend.includes('Worker') ? 'text-[#4ade80]' : 'text-[#fde68a]'}`}>
+            {snap.perfStats.physicsBackend}
+          </div>
+        </div>
+      </div>
+
       {/* Graphics Quality Presets */}
       <div className="mt-4">
         <div className="text-[11px] font-semibold uppercase tracking-wide text-[#9fb2c3]">
           Quality Preset
         </div>
-        <div className="mt-2 grid grid-cols-4 gap-2">
-          {QUALITY_PRESET_ORDER.map((id) => {
+        <div className="mt-2 grid grid-cols-3 gap-2">
+          {UI_QUALITY_PRESET_ORDER.map((id) => {
             const p = QUALITY_PRESETS[id];
             const active = snap.qualityPreset === id;
             return (
@@ -71,7 +94,10 @@ export function QualitySettingsModal({
                     : 'border-[#f4efe6]/15 bg-[#1b2b39] text-[#cbd5e1] hover:bg-[#24394c]'
                 }`}
               >
-                {p.label}
+                <div>{p.label}{id === 'medium' ? ' · Default' : ''}</div>
+                <div className="mt-0.5 font-mono text-[10px] font-normal opacity-80">
+                  {p.defaultRenderDistance}m
+                </div>
               </button>
             );
           })}
@@ -79,6 +105,51 @@ export function QualitySettingsModal({
         <p className="mt-1.5 text-[11px] text-[#9fb2c3]">
           {QUALITY_PRESETS[snap.qualityPreset].description}
         </p>
+      </div>
+
+      {/* Tiered Render Distance Slider */}
+      <div className="mt-4 border-t border-[#f4efe6]/10 pt-3.5">
+        <div className="flex items-center justify-between">
+          <label htmlFor="render-distance-slider" className="text-[11px] font-semibold uppercase tracking-wide text-[#9fb2c3]">
+            Render Distance
+          </label>
+          <span className="font-mono text-xs font-semibold tabular-nums text-[#38bdf8]">
+            {tiers.base}m
+          </span>
+        </div>
+        <input
+          id="render-distance-slider"
+          type="range"
+          min={RENDER_DISTANCE_MIN}
+          max={RENDER_DISTANCE_MAX}
+          step={RENDER_DISTANCE_STEP}
+          value={tiers.base}
+          onChange={(e) => onSetRenderDistance(Number(e.target.value))}
+          className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-[#24394c] accent-[#38bdf8]"
+        />
+        <div className="mt-1 flex justify-between font-mono text-[10px] text-[#9fb2c3]">
+          <span>{RENDER_DISTANCE_MIN}m</span>
+          <span>300m (Default)</span>
+          <span>{RENDER_DISTANCE_MAX}m</span>
+        </div>
+        <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[10px]">
+          <div className="flex items-center justify-between rounded-lg border border-[#f4efe6]/10 bg-[#1b2b39] px-2 py-1">
+            <span className="text-[#9fb2c3]">Terrain &amp; Landmarks</span>
+            <span className="font-mono tabular-nums text-[#e0f2fe]">{tiers.tier1TerrainLandmark}m</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-[#f4efe6]/10 bg-[#1b2b39] px-2 py-1">
+            <span className="text-[#9fb2c3]">Buildings &amp; Props</span>
+            <span className="font-mono tabular-nums text-[#e0f2fe]">{tiers.tier2Building}m</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-[#f4efe6]/10 bg-[#1b2b39] px-2 py-1">
+            <span className="text-[#9fb2c3]">Trees, Traffic &amp; NPCs</span>
+            <span className="font-mono tabular-nums text-[#e0f2fe]">{tiers.tier3DynamicActor}m</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg border border-[#f4efe6]/10 bg-[#1b2b39] px-2 py-1">
+            <span className="text-[#9fb2c3]">Small Details</span>
+            <span className="font-mono tabular-nums text-[#e0f2fe]">{tiers.tier4SmallClutter}m</span>
+          </div>
+        </div>
       </div>
 
       {/* Driving Camera Mode Selector (also cycles with V key) */}

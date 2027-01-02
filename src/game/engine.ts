@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { Cc0AssetBundle, loadPolyHavenCc0Assets } from './rendering/cc0Assets';
-import { WorldLodManager } from './rendering/lodManager';
+import { LodTierCategory, WorldLodManager } from './rendering/lodManager';
 import { createPostPipeline, PostPipeline } from './rendering/postPipeline';
 import {
   applyCarPaintFlakeShader,
@@ -12,6 +12,7 @@ import {
   applyWetRoadPbrShader,
   createShaderUniformRegistry,
   createWaterShaderMaterial,
+  setWebGpuShaderMode,
   ShaderUniformHandles,
 } from './rendering/shaders';
 import { computeSolarPosition } from './rendering/sunCalc';
@@ -64,10 +65,19 @@ import {
 } from './models/constructionSites';
 import { createGoldenBellMesh } from './models/environment';
 import { buildHeroStreetKit, HeroStreetSystem } from './models/heroStreetKit';
+import {
+  findNearestPhysicalDoor,
+  PhysicalDoorRef,
+  stepPhysicalDoors,
+} from './models/hingedDoors';
 import { buildIndiaStatesWorld, BuiltStatesRefs } from './models/indiaStatesBuilder';
 import { buildBuildingInterior, INTERIOR_ORIGIN_Y, InteriorSceneRef } from './models/interiors';
 import { createPlowTruck, PlowTruckRig } from './models/plowTruck';
 import { buildStreetDetailsSystem, StreetLifeSystem } from './models/streetDetails';
+import {
+  getCatalogItemsForShopKind,
+  WalkInShopRef,
+} from './models/walkInShopBuilder';
 import {
   buildCoastalWorld,
   buildJungleWildlife,
@@ -95,7 +105,29 @@ import {
   getVehicleCollisionRadius,
   getVehicleDisplayName,
 } from './models/vehicles';
+import { modelAssetCache } from './rendering/modelAssetCache';
 import { createGameTextures, GameTextures } from './textures';
+import { CrowdPersonRef } from './models/crowdHumans';
+import {
+  BoardableTransitCraft,
+  createBoardableTransitCraft,
+} from './models/boardableTransit';
+import { WalkableTerminalRef } from './models/travelTerminals';
+import {
+  computeTicketQuote,
+  formatCalendarDate,
+  formatClock12h,
+  formatClock24h,
+  fromAbsoluteGameMinutes,
+  generatePnr,
+  getSeatsForMode,
+  getTerminalForState,
+  loadTravelSave,
+  persistTravelSave,
+  toAbsoluteGameMinutes,
+  TravelMode,
+  TravelTicket,
+} from './travelTypes';
 import {
   AABB,
   aabbToObb,
@@ -105,12 +137,19 @@ import {
   FIXED_DT,
   FixedTimestepLoop,
   getVehiclePhysicsProps,
+  HUMAN_CAPSULE_RADIUS,
+  HUMAN_DEFAULT_MASS,
   integrateRigidBody,
+  OBB,
+  ObstacleSpatialGrid,
   raycastAabb2D,
+  resolveCapsulePair,
   resolveCircleVsAabbs,
+  resolveCircleVsObb,
   resolveObbSatMtv,
   RigidBodyState,
 } from './physics/deterministicPhysics';
+import { PhysicsWorkerBridge } from './physics/physicsWorkerBridge';
 import {
   CameraSpringState,
   createCameraSpring,
@@ -124,9 +163,13 @@ import {
 import { PerfTracker } from './perfTracker';
 import { createContactShadowDisc } from './proceduralPbr';
 import {
+  clampRenderDistance,
+  computeRenderDistanceTiers,
   DAY_NIGHT_CONFIG,
   QUALITY_PRESETS,
   QualityPresetId,
+  RENDER_DISTANCE_DEFAULT,
+  RenderDistanceTiers,
   TOTAL_SIMULATED_POPULATION,
   WORLD_CONFIG,
 } from './worldConfig';
@@ -143,6 +186,7 @@ import {
   GamePhase,
   getComboMultiplier,
   getNextComboThreshold,
+  GpsWaypoint,
   HudSnapshot,
   loadSaveData,
   NearbyPersonInfo,
@@ -155,6 +199,13 @@ import {
   UpgradeId,
   VehicleKind,
 } from './types';
+import { formatDistanceMeters, getNearestAddressAtPosition } from './worldAddresses';
+import {
+  WORLD_ITEM_TEMPLATES,
+  WorldItemInstance,
+  WorldItemSystem,
+  WorldItemTemplateId,
+} from './worldItems';
 
 const TRAIN_TRIP_SECONDS = 330; // ~5.5 minutes real travel time Srinagar <-> Jammu!
 const TRAIN_DWELL_SECONDS = 12;
@@ -169,6 +220,17 @@ const _vec3B = new THREE.Vector3();
 const _vec3C = new THREE.Vector3();
 const _dummy = new THREE.Object3D();
 const _colorTmp = new THREE.Color();
+const _skyNight = new THREE.Color(0x03060c);
+const _skyDusk = new THREE.Color(0xd96e3b);
+const _bgUnderwater = new THREE.Color(0x063b52);
+const _fogUnderwater = new THREE.Color(0x08465e);
+const _fogDusk = new THREE.Color(0xc96a3f);
+const _fogNight = new THREE.Color(0x050912);
+const _fogTarget = new THREE.Color();
+const _sunBase = new THREE.Color(0xffecd0);
+const _sunDusk = new THREE.Color(0xff8e47);
+const _sunNight = new THREE.Color(0x8bb0e8);
+const _sunTarget = new THREE.Color();
 
 interface SnowTile {
   x: number;
@@ -223,6 +285,10 @@ interface DrivableVehicle {
   routeMax?: number;
   routeDir?: 1 | -1;
   aiSpeed?: number;
+  isPoliceCar?: boolean;
+  policeBeacons?: { red: THREE.Mesh; blue: THREE.Mesh };
+  dentLevel?: number;
+  accidentPauseTimer?: number;
   rigidBody?: RigidBodyState;
   dynamics?: VehicleDynamicsState;
   dispose: () => void;
@@ -232,6 +298,7 @@ interface PedestrianEntity {
   rig: CharacterRig;
   x: number;
   z: number;
+  y?: number;
   axis: 'x' | 'z';
   min: number;
   max: number;
@@ -239,6 +306,17 @@ interface PedestrianEntity {
   speed: number;
   walkPhase: number;
   isSoldier?: boolean;
+  mass?: number;
+  state?: 'walk' | 'stagger' | 'airborne' | 'downed' | 'panic' | 'call_police';
+  vx?: number;
+  vy?: number;
+  vz?: number;
+  stateTimer?: number;
+  fallPitch?: number;
+  tumbleYaw?: number;
+  panicX?: number;
+  panicZ?: number;
+  animAccum?: number;
 }
 
 interface Particle {
@@ -280,6 +358,9 @@ export class SnowplowGameEngine {
   private container: HTMLElement;
   private onSnapshot: (snap: HudSnapshot) => void;
   private renderer: THREE.WebGLRenderer;
+  private isWebGpu = false;
+  private renderBackendLabel = 'WebGL2';
+  private physicsWorker: PhysicsWorkerBridge | null = null;
   private isSoftwareGl: boolean;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -313,7 +394,7 @@ export class SnowplowGameEngine {
   private interiorPlayerY = 0;
   private interiorPlayerZ = 0;
   private currentFloor = 1;
-  private savedFog: THREE.FogExp2 | null = null;
+  private savedFog: THREE.Fog | null = null;
   private savedSky: THREE.Color | null = null;
   private homeState: HomeState = loadHomeState();
   private outfit: OutfitConfig = loadOutfit();
@@ -482,12 +563,23 @@ export class SnowplowGameEngine {
     },
   );
   private combinedObstacles: AABB[] = [];
+  private combinedObbs: OBB[] = [];
+  private obstacleGrid = new ObstacleSpatialGrid(24);
+  private gridQueryOut: number[] = [];
+  private gridBoxScratch: AABB[] = [];
+  private wantedLevel = 0;
+  private wantedDecayTimer = 0;
+  private wantedReason: string | null = null;
+  private arrestedHoldTimer = 0;
   private lastChunkVersion = -1;
   private lastCityLoaded = false;
 
   // Quality, Day/Night cycle & toggleable FPS/frame-time profiler
   private perfTracker = new PerfTracker();
   private qualityPreset: QualityPresetId = 'medium';
+  private renderDistance: number = RENDER_DISTANCE_DEFAULT;
+  private renderTiers: RenderDistanceTiers = computeRenderDistanceTiers(RENDER_DISTANCE_DEFAULT);
+  private horizonGroundPlane: THREE.Mesh;
   private timeOfDay: number = DAY_NIGHT_CONFIG.defaultHour;
   private dayNightAuto = true;
   private showPerfOverlay = false;
@@ -496,6 +588,14 @@ export class SnowplowGameEngine {
   private sunOffsetX = 42;
   private sunOffsetY = 62;
   private sunOffsetZ = 36;
+  private shadowUpdateAccum = 2.0;
+  private lastShadowSunX = 9999;
+  private lastShadowSunY = 9999;
+  private lastShadowSunZ = 9999;
+  private lastShadowFocusX = 99999;
+  private lastShadowFocusZ = 99999;
+  private pedFrameCounter = 0;
+  private streetVehicleSnapshots: Array<{ x: number; y: number; z: number; yaw: number; speed: number; radius: number; active: boolean }> = [];
   private isNightTime = false;
   private activeAirDensityKgM3 = 1.05;
   private activeGear = 1;
@@ -512,8 +612,62 @@ export class SnowplowGameEngine {
   private handAction: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap' = 'none';
   private handActionTimer = 0;
   private heldItemName: string | null = null;
-  private heldItemMesh: THREE.Group | null = null;
-  private heldItemIdx = 0;
+  private physicalDoors: PhysicalDoorRef[] = [];
+  private walkInShops: WalkInShopRef[] = [];
+  private travelTerminals: WalkableTerminalRef[] = [];
+  private insideTerminal: WalkableTerminalRef | null = null;
+  private lastVisibleRoofTerminal: WalkableTerminalRef | null = null;
+  private tickets: TravelTicket[] = [];
+  private activeTicketId: string | null = null;
+  private ticketPnrCounter = 1;
+  private travelSaveTimer = 0;
+  private parkedCraft: BoardableTransitCraft | null = null;
+  private parkedCraftTerminalId: string | null = null;
+  private parkedCraftMode: TravelMode | null = null;
+  private boardedTransit: {
+    ticketId: string;
+    mode: TravelMode;
+    phase: 'walk_aisle' | 'waiting_departure' | 'door_closing' | 'departing' | 'cruising' | 'arriving' | 'arrived';
+    craft: BoardableTransitCraft;
+    originTerm: WalkableTerminalRef;
+    destTerminalName: string;
+    destStateName: string;
+    destCraftX: number;
+    destCraftZ: number;
+    destCraftYaw: number;
+    startCraftX: number;
+    startCraftZ: number;
+    startCraftYaw: number;
+    localX: number;
+    localY: number;
+    localZ: number;
+    localYaw: number;
+    seatNumber: string;
+    doorCloseTimer: number;
+    journeyElapsed: number;
+    journeyDuration: number;
+    nearSeatId: string | null;
+    nearSeatIsAssigned: boolean;
+  } | null = null;
+  private travelActionPrompt: HudSnapshot['travelActionPrompt'] = null;
+  private nearbyDoor: PhysicalDoorRef | null = null;
+  private nearbyItem: WorldItemInstance | null = null;
+  private pendingPickupItem: WorldItemInstance | null = null;
+  private seededShopIds = new Set<string>();
+  private insideShop: WalkInShopRef | null = null;
+  private lastVisibleRoofShop: WalkInShopRef | null = null;
+  private nearCounter = false;
+  private shopkeeperGreeting: string | null = null;
+  private shopkeeperGreetingTimer = 0;
+  private shopWarning: string | null = null;
+  private shopWarningTimer = 0;
+  private activeShopMenu: NonNullable<HudSnapshot['activeShopMenu']> | null = null;
+  private worldItemSys: WorldItemSystem;
+  private shopInteriorLight: THREE.PointLight;
+  private doorReachTimer = 0;
+  private doorReachTarget = new THREE.Vector3();
+  private toolSwingTimer = 0;
+  private lastHeroLoaded = false;
 
   // World features: Day/Night sky bodies, FASTag toll plazas, jungle wildlife, coastal world, flashlight & scars
   private skyCelestials: SkyCelestials;
@@ -539,6 +693,10 @@ export class SnowplowGameEngine {
   private vehicleDamage = new Map<string, number>();
   private sorryCooldown = 0;
   private tollMessages: Array<{ id: number; title: string; body: string; time: string }> = [];
+  private gpsWaypoint: GpsWaypoint | null = null;
+  private gpsBeaconGroup = new THREE.Group();
+  private gpsBeaconBeam!: THREE.Mesh;
+  private gpsBeaconRing!: THREE.Mesh;
   private nextTollMsgId = 1;
   private keybinds: KeybindMap = loadKeybinds();
 
@@ -634,16 +792,16 @@ export class SnowplowGameEngine {
   private disposed = false;
   private webglError: string | null = null;
   private contextLost = false;
-  private pmremGenerator: THREE.PMREMGenerator;
-  private envRenderTarget: THREE.WebGLRenderTarget;
+  private pmremGenerator: THREE.PMREMGenerator | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private postPipeline: PostPipeline | null = null;
   private cc0Assets: Cc0AssetBundle | null = null;
   private shaderRegistry: ShaderUniformHandles = createShaderUniformRegistry();
   private lodManager: WorldLodManager = new WorldLodManager();
   private camPosSpring: CameraSpringState = createCameraSpring(-18, 5, 0);
   private camLookSpring: CameraSpringState = createCameraSpring(-8, 1.8, 0);
-  private mirrorCubeRT: THREE.WebGLCubeRenderTarget;
-  private mirrorCubeCam: THREE.CubeCamera;
+  private mirrorCubeRT: THREE.WebGLCubeRenderTarget | null = null;
+  private mirrorCubeCam: THREE.CubeCamera | null = null;
   private streetDetails: StreetLifeSystem | null = null;
   private heroStreet: HeroStreetSystem | null = null;
   private csm: CSM | null = null;
@@ -651,10 +809,74 @@ export class SnowplowGameEngine {
   private debugViewLock: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
   private footStepTurnSway = 0;
 
-  constructor(container: HTMLElement, onSnapshot: (snap: HudSnapshot) => void) {
+  /**
+   * Probes hardware WebGPU support (Windows DirectX 12 / Metal / Vulkan) and boots
+   * `WebGPURenderer` with automatic shader-safe fallback to `THREE.WebGLRenderer`.
+   */
+  public static async create(
+    container: HTMLElement,
+    onSnapshot: (snap: HudSnapshot) => void,
+  ): Promise<SnowplowGameEngine> {
+    let gpuRenderer: THREE.WebGLRenderer | null = null;
+    try {
+      const hasWebGPU =
+        typeof navigator !== 'undefined' &&
+        'gpu' in navigator &&
+        !!(await (navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu?.requestAdapter());
+      if (hasWebGPU) {
+        const webgpuMod = await import('three/webgpu');
+        const candidate = new webgpuMod.WebGPURenderer({
+          antialias: true,
+          powerPreference: 'high-performance',
+        });
+        await candidate.init();
+        gpuRenderer = candidate as unknown as THREE.WebGLRenderer;
+        setWebGpuShaderMode(true);
+      }
+    } catch {
+      gpuRenderer = null;
+      setWebGpuShaderMode(false);
+    }
+
+    if (gpuRenderer) {
+      try {
+        const engine = new SnowplowGameEngine(container, onSnapshot, gpuRenderer, true);
+        // Verify first-frame shader compilation succeeds under WebGPU; otherwise fall back cleanly to WebGL2
+        engine.renderer.render(engine.scene, engine.camera);
+        return engine;
+      } catch {
+        setWebGpuShaderMode(false);
+        try {
+          gpuRenderer.dispose();
+          if (gpuRenderer.domElement?.parentNode === container) {
+            container.removeChild(gpuRenderer.domElement);
+          }
+        } catch {
+          // ignore cleanup error during fallback
+        }
+      }
+    }
+
+    setWebGpuShaderMode(false);
+    return new SnowplowGameEngine(container, onSnapshot, undefined, false);
+  }
+
+  constructor(
+    container: HTMLElement,
+    onSnapshot: (snap: HudSnapshot) => void,
+    externalRenderer?: THREE.WebGLRenderer,
+    useWebGpu = false,
+  ) {
     this.container = container;
     this.onSnapshot = onSnapshot;
+    this.isWebGpu = Boolean(externalRenderer && useWebGpu);
     this.save = loadSaveData();
+    const travelSave = loadTravelSave();
+    this.gameDay = travelSave.gameDay;
+    this.timeOfDay = travelSave.timeOfDay;
+    this.tickets = travelSave.tickets;
+    this.activeTicketId = travelSave.activeTicketId;
+    this.ticketPnrCounter = travelSave.tickets.length + 1;
     this.isTouchDevice = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     this.audio = new CozySynthAudio(this.save.muted);
 
@@ -677,73 +899,104 @@ export class SnowplowGameEngine {
 
     this.qualityPreset = this.save.qualityPreset ?? 'medium';
     const initialQuality = QUALITY_PRESETS[this.qualityPreset];
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && this.qualityPreset !== 'low',
-      powerPreference: 'high-performance',
-    });
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderDistance = clampRenderDistance(
+      this.save.renderDistance ?? initialQuality.defaultRenderDistance,
+    );
+    this.renderTiers = computeRenderDistanceTiers(this.renderDistance);
+    if (externalRenderer && this.isWebGpu) {
+      this.renderer = externalRenderer;
+      this.renderBackendLabel = 'WebGPU (DX12)';
+      this.isSoftwareGl = false;
+    } else {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: !this.isSoftwareGl,
+        powerPreference: 'high-performance',
+        stencil: false,
+      });
+      this.renderBackendLabel = this.isSoftwareGl ? 'WebGL2 (Software)' : 'WebGL2';
+    }
+    if (!this.isWebGpu) {
+      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    }
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = initialQuality.toneMappingExposure;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, initialQuality.pixelRatioCap),
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, Math.min(1.25, initialQuality.pixelRatioCap)),
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && initialQuality.shadowsEnabled;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    if (!this.isWebGpu) {
+      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.setSize(width, height);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
-    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+    if (!this.isWebGpu) {
+      this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+      this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestored);
+    }
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xbdd7ee);
-    this.scene.fog = new THREE.FogExp2(0xc8def0, 0.00125);
+    this.scene.fog = new THREE.Fog(0xc8def0, this.renderTiers.fogNear, this.renderTiers.fogFar);
 
-    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
-    this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRenderTarget.texture;
+    // Void-free distant ground skirt snapped in 100m increments north of the ocean shoreline
+    const horizonGeo = new THREE.PlaneGeometry(3600, 3600);
+    horizonGeo.rotateX(-Math.PI / 2);
+    const horizonMat = new THREE.MeshBasicMaterial({ color: 0xbfd2e2, depthWrite: true });
+    this.horizonGroundPlane = new THREE.Mesh(horizonGeo, horizonMat);
+    this.horizonGroundPlane.position.set(0, -0.52, OCEAN_START_Z - 1800);
+    this.horizonGroundPlane.frustumCulled = false;
+    this.scene.add(this.horizonGroundPlane);
 
-    // Stream real CC0 Poly Haven 1K HDRI + PBR maps asynchronously (instant RoomEnvironment fallback)
-    void loadPolyHavenCc0Assets(this.renderer, this.pmremGenerator, this.scene).then((bundle) => {
-      if (this.disposed) {
-        bundle.dispose();
-        return;
-      }
-      this.cc0Assets = bundle;
-      this.heroStreet?.applyCc0Maps(bundle);
-      if (bundle.barkNor && this.cityRefs) {
-        this.cityRefs.group.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.color.getHex() === 0x4b3628) {
-            mesh.material.normalMap = bundle.barkNor;
-            mesh.material.normalScale.set(1.35, 1.35);
-            mesh.material.needsUpdate = true;
-          }
-        });
-      }
-    });
+    if (!this.isWebGpu) {
+      this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+      this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
 
-    // Live CubeCamera for cockpit rear-view & side mirror reflections
-    this.mirrorCubeRT = new THREE.WebGLCubeRenderTarget(128, {
-      generateMipmaps: true,
-      minFilter: THREE.LinearMipmapLinearFilter,
-    });
-    this.mirrorCubeCam = new THREE.CubeCamera(0.45, 320, this.mirrorCubeRT);
-    this.scene.add(this.mirrorCubeCam);
+      // Stream real CC0 Poly Haven 1K HDRI + PBR maps asynchronously (instant RoomEnvironment fallback)
+      void loadPolyHavenCc0Assets(this.renderer, this.pmremGenerator, this.scene).then((bundle) => {
+        if (this.disposed) {
+          bundle.dispose();
+          return;
+        }
+        this.cc0Assets = bundle;
+        this.heroStreet?.applyCc0Maps(bundle);
+        if (bundle.barkNor && this.cityRefs) {
+          this.cityRefs.group.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.color.getHex() === 0x4b3628) {
+              mesh.material.normalMap = bundle.barkNor;
+              mesh.material.normalScale.set(1.35, 1.35);
+              mesh.material.needsUpdate = true;
+            }
+          });
+        }
+      });
+
+      // Live CubeCamera for cockpit rear-view & side mirror reflections
+      this.mirrorCubeRT = new THREE.WebGLCubeRenderTarget(128, {
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+      });
+      this.mirrorCubeCam = new THREE.CubeCamera(0.45, 320, this.mirrorCubeRT);
+      this.scene.add(this.mirrorCubeCam);
+    }
 
     // Immersive natural human-eye FOV (60 deg) with tight near plane for cockpit interior clarity
-    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.18, 2600);
+    this.camera = new THREE.PerspectiveCamera(60, width / height, 0.18, this.renderTiers.cameraFar);
     this.camera.position.set(-18, 5, 0);
     this.camera.lookAt(-8, 1.8, 0);
 
-    // Post-Processing Pipeline: RenderPass -> multi-ring crevice/contact AO -> Bloom -> Cinematic Grade -> SMAA -> OutputPass
-    if (!this.isSoftwareGl) {
+    // Post-Processing Pipeline (WebGL2 path): RenderPass -> crevice AO -> Bloom -> Grade -> SMAA -> OutputPass
+    if (!this.isSoftwareGl && !this.isWebGpu) {
       const aoEnabled = this.qualityPreset === 'high' || this.qualityPreset === 'ultra';
       const isUltra = this.qualityPreset === 'ultra';
       this.postPipeline = createPostPipeline(
@@ -769,9 +1022,9 @@ export class SnowplowGameEngine {
     this.scene.add(this.hemiLight);
 
     const shadowsOn = !this.isSoftwareGl && initialQuality.shadowsEnabled;
-    if (shadowsOn) {
+    if (shadowsOn && !this.isWebGpu) {
       this.csm = new CSM({
-        maxFar: 165,
+        maxFar: Math.min(180, initialQuality.shadowFrustumHalf * 2.1),
         cascades: 3,
         mode: 'practical',
         parent: this.scene,
@@ -780,7 +1033,7 @@ export class SnowplowGameEngine {
         camera: this.camera,
         lightIntensity: 1.45,
         lightNear: 0.5,
-        lightFar: 320,
+        lightFar: 240,
         shadowBias: -0.00035,
       });
       this.csm.fade = true;
@@ -793,24 +1046,54 @@ export class SnowplowGameEngine {
     this.sunLight = new THREE.DirectionalLight(0xffe6c4, this.csm ? 0 : 1.55);
     this.sunLight.position.set(this.sunOffsetX, this.sunOffsetY, this.sunOffsetZ);
     this.sunLight.castShadow = !this.csm && shadowsOn;
-    this.sunLight.shadow.mapSize.width = this.isSoftwareGl ? 512 : initialQuality.shadowMapSize;
-    this.sunLight.shadow.mapSize.height = this.isSoftwareGl ? 512 : initialQuality.shadowMapSize;
+    this.sunLight.shadow.mapSize.width = this.isSoftwareGl ? 512 : Math.min(2048, initialQuality.shadowMapSize);
+    this.sunLight.shadow.mapSize.height = this.isSoftwareGl ? 512 : Math.min(2048, initialQuality.shadowMapSize);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 260;
-    const sd = 52;
+    this.sunLight.shadow.camera.far = 220;
+    const sd = initialQuality.shadowFrustumHalf;
     this.sunLight.shadow.camera.left = -sd;
     this.sunLight.shadow.camera.right = sd;
     this.sunLight.shadow.camera.top = sd;
     this.sunLight.shadow.camera.bottom = -sd;
     this.sunLight.shadow.bias = -0.0004;
     this.sunLight.shadow.normalBias = 0.025;
-    this.sunLight.shadow.radius = 2.2;
+    this.sunLight.shadow.radius = 2.0;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
     this.rimLight = new THREE.DirectionalLight(0xb8d8ff, 0.32);
     this.rimLight.position.set(-55, 32, -45);
     this.scene.add(this.rimLight);
+
+    // Live GPS Waypoint 3D Sky Beacon + Ground Pulse Ring
+    this.gpsBeaconBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.45, 1.35, 58, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.gpsBeaconBeam.position.y = 29;
+    this.gpsBeaconRing = new THREE.Mesh(
+      new THREE.RingGeometry(2.1, 3.0, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.72,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.gpsBeaconRing.rotation.x = -Math.PI / 2;
+    this.gpsBeaconRing.position.y = 0.25;
+    this.gpsBeaconGroup.add(this.gpsBeaconBeam, this.gpsBeaconRing);
+    this.gpsBeaconGroup.visible = false;
+    this.scene.add(this.gpsBeaconGroup);
 
     // Expose deterministic camera & stats hook for tools/shot.mjs visual regression captures
     (window as unknown as Record<string, unknown>).__UNRULED_DEBUG__ = {
@@ -933,11 +1216,27 @@ export class SnowplowGameEngine {
     this.scene.add(this.flashlightTarget);
     this.flashlightLight.target = this.flashlightTarget;
 
+    this.worldItemSys = new WorldItemSystem(this.scene);
+    this.shopInteriorLight = new THREE.PointLight(0xfff1d6, 0, 26, 1.35);
+    this.scene.add(this.shopInteriorLight);
+
     this.layout = getCityLayout(this.save.highestStage);
+    // Boot off-main-thread Rapier3D Wasm physics & crowd AI Web Worker (automatic synchronous fallback on error)
+    this.physicsWorker = new PhysicsWorkerBridge(
+      () => new Worker(new URL('./physics/physics.worker.ts', import.meta.url), { type: 'module' }),
+      WORLD_BOUNDS,
+      this.layout.lakes.map((lk) => ({
+        minX: lk.cx - lk.w * 0.5,
+        maxX: lk.cx + lk.w * 0.5,
+        minZ: lk.cz - lk.d * 0.5,
+        maxZ: lk.cz + lk.d * 0.5,
+      })),
+      OCEAN_START_Z,
+    );
     this.buildExpressTrain();
     this.loadStage(this.save.highestStage, false);
 
-    if (!this.isSoftwareGl) {
+    if (!this.isSoftwareGl && !this.isWebGpu) {
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -984,7 +1283,7 @@ export class SnowplowGameEngine {
   private tick = (): void => {
     if (this.disposed) return;
     const now = performance.now();
-    const rawDt = Math.max(0.0005, (now - this.lastFrameTime) / 1000);
+    const rawDt = Math.max(0.0005, Math.min(0.05, (now - this.lastFrameTime) / 1000));
     this.lastFrameTime = now;
 
     const frameStartMs = now;
@@ -1004,8 +1303,43 @@ export class SnowplowGameEngine {
         this.snapshotAccum += Math.min(rawDt, 0.1);
       }
       const q = QUALITY_PRESETS[this.qualityPreset];
-      if (this.csm && !this.insideBuilding) {
-        this.csm.update();
+      if (!this.insideBuilding && this.renderer.shadowMap.enabled) {
+        this.shadowUpdateAccum += rawDt;
+        const focusNow = this.getPlayerFocus();
+        if (!this.insideBuilding) {
+          const snapX = Math.round(focusNow.x / 100) * 100;
+          const snapZ = Math.min(OCEAN_START_Z - 1800, Math.round(focusNow.z / 100) * 100);
+          if (this.horizonGroundPlane.position.x !== snapX || this.horizonGroundPlane.position.z !== snapZ) {
+            this.horizonGroundPlane.position.set(snapX, -0.52, snapZ);
+          }
+        }
+        const movedSq =
+          (focusNow.x - this.lastShadowFocusX) * (focusNow.x - this.lastShadowFocusX) +
+          (focusNow.z - this.lastShadowFocusZ) * (focusNow.z - this.lastShadowFocusZ);
+        const sunShiftSq =
+          (this.sunOffsetX - this.lastShadowSunX) * (this.sunOffsetX - this.lastShadowSunX) +
+          (this.sunOffsetY - this.lastShadowSunY) * (this.sunOffsetY - this.lastShadowSunY) +
+          (this.sunOffsetZ - this.lastShadowSunZ) * (this.sunOffsetZ - this.lastShadowSunZ);
+        if (this.shadowUpdateAccum >= 1.25 || movedSq >= 64 || sunShiftSq >= 1.0) {
+          this.shadowUpdateAccum = 0;
+          this.lastShadowFocusX = focusNow.x;
+          this.lastShadowFocusZ = focusNow.z;
+          this.lastShadowSunX = this.sunOffsetX;
+          this.lastShadowSunY = this.sunOffsetY;
+          this.lastShadowSunZ = this.sunOffsetZ;
+          if (this.csm) {
+            this.csm.update();
+          } else {
+            this.sunLight.target.position.set(focusNow.x, 0, focusNow.z);
+            this.sunLight.position.set(
+              focusNow.x + this.sunOffsetX,
+              this.sunOffsetY,
+              focusNow.z + this.sunOffsetZ,
+            );
+            this.sunLight.target.updateMatrixWorld();
+          }
+          this.renderer.shadowMap.needsUpdate = true;
+        }
       }
       if (this.postPipeline && !this.isSoftwareGl && !this.insideBuilding) {
         const aoEnabled = q.id === 'high' || q.id === 'ultra';
@@ -1033,6 +1367,11 @@ export class SnowplowGameEngine {
   };
 
   private getPlayerFocus(): { x: number; z: number; yaw: number } {
+    if (this.boardedTransit) {
+      const b = this.boardedTransit;
+      b.craft.localToWorld(b.localX, b.localY, b.localZ, _vec3A);
+      return { x: _vec3A.x, z: _vec3A.z, yaw: b.craft.group.rotation.y + b.localYaw };
+    }
     if (this.insideBuilding) {
       return { x: this.interiorPlayerX, z: this.interiorPlayerZ, yaw: this.footYaw };
     }
@@ -1045,6 +1384,17 @@ export class SnowplowGameEngine {
 
   private updateSimulation(dt: number): void {
     this.refreshCombinedObstacles();
+    stepPhysicalDoors(this.physicalDoors, dt);
+    const focusNow = this.getPlayerFocus();
+    this.worldItemSys.step(
+      dt,
+      focusNow.x,
+      focusNow.z,
+      (wx, wz) => this.sampleGroundHeight(wx, wz),
+      (wx, wz, r) => this.resolveCollisions(wx, wz, r),
+    );
+    this.updateWalkInShops(dt);
+    this.updateTravelSystem(dt);
     this.updateWaterAndBoats(dt);
     this.updateAnimals(dt);
     this.updatePetsAndBirds(dt);
@@ -1058,6 +1408,31 @@ export class SnowplowGameEngine {
     this.updateWorldSystems(dt);
     this.updateTrafficVehicles(dt);
     this.updateBookedRide(dt);
+    if (this.physicsWorker?.isReady()) {
+      const avIdx = this.activeVehicle ? this.vehicles.indexOf(this.activeVehicle) : -1;
+      const steerIn = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
+      this.physicsWorker.sendStepInput(
+        dt,
+        this.footX,
+        this.footBody.y,
+        this.footZ,
+        this.footBody.vx,
+        this.footBody.vy,
+        this.footBody.vz,
+        avIdx,
+        this.currentThrottle,
+        steerIn,
+        this.isBoosting,
+        this.currentAltitudeM,
+        this.lastSnowFactor > 0.3 ? 0.65 : 0.92,
+        Math.min(1, (this.activeVehicle?.dentLevel ?? 0) * 0.25),
+        this.activeVehicle?.x,
+        this.activeVehicle?.y,
+        this.activeVehicle?.z,
+        this.activeVehicle?.yaw,
+        this.activeVehicle?.speed,
+      );
+    }
     if (this.trafficAlertTimer > 0) {
       this.trafficAlertTimer -= dt;
       if (this.trafficAlertTimer <= 0) {
@@ -1168,6 +1543,23 @@ export class SnowplowGameEngine {
     // Update street life: morning valley mist, streetlight night pools, snow footprints & cold exhaust plumes
     if (this.streetDetails && !this.insideBuilding) {
       const pSpeed = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
+      const snaps = this.streetVehicleSnapshots;
+      snaps.length = this.vehicles.length;
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const v = this.vehicles[i];
+        let s = snaps[i];
+        if (!s) {
+          s = { x: 0, y: 0, z: 0, yaw: 0, speed: 0, radius: 1, active: false };
+          snaps[i] = s;
+        }
+        s.x = v.x;
+        s.y = v.y;
+        s.z = v.z;
+        s.yaw = v.yaw;
+        s.speed = v.speed;
+        s.radius = v.radius;
+        s.active = v === this.activeVehicle || Math.abs(v.aiSpeed ?? 0) > 0.5;
+      }
       this.streetDetails.update(
         dt,
         this.elapsedClock,
@@ -1181,15 +1573,7 @@ export class SnowplowGameEngine {
         this.playerMode === 'on_foot' ? this.footYaw : (this.activeVehicle?.yaw ?? 0),
         this.playerMode === 'on_foot' && this.isOnRealSnow(focus.x, focus.z),
         pSpeed,
-        this.vehicles.map((v) => ({
-          x: v.x,
-          y: v.y,
-          z: v.z,
-          yaw: v.yaw,
-          speed: v.speed,
-          radius: v.radius,
-          active: v === this.activeVehicle || Math.abs(v.aiSpeed ?? 0) > 0.5,
-        })),
+        snaps,
       );
     }
     if (this.heroStreet && !this.insideBuilding) {
@@ -1197,8 +1581,7 @@ export class SnowplowGameEngine {
     }
 
     if (!this.insideBuilding) {
-      const qCull = QUALITY_PRESETS[this.qualityPreset];
-      this.lodManager.update(this.camera, qCull.farCullDistance / 640);
+      this.lodManager.update(this.camera, this.renderTiers, performance.now());
       const actSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
       this.jungleWildlife.update(dt, this.elapsedClock, focus.x, focus.z, actSpd);
       this.coastalWorld.update(this.elapsedClock);
@@ -1249,7 +1632,7 @@ export class SnowplowGameEngine {
     if (this.sorryCooldown > 0) this.sorryCooldown = Math.max(0, this.sorryCooldown - dt);
     if (this.indiaStatesRefs) {
       const activeSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
-      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd);
+      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, this.renderTiers.tier3DynamicActor);
       if (this.phase !== 'playing' || Boolean(this.insideBuilding)) {
         if (this.activeAmbientTalk !== null) {
           this.ambientTalk.stop();
@@ -1284,6 +1667,34 @@ export class SnowplowGameEngine {
               ...this.dictationLog,
             ].slice(0, 40);
           }
+        }
+      }
+    }
+    if (this.gpsWaypoint && this.phase === 'playing') {
+      const pulse = 0.5 + 0.5 * Math.sin(this.elapsedClock * 4.2);
+      this.gpsBeaconGroup.visible = !this.insideBuilding;
+      this.gpsBeaconGroup.position.set(this.gpsWaypoint.x, 0, this.gpsWaypoint.z);
+      const beamMat = this.gpsBeaconBeam.material as THREE.MeshBasicMaterial;
+      beamMat.opacity = 0.18 + pulse * 0.2;
+      const ringScale = 0.85 + pulse * 0.55;
+      this.gpsBeaconRing.scale.set(ringScale, ringScale, 1);
+      (this.gpsBeaconRing.material as THREE.MeshBasicMaterial).opacity = 0.45 + (1 - pulse) * 0.4;
+
+      if (!this.insideBuilding) {
+        const distToGoal = Math.hypot(this.gpsWaypoint.x - focus.x, this.gpsWaypoint.z - focus.z);
+        if (distToGoal < 14) {
+          const arrived = this.gpsWaypoint;
+          this.gpsWaypoint = null;
+          this.gpsBeaconGroup.visible = false;
+          this.audio.playPhonePing();
+          this.spawnPopup(
+            arrived.buildingNo ? `Arrived: ${arrived.name} (${arrived.buildingNo})` : `Arrived: ${arrived.name}`,
+            focus.x,
+            3.0,
+            focus.z,
+            '#4ade80',
+          );
+          this.emitSnapshot();
         }
       }
     }
@@ -1366,6 +1777,15 @@ export class SnowplowGameEngine {
       }
       this.audio.updateContinuous(false, 0, 0, false);
       this.updatePopups(dt);
+      return;
+    }
+
+    // Walkable Boarded Airplane / Train / Bus cabin state
+    if (this.boardedTransit) {
+      this.stepBoardedTransit(dt, throttle, steer, wantsBoost);
+      this.audio.updateContinuous(false, 0, 0, false);
+      this.updatePopups(dt);
+      this.updateImmersiveCamera(dt);
       return;
     }
 
@@ -1637,20 +2057,60 @@ export class SnowplowGameEngine {
 
       const walkSpeed = inWater ? (wantsSprint ? 6.5 : 4.4) : isSprinting ? 12.2 : 6.4;
       this.isBoosting = false;
-      this.currentSpeedKmh = Math.abs(throttle) > 0.05 ? Math.round(walkSpeed * Math.abs(throttle) * 3.6) : 0;
       this.currentAltitudeM = 0;
       this.boostCharge = Math.min(1, this.boostCharge + dt * 0.35);
       this.footYaw += steer * 3.0 * dt;
 
-      if (Math.abs(throttle) > 0.05) {
-        const fwdX = Math.sin(this.footYaw);
-        const fwdZ = Math.cos(this.footYaw);
-        const dirMult = throttle > 0 ? 1 : 0.65;
-        const nx = THREE.MathUtils.clamp(this.footX + fwdX * walkSpeed * throttle * dirMult * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
-        const nz = THREE.MathUtils.clamp(this.footZ + fwdZ * walkSpeed * throttle * dirMult * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
-        const res = this.resolveCollisions(nx, nz, 0.58);
-        this.footX = res.x;
-        this.footZ = res.z;
+      const hasMoveInput = Math.abs(throttle) > 0.05;
+      const fwdX = Math.sin(this.footYaw);
+      const fwdZ = Math.cos(this.footYaw);
+      const dirMult = throttle > 0 ? 1 : 0.65;
+      const targetVx = hasMoveInput ? fwdX * walkSpeed * throttle * dirMult : 0;
+      const targetVz = hasMoveInput ? fwdZ * walkSpeed * throttle * dirMult : 0;
+      const targetSpd = Math.hypot(targetVx, targetVz);
+      const driveGain = this.footBody.grounded || inWater ? 14.0 : 4.5;
+      const dampComp =
+        targetSpd > 0.05
+          ? this.footBody.linearDamping +
+            (this.footBody.grounded ? (this.footBody.surfaceFriction * 9.81 * 0.32) / Math.max(1, targetSpd) : 0)
+          : 0;
+      const driveAx = (targetVx - this.footBody.vx) * driveGain + targetVx * dampComp;
+      const driveAz = (targetVz - this.footBody.vz) * driveGain + targetVz * dampComp;
+
+      this.footBody.x = this.footX;
+      this.footBody.z = this.footZ;
+      this.footBody.yaw = this.footYaw;
+      if (!inWater && this.keys.has(this.keybinds.jumpBoost) && this.footBody.grounded && !this.phoneOpen) {
+        this.footBody.vy = 6.2;
+        this.footBody.grounded = false;
+        this.audio.playFootstep('asphalt', true);
+      }
+      const preGroundY = inWater ? this.footBody.y : this.sampleGroundHeight(this.footX, this.footZ);
+      const prevSwimY = this.footBody.y;
+      integrateRigidBody(this.footBody, driveAx, 0, driveAz, 0, dt, preGroundY, inWater ? 0 : 1.0);
+      if (inWater) {
+        this.footBody.y = prevSwimY;
+        this.footBody.vy = 0;
+      }
+
+      this.footBody.x = THREE.MathUtils.clamp(this.footBody.x, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+      this.footBody.z = THREE.MathUtils.clamp(this.footBody.z, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+      const wallRes = this.resolveCollisions(this.footBody.x, this.footBody.z, HUMAN_CAPSULE_RADIUS);
+      this.footBody.x = wallRes.x;
+      this.footBody.z = wallRes.z;
+      if (wallRes.hit) {
+        const vn = this.footBody.vx * wallRes.nx + this.footBody.vz * wallRes.nz;
+        if (vn < 0) {
+          this.footBody.vx -= vn * wallRes.nx;
+          this.footBody.vz -= vn * wallRes.nz;
+        }
+      }
+      this.footX = this.footBody.x;
+      this.footZ = this.footBody.z;
+      const actualHorizSpeed = Math.hypot(this.footBody.vx, this.footBody.vz);
+      this.currentSpeedKmh = actualHorizSpeed > 0.25 ? Math.round(actualHorizSpeed * 3.6) : 0;
+
+      if (hasMoveInput) {
 
         if (inWater) {
           // Real prone horizontal freestyle swimming: rotating arms pulling with bent elbows + flutter-kick feet!
@@ -1733,18 +2193,34 @@ export class SnowplowGameEngine {
       if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = this.phoneOpen && !inWater;
 
       // Interactive Hand Actions: exercise, pickup, wave, stretch & clap (animated across arms, elbows, torso & legs!)
+      if (this.doorReachTimer > 0 && !inWater) {
+        this.doorReachTimer = Math.max(0, this.doorReachTimer - dt);
+        const p = Math.sin((this.doorReachTimer / 0.42) * Math.PI);
+        this.driverRig.rightArm.rotation.x = THREE.MathUtils.lerp(this.driverRig.rightArm.rotation.x, -1.25, p * 0.92);
+        this.driverRig.rightArm.rotation.z = THREE.MathUtils.lerp(this.driverRig.rightArm.rotation.z, -0.14, p * 0.85);
+        if (this.driverRig.rightForearm) {
+          this.driverRig.rightForearm.rotation.x = THREE.MathUtils.lerp(this.driverRig.rightForearm.rotation.x, -0.35, p * 0.92);
+        }
+      }
+      if (this.toolSwingTimer > 0 && !inWater) {
+        this.toolSwingTimer = Math.max(0, this.toolSwingTimer - dt);
+        const t = 1 - this.toolSwingTimer / 0.42;
+        const swingAngle = t < 0.45 ? THREE.MathUtils.lerp(-0.4, -2.05, t / 0.45) : THREE.MathUtils.lerp(-2.05, -0.25, (t - 0.45) / 0.55);
+        this.driverRig.rightArm.rotation.x = swingAngle;
+        if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.45;
+      }
       if (this.handAction !== 'none' && !inWater && !this.phoneOpen) {
         this.handActionTimer += dt;
         const ht = this.handActionTimer;
         if (this.handAction === 'pickup') {
-          const prog = Math.min(1, ht / 1.1);
+          const prog = Math.min(1, ht / 0.48);
           const bend = Math.sin(prog * Math.PI);
-          this.driverRig.root.rotation.x = bend * 0.55;
-          this.driverRig.leftArm.rotation.x = -bend * 1.15;
-          this.driverRig.rightArm.rotation.x = -bend * 1.25;
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -0.35 - bend * 0.45;
+          this.driverRig.root.rotation.x = bend * 0.42;
+          this.driverRig.leftArm.rotation.x = -bend * 0.45;
+          this.driverRig.rightArm.rotation.x = -bend * 1.35;
+          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -0.25 - bend * 0.25;
           if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.35 - bend * 0.45;
-          if (ht >= 1.1) {
+          if (ht >= 0.48) {
             this.finishPickupItem();
             this.handAction = 'none';
             this.handActionTimer = 0;
@@ -1862,12 +2338,12 @@ export class SnowplowGameEngine {
         this.driverRig.rightLeg.position.y = 0.72;
       }
 
-      // Solid separation: Player on foot never penetrates parked/moving cars, pedestrians, or jungle wildlife!
-      const sep = this.resolvePersonVsEntities(this.footX, this.footZ, 0.56);
+      // Solid separation: Player on foot never penetrates vehicles, pedestrians, crowd NPCs, ECS police/shoppers, or wildlife!
+      const sep = this.resolvePersonVsEntities(this.footX, this.footZ, HUMAN_CAPSULE_RADIUS);
       this.footX = sep.x;
       this.footZ = sep.z;
 
-      // Newtonian vertical kinematics: slope/curb foot climbing on land, surface + deep diving in water!
+      // Vertical grounding / swimming (gravity -9.81 m/s² already integrated once above on land)
       this.footBody.x = this.footX;
       this.footBody.z = this.footZ;
       this.footBody.yaw = this.footYaw;
@@ -1889,14 +2365,7 @@ export class SnowplowGameEngine {
         this.swimDepthY = -0.62;
         this.isUnderwater = false;
         const groundY = this.sampleGroundHeight(this.footX, this.footZ);
-        if (this.keys.has(this.keybinds.jumpBoost) && this.footBody.grounded && !this.phoneOpen) {
-          this.footBody.vy = 6.2;
-          this.footBody.grounded = false;
-          this.audio.playFootstep('asphalt', true);
-        }
-        integrateRigidBody(this.footBody, 0, 0, 0, 0, dt, groundY, 1.0);
-        // Smooth step-up climbing over curbs, roads, ramps & high-slope land!
-        if (this.footBody.y < groundY) {
+        if (this.footBody.y <= groundY) {
           this.footBody.y = groundY;
           this.footBody.vy = Math.max(0, this.footBody.vy);
           this.footBody.grounded = true;
@@ -1910,6 +2379,9 @@ export class SnowplowGameEngine {
       this.driverRig.root.position.set(this.footX, this.footBody.y, this.footZ);
       this.driverRig.root.rotation.y = this.footYaw;
       this.driverRig.root.visible = this.isChaseCamera();
+      if (this.driverRig.updateAnimation) {
+        this.driverRig.updateAnimation(dt, this.currentSpeedKmh / 3.6, this.talkingActive);
+      }
 
       this.updateNearbyInteractables(this.footX, this.footZ);
     } else if (this.activeVehicle) {
@@ -2024,8 +2496,10 @@ export class SnowplowGameEngine {
         this.wasBoosting = this.isBoosting;
 
         const onHighway = v.x > 600 && Math.abs(v.z) < 12;
-        const maxFwd = baseMax * (this.isBoosting ? 1.65 : onHighway ? 1.35 : 1.0);
-        const maxRev = baseMax * 0.45;
+        const dmgPct = this.vehicleDamage.get(v.id) ?? 0;
+        const dmgRatio = THREE.MathUtils.clamp(dmgPct / 100, 0, 1);
+        const maxFwd = baseMax * (this.isBoosting ? 1.65 : onHighway ? 1.35 : 1.0) * (1 - dmgRatio * 0.56);
+        const maxRev = baseMax * 0.45 * (1 - dmgRatio * 0.45);
         const isRoadCar = !isJcb && !isTwoWheeler && !isHeli;
         this.currentThrottle = throttle;
         this.currentBraking = (throttle < -0.05 && v.speed > 0.5) || (throttle > 0.05 && v.speed < -0.5);
@@ -2033,6 +2507,7 @@ export class SnowplowGameEngine {
         let dynPitch = 0;
         let dynRoll = 0;
         let dynHeave = 0;
+        let lateralSpeed = 0;
 
         if (isRoadCar) {
           if (!v.dynamics) {
@@ -2050,13 +2525,15 @@ export class SnowplowGameEngine {
             v.kind,
             throttle,
             steer,
-            this.isBoosting,
+            this.isBoosting && dmgPct < 88,
             estAltitudeM,
             surfaceGrip,
             dt,
+            dmgRatio,
           );
           v.speed = THREE.MathUtils.clamp(stepOut.forwardSpeed, -maxRev, maxFwd);
           dyn.vzLocal = v.speed;
+          lateralSpeed = stepOut.lateralSpeed;
           v.yaw += stepOut.yawDelta;
           v.steerAngle = stepOut.steerRad;
           dynPitch = dyn.pitchRad;
@@ -2066,14 +2543,15 @@ export class SnowplowGameEngine {
           this.activeGear = dyn.gear;
           this.activeRpm = dyn.rpm;
         } else {
-          const targetSpd = throttle > 0 ? throttle * maxFwd : throttle * maxRev;
+          const effectiveThrottle = dmgPct >= 99 ? 0 : throttle * (1 - dmgRatio * 0.52);
+          const targetSpd = effectiveThrottle > 0 ? effectiveThrottle * maxFwd : effectiveThrottle * maxRev;
           const accelRate = Math.abs(throttle) > 0.05 ? (isJcb ? 4.8 : 7.8) : 4.2;
           v.speed = THREE.MathUtils.damp(v.speed, targetSpd, accelRate, dt);
           const turnFactor = isJcb
             ? Math.max(0.5, Math.min(1, Math.abs(v.speed) / 4.5))
             : Math.min(1, Math.abs(v.speed) / 4.2);
           const revSign = v.speed < -0.5 ? -1 : 1;
-          const turnSpeed = (isJcb ? 2.25 + (gripLv - 1) * 0.2 : 3.1) * v.gripBase;
+          const turnSpeed = (isJcb ? 2.25 + (gripLv - 1) * 0.2 : 3.1) * v.gripBase * (1 - dmgRatio * 0.32);
           v.yaw += steer * turnSpeed * turnFactor * revSign * dt;
           v.steerAngle = THREE.MathUtils.damp(v.steerAngle, steer * 0.48, 10, dt);
           this.activeAirDensityKgM3 = Number(getAirDensityAtAltitude(this.currentStateId === 'jk' ? 1585 : 100).toFixed(3));
@@ -2083,84 +2561,31 @@ export class SnowplowGameEngine {
 
         const fwdX = Math.sin(v.yaw);
         const fwdZ = Math.cos(v.yaw);
-        const nextX = THREE.MathUtils.clamp(v.x + fwdX * v.speed * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
-        const nextZ = THREE.MathUtils.clamp(v.z + fwdZ * v.speed * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+        const rightX = Math.cos(v.yaw);
+        const rightZ = -Math.sin(v.yaw);
+        const nextX = THREE.MathUtils.clamp(v.x + (fwdX * v.speed + rightX * lateralSpeed) * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+        const nextZ = THREE.MathUtils.clamp(v.z + (fwdZ * v.speed + rightZ * lateralSpeed) * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
         const res = this.resolveVehicleVsWorldSat(v, nextX, nextZ);
         if (res.hit) {
-          const impact = Math.abs(v.speed);
+          const impact = Math.hypot(v.speed, lateralSpeed);
           const vb = this.getOrCreateVehicleBody(v);
           // Newton's 3rd Law bounce-back impulse proportional to speed & restitution
           v.speed *= -Math.max(0.24, vb.restitution);
           if (v.dynamics) {
             v.dynamics.vzLocal = v.speed;
-            v.dynamics.vxLocal *= 0.25;
+            v.dynamics.vxLocal *= 0.2;
           }
-          if (impact > 2.8) {
-            const prevDmg = this.vehicleDamage.get(v.id) ?? 0;
-            const nextDmg = Math.min(100, prevDmg + Math.round(impact * 1.45));
-            this.vehicleDamage.set(v.id, nextDmg);
-            // Spawn visible impact scar decal on building/tree/wall right at collision point
-            this.spawnImpactScar(res.x + Math.sin(v.yaw) * (v.radius * 0.85), 1.05, res.z + Math.cos(v.yaw) * (v.radius * 0.85), v.yaw);
-            // Subtle physical dent/crumple feedback on car nose + smoke when damaged!
-            this.bodySquash = Math.max(0.86, 1.0 - Math.min(0.14, impact * 0.01));
-            this.spawnSmoke(res.x + Math.sin(v.yaw) * 1.2, 0.85, res.z + Math.cos(v.yaw) * 1.2, 0.55, 1.15);
+          if (impact > 2.4) {
+            this.applyVehicleDamage(v, impact, res.x, res.z, res.nx, res.nz, true);
+            this.bodySquash = Math.max(0.84, 1.0 - Math.min(0.16, impact * 0.01));
             this.audio.playBump(Math.min(1, impact / 18));
-            this.shakeIntensity = Math.min(0.32, this.shakeIntensity + 0.11);
-            if (impact > 9.5) {
-              this.worldSystems.reportIncident(res.x, res.z, Math.min(1, impact / 22));
-            }
+            this.shakeIntensity = Math.min(0.35, this.shakeIntensity + Math.min(0.2, impact * 0.012));
           }
         }
         v.x = res.x;
         v.z = res.z;
 
-        // Solid Vehicle <-> Pedestrian collision (Newtonian knock-aside + zero pass-through!)
-        for (const p of this.pedestrians) {
-          const pdx = p.x - v.x;
-          const pdz = p.z - v.z;
-          const minD = v.radius + 0.65;
-          const dSq = pdx * pdx + pdz * pdz;
-          if (dSq < minD * minD) {
-            const d = Math.sqrt(dSq) || 0.001;
-            const nx = pdx / d;
-            const nz = pdz / d;
-            const push = minD - d + 0.4;
-            p.x += nx * push;
-            p.z += nz * push;
-            p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
-            v.speed *= 0.68;
-            if (this.sorryCooldown <= 0) {
-              this.sorryCooldown = 2.6;
-              this.spawnPopup('Watch out! Sorry!', p.x, 2.3, p.z, '#fde047');
-              this.audio.playBump(0.3);
-            }
-          }
-        }
-        // Solid Vehicle <-> Streamed Crowd collision (prevents pedestrians clipping into cars!)
-        if (this.indiaStatesRefs) {
-          const minCrowdD = v.radius + 0.65;
-          const minCrowdDSq = minCrowdD * minCrowdD;
-          for (const cp of this.indiaStatesRefs.crowdPeople) {
-            const cdx = cp.x - v.x;
-            const cdz = cp.z - v.z;
-            const cdSq = cdx * cdx + cdz * cdz;
-            if (cdSq < minCrowdDSq) {
-              const cd = Math.sqrt(cdSq) || 0.001;
-              const nx = cdx / cd;
-              const nz = cdz / cd;
-              const push = minCrowdD - cd + 0.35;
-              cp.x += nx * push;
-              cp.z += nz * push;
-              v.speed *= 0.78;
-              if (this.sorryCooldown <= 0) {
-                this.sorryCooldown = 2.6;
-                this.spawnPopup('Sorry! Watch out!', cp.x, 2.3, cp.z, '#fde047');
-                this.audio.playBump(0.28);
-              }
-            }
-          }
-        }
-
+        // Update rigidBody before universal resolveEntityPhysics resolves OBB collisions against all pedestrians & crowd humans
         const vb = this.getOrCreateVehicleBody(v);
         vb.x = v.x;
         vb.z = v.z;
@@ -2178,9 +2603,19 @@ export class SnowplowGameEngine {
           this.bodyRoll = THREE.MathUtils.damp(this.bodyRoll, Math.sin(this.elapsedClock * 2.2) * 0.08, 3.0, dt);
           this.isBoosting = false;
         } else {
-          const dmgPct = this.vehicleDamage.get(v.id) ?? 0;
-          if (dmgPct > 45 && Math.random() < dt * 4.5) {
-            this.spawnSmoke(v.x + Math.sin(v.yaw) * 1.4, v.y + 1.0, v.z + Math.cos(v.yaw) * 1.4, 0.36, 1.3);
+          const curDmgPct = this.vehicleDamage.get(v.id) ?? 0;
+          if (curDmgPct > 40 && Math.random() < dt * (3.5 + (curDmgPct - 40) * 0.14)) {
+            this.spawnSmoke(v.x + Math.sin(v.yaw) * 1.4, v.y + 1.0, v.z + Math.cos(v.yaw) * 1.4, 0.36 + curDmgPct * 0.003, 1.35);
+          }
+          if (curDmgPct >= 82 && Math.random() < dt * 9.0) {
+            this.spawnImpactSparks(
+              v.x + Math.sin(v.yaw) * 1.35,
+              v.y + 0.9,
+              v.z + Math.cos(v.yaw) * 1.35,
+              Math.sin(v.yaw),
+              Math.cos(v.yaw),
+              2,
+            );
           }
           // Suspension lean (Pacejka spring-damper pitch/roll/heave for cars; banking lean for bikes!)
           if (isRoadCar) {
@@ -2214,7 +2649,7 @@ export class SnowplowGameEngine {
         v.root.rotation.y = v.yaw;
         v.bodyPivot.rotation.x = this.bodyPitch;
 
-        // Traffic lighting: deceleration-driven brake lights + ~1.5 Hz blinking left/right turn signals
+        // Traffic lighting: deceleration-driven brake lights + ~1.5 Hz blinking left/right turn signals + damaged headlight flicker
         const decel = (this.prevPlayerVehSpeed - Math.abs(v.speed)) / Math.max(0.008, dt);
         this.prevPlayerVehSpeed = Math.abs(v.speed);
         const isBrakingNow = this.currentBraking || decel > 2.2 || (throttle < -0.1 && v.speed > 0.5);
@@ -2228,13 +2663,21 @@ export class SnowplowGameEngine {
         if (v.rightSignalMat) {
           v.rightSignalMat.emissiveIntensity = steer < -0.15 && blinkOn ? 3.2 : 0.1;
         }
+        const curHeadlightDmg = this.vehicleDamage.get(v.id) ?? 0;
+        const flickerMult = curHeadlightDmg > 55 ? (Math.sin(this.elapsedClock * 23) > -0.35 ? 0.45 : 0.08) : 1.0;
         if (v.headlightMat) {
-          v.headlightMat.emissiveIntensity = this.isNightTime ? 3.0 : 0.85;
+          v.headlightMat.emissiveIntensity = (this.isNightTime ? 3.0 : 0.85) * flickerMult;
         }
-        v.headlightGlowLeft.visible = this.isNightTime;
-        v.headlightGlowRight.visible = this.isNightTime && v.kind !== 'motorbike' && v.kind !== 'scooter';
-        v.bodyPivot.rotation.z = isTwoWheeler ? -this.bodyRoll : this.bodyRoll;
-        v.bodyPivot.scale.set(1 / Math.sqrt(this.bodySquash), this.bodySquash, 1 / Math.sqrt(this.bodySquash));
+        const showLights = this.isNightTime && flickerMult > 0.15;
+        v.headlightGlowLeft.visible = showLights;
+        v.headlightGlowRight.visible = showLights && curHeadlightDmg < 72 && v.kind !== 'motorbike' && v.kind !== 'scooter';
+        const dentZ = v.dentLevel ?? 0;
+        v.bodyPivot.rotation.z = (isTwoWheeler ? -this.bodyRoll : this.bodyRoll) + dentZ * 0.08;
+        v.bodyPivot.scale.set(
+          (1 / Math.sqrt(this.bodySquash)) * (1 + dentZ * 0.04),
+          this.bodySquash * (1 - dentZ * 0.05),
+          (1 / Math.sqrt(this.bodySquash)) * (1 - dentZ * 0.06),
+        );
         v.wheelSpin += (v.speed * dt) / (isTwoWheeler ? 0.32 : 0.46);
         for (const w of v.wheels) w.rotation.x = v.wheelSpin;
         for (const fp of v.frontWheelPivots) fp.rotation.y = v.steerAngle;
@@ -2261,7 +2704,7 @@ export class SnowplowGameEngine {
               headlightsOn: this.isNightTime || Math.abs(v.speed) > 1,
               frostLevel: this.lastSnowFactor,
             },
-            this.mirrorCubeRT.texture,
+            this.mirrorCubeRT?.texture ?? null,
           );
         }
       }
@@ -2318,33 +2761,14 @@ export class SnowplowGameEngine {
     }
     this.nearbyVehicle = bestV;
 
-    let bestB: EnterableBuildingData | null = null;
-    let bestBD = 6.2;
-    if (this.cityRefs) {
-      for (const b of this.cityRefs.enterableBuildings) {
-        const d = Math.hypot(b.doorX - px, b.doorZ - pz);
-        if (d < bestBD) {
-          bestBD = d;
-          bestB = b;
-        }
-      }
-    }
-    if (this.indiaStatesRefs) {
-      for (const b of this.indiaStatesRefs.enterableBuildings) {
-        const d = Math.hypot(b.doorX - px, b.doorZ - pz);
-        if (d < bestBD) {
-          bestBD = d;
-          bestB = b;
-        }
-      }
-    }
-    this.nearbyBuilding = bestB;
+    // Physical hinged doors prompt STRICTLY within 2.2m (zero instant-teleport buildings!)
+    this.nearbyBuilding = null;
+    this.nearbyDoor = findNearestPhysicalDoor(this.physicalDoors, px, pz, 2.2);
+    this.nearbyItem = this.worldItemSys.findNearestPickupable(px, this.footBody.y, pz, 2.25);
 
     // Check nearby Airport (for fastest flights!)
     this.airportNearbyName = null;
-    if (bestB && bestB.kind === 'airport') {
-      this.airportNearbyName = bestB.name;
-    } else {
+    {
       for (const ap of this.layout.airports) {
         if (Math.hypot(ap.terminalX - px, ap.terminalZ - pz) < 42) {
           this.airportNearbyName = ap.name;
@@ -2523,6 +2947,59 @@ export class SnowplowGameEngine {
       sx = (Math.random() - 0.5) * this.shakeIntensity;
       sy = (Math.random() - 0.5) * this.shakeIntensity;
       this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 1.45);
+    }
+
+    // Boarded Airplane / Train Coach / Sawari Bus camera (cabin walk-around + scenic travel!)
+    if (this.boardedTransit) {
+      const b = this.boardedTransit;
+      const inJourney =
+        b.phase === 'door_closing' ||
+        b.phase === 'departing' ||
+        b.phase === 'cruising' ||
+        b.phase === 'arriving';
+      const cPos = b.craft.group.position;
+      this.sunLight.position.set(cPos.x + this.sunOffsetX, cPos.y + this.sunOffsetY, cPos.z + this.sunOffsetZ);
+      this.sunLight.target.position.set(cPos.x, cPos.y, cPos.z);
+
+      if (inJourney) {
+        b.craft.exteriorRoofGroup.visible = this.cameraMode !== 'cockpit';
+        if (this.cameraMode === 'cockpit') {
+          b.craft.localToWorld(b.localX + 0.15, b.localY + 1.05, b.localZ, _vec3A);
+          b.craft.localToWorld(b.localX + 24, b.localY + 0.85, b.localZ, _vec3B);
+          this.camera.position.copy(_vec3A);
+          this.camera.lookAt(_vec3B);
+        } else {
+          const distBack = b.mode === 'flight' ? 28 : b.mode === 'train' ? 22 : 16;
+          const heightUp = b.mode === 'flight' ? 10 : b.mode === 'train' ? 8.5 : 6.2;
+          const sideZ = b.mode === 'flight' ? 18 : 14;
+          const yaw = b.craft.group.rotation.y;
+          const dir = Math.cos(yaw) >= 0 ? 1 : -1;
+          _vec3A.set(cPos.x - dir * distBack + sx, cPos.y + heightUp + sy, cPos.z + sideZ);
+          _vec3B.set(cPos.x + dir * 10, cPos.y + 1.5, cPos.z);
+          this.camPos.lerp(_vec3A, Math.min(1, dt * 6));
+          this.camLook.lerp(_vec3B, Math.min(1, dt * 7));
+          this.camera.position.copy(this.camPos);
+          this.camera.lookAt(this.camLook);
+        }
+      } else {
+        b.craft.exteriorRoofGroup.visible = false;
+        b.craft.localToWorld(b.localX, b.localY, b.localZ, _vec3A);
+        const worldYaw = b.craft.group.rotation.y + b.localYaw + this.camYawOrbit;
+        const fx = Math.sin(worldYaw);
+        const fz = Math.cos(worldYaw);
+        if (this.cameraMode === 'cockpit' || this.cameraMode === 'hood') {
+          this.camera.position.set(_vec3A.x, _vec3A.y + 1.45, _vec3A.z);
+          this.camera.lookAt(_vec3A.x + fx * 10, _vec3A.y + 1.25 + this.camPitchOrbit * 3, _vec3A.z + fz * 10);
+        } else {
+          const dist = this.cameraMode === 'far_chase' ? 6.2 : 4.2;
+          _vec3B.set(_vec3A.x - fx * dist + sx, _vec3A.y + 2.5 + sy, _vec3A.z - fz * dist);
+          this.camPos.lerp(_vec3B, Math.min(1, dt * 10));
+          this.camLook.lerp(_vec3C.set(_vec3A.x + fx * 1.8, _vec3A.y + 1.2, _vec3A.z + fz * 1.8), Math.min(1, dt * 12));
+          this.camera.position.copy(this.camPos);
+          this.camera.lookAt(this.camLook);
+        }
+      }
+      return;
     }
 
     // Fastest interstate flight camera!
@@ -2797,7 +3274,7 @@ export class SnowplowGameEngine {
   }
 
   private updateLiveMirrorReflections(dt: number): void {
-    if (this.isSoftwareGl || this.insideBuilding || this.cameraMode !== 'cockpit') return;
+    if (this.isSoftwareGl || this.isWebGpu || !this.mirrorCubeCam || this.insideBuilding || this.cameraMode !== 'cockpit') return;
     const v = this.activeVehicle;
     if (!v?.cockpit) return;
     const hz = QUALITY_PRESETS[this.qualityPreset].mirrorRefreshHz;
@@ -2900,7 +3377,10 @@ export class SnowplowGameEngine {
   }
 
   private updateTrafficVehicles(dt: number): void {
+    this.updatePolicePursuitState(dt);
     const cur = this.getPlayerFocus();
+    const estAltitudeM = this.currentStateId === 'jk' || this.currentStateId === 'la' ? 1620 : 120;
+
     for (const v of this.vehicles) {
       // Airborne AI Army Helicopter circling above Gulmarg Pass & Military Camp!
       if (v.isAirPatrol && v !== this.activeVehicle) {
@@ -2924,167 +3404,272 @@ export class SnowplowGameEngine {
         continue;
       }
 
-      if (!v.isTraffic || v === this.activeVehicle || !v.routeAxis || v.routeMin === undefined || v.routeMax === undefined) {
+      // Flash police patrol roof beacons whenever pursuing or active at night
+      if (v.policeBeacons) {
+        const activeFlash = this.wantedLevel > 0 || v === this.activeVehicle;
+        const phase = Math.sin(this.elapsedClock * 16) > 0;
+        (v.policeBeacons.red.material as THREE.MeshBasicMaterial).color.setHex(
+          activeFlash && phase ? 0xef4444 : 0x450a0a,
+        );
+        (v.policeBeacons.blue.material as THREE.MeshBasicMaterial).color.setHex(
+          activeFlash && !phase ? 0x3b82f6 : 0x0c1a3a,
+        );
+      }
+
+      const isPolicePursuit = Boolean(v.isPoliceCar && this.wantedLevel > 0 && !this.insideBuilding);
+      if ((!v.isTraffic && !isPolicePursuit) || v === this.activeVehicle) {
         continue;
       }
+      if (!isPolicePursuit && (!v.routeAxis || v.routeMin === undefined || v.routeMax === undefined)) {
+        continue;
+      }
+
+      if (v.accidentPauseTimer && v.accidentPauseTimer > 0) {
+        v.accidentPauseTimer = Math.max(0, v.accidentPauseTimer - dt);
+      }
+
       // Performance culling: freeze distant off-screen traffic physics far from player
       const distToPlayer = Math.hypot(v.x - cur.x, v.z - cur.z);
-      if (distToPlayer > WORLD_CONFIG.trafficActiveRadius) {
-        v.root.visible = distToPlayer < QUALITY_PRESETS[this.qualityPreset].farCullDistance;
+      if (!isPolicePursuit && distToPlayer > this.renderTiers.tier3DynamicActor) {
+        v.root.visible = false;
         continue;
       }
+      if (!isPolicePursuit && distToPlayer > WORLD_CONFIG.trafficActiveRadius) {
+        v.root.visible = true;
+        continue;
+      }
+      if (isPolicePursuit && distToPlayer > 280) {
+        // Reposition distant pursuing patrol car onto a nearby perimeter road to maintain active chase!
+        const angle = Math.atan2(cur.z, cur.x) + (v.id === 'police_car_1' ? 0.6 : -0.6);
+        v.x = THREE.MathUtils.clamp(cur.x + Math.cos(angle) * 72, WORLD_BOUNDS.minX + 10, WORLD_BOUNDS.maxX - 10);
+        v.z = THREE.MathUtils.clamp(cur.z + Math.sin(angle) * 72, WORLD_BOUNDS.minZ + 10, WORLD_BOUNDS.maxZ - 10);
+        v.yaw = Math.atan2(cur.x - v.x, cur.z - v.z);
+        v.speed = 12;
+        if (v.dynamics) v.dynamics.vzLocal = 12;
+      }
       v.root.visible = true;
-      const spd = v.aiSpeed ?? 10.5;
-      const dir = v.routeDir ?? 1;
-      const fwdX = v.routeAxis === 'x' ? dir : 0;
-      const fwdZ = v.routeAxis === 'z' ? dir : 0;
 
-      // Smart road safety: player auto-dodges sideways; if still in lane, car stops, honks & shouts!
-      let blocked = false;
-      if (!this.insideBuilding) {
+      const dir = v.routeDir ?? 1;
+      const laneAxis = v.routeAxis ?? 'x';
+      const fwdX = isPolicePursuit ? Math.sin(v.yaw) : laneAxis === 'x' ? dir : 0;
+      const fwdZ = isPolicePursuit ? Math.cos(v.yaw) : laneAxis === 'z' ? dir : 0;
+
+      let blocked = (v.accidentPauseTimer ?? 0) > 0;
+      let steerInput = 0;
+
+      if (isPolicePursuit) {
+        // Active Police Interceptor pursuit: intercept & block the player using shared physics!
         const pdx = cur.x - v.x;
         const pdz = cur.z - v.z;
-        const pAhead = pdx * fwdX + pdz * fwdZ;
-        const pSignedSide = pdx * fwdZ - pdz * fwdX;
-        const pSide = Math.abs(pSignedSide);
-
-        // Auto-dodge reflex when standing on foot in front of an approaching vehicle
-        if (this.playerMode === 'on_foot' && pAhead > 0.3 && pAhead < v.radius + 8.5 && pSide < v.radius + 2.2) {
-          const dodgeSign = pSignedSide >= 0 ? 1 : -1;
-          // Perpendicular to vehicle forward direction (fwdZ, -fwdX)
-          const stepX = fwdZ * dodgeSign * dt * 5.8;
-          const stepZ = -fwdX * dodgeSign * dt * 5.8;
-          const safe = this.resolveCollisions(
-            THREE.MathUtils.clamp(this.footX + stepX, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX),
-            THREE.MathUtils.clamp(this.footZ + stepZ, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ),
-            0.58,
-          );
-          this.footX = safe.x;
-          this.footZ = safe.z;
-          this.driverRig.root.position.set(this.footX, 0.1, this.footZ);
-        }
-
-        if (pAhead > 0.25 && pAhead < v.radius + 6.2 && pSide < v.radius + 1.9) {
-          blocked = true;
-          if (this.playerMode === 'on_foot' && (this.hornCooldowns.get(v.id) ?? 0) <= 0) {
-            this.hornCooldowns.set(v.id, 4.6);
-            this.audio.playCarHorn();
-            const lang = getPrimaryLanguageForState(this.currentStateId);
-            this.trafficAlert = {
-              vehicleName: v.name,
-              shoutText: lang.moveAsideShout,
-              language: lang.label,
-            };
-            this.trafficAlertTimer = 3.8;
-            this.spawnPopup('Dodging!', this.footX, 2.35, this.footZ, '#fda4af');
-            if (!this.audio.isMuted() && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-              try {
-                window.speechSynthesis.cancel();
-                const utter = new SpeechSynthesisUtterance(lang.moveAsideShout);
-                utter.lang = lang.speechLang || 'hi-IN';
-                utter.rate = 1.05;
-                window.speechSynthesis.speak(utter);
-              } catch {
-                // Ignore synthesis errors
-              }
-            }
-          }
-        }
-      }
-      if (!blocked) {
-        for (const p of this.pedestrians) {
-          const dx = p.x - v.x;
-          const dz = p.z - v.z;
-          const ahead = dx * fwdX + dz * fwdZ;
-          const signedSide = dx * fwdZ - dz * fwdX;
-          const side = Math.abs(signedSide);
-          if (ahead > 0.2 && ahead < v.radius + 5.8 && side < v.radius + 1.4) {
-            blocked = true;
-            // Living thing yields sideways toward the sidewalk as the car honks!
-            const yieldSign = signedSide >= 0 ? 1 : -1;
-            p.x += fwdZ * yieldSign * dt * 3.8;
-            p.z += -fwdX * yieldSign * dt * 3.8;
-            p.rig.root.position.set(p.x, 0.04, p.z);
-            if ((this.hornCooldowns.get(v.id) ?? 0) <= 0) {
-              this.hornCooldowns.set(v.id, 5.5);
-              if (distToPlayer < 36) this.audio.playCarHorn();
-            }
-            break;
-          }
-        }
-      }
-      if (!blocked && (v.routeAxis === 'x' || v.routeAxis === 'z')) {
-        // Rule-based civic logic: vehicles obey GREEN/YELLOW/RED intersection traffic signals!
-        if (this.worldSystems.shouldVehicleStopForSignal(v.x, v.z, v.routeAxis, dir)) {
+        const targetYaw = Math.atan2(pdx, pdz);
+        let diff = targetYaw - v.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        steerInput = THREE.MathUtils.clamp(diff * 1.45, -1, 1);
+        if (distToPlayer < v.radius + 3.8 && Math.abs(this.currentSpeedKmh) < 12) {
           blocked = true;
         }
-      }
-      let laneShift = 0;
-      if (!blocked) {
-        for (const other of this.vehicles) {
-          if (other === v || other.y > 1.5) continue;
-          const dx = other.x - v.x;
-          const dz = other.z - v.z;
-          const ahead = dx * fwdX + dz * fwdZ;
-          const signedSide = dx * fwdZ - dz * fwdX;
-          const side = Math.abs(signedSide);
-          if (ahead > 0.2 && ahead < v.radius + other.radius + 4.4 && side < v.radius + other.radius - 0.1) {
-            if (Math.abs(other.aiSpeed ?? 0) < 0.8 && ahead > v.radius + other.radius + 0.8) {
-              // Smoothly steer laterally within road lane to go around stopped non-living obstacle/car
-              laneShift = signedSide >= 0 ? -1 : 1;
-            } else {
-              blocked = true;
-            }
-            break;
-          }
-        }
-      }
-
-      const effectiveSpd = blocked ? 0 : spd;
-      if (v.routeAxis === 'x') {
-        v.x += dir * effectiveSpd * dt;
-        if (laneShift !== 0) {
-          v.z += laneShift * dt * 2.1;
-        }
-        if (v.x > v.routeMax) v.routeDir = -1;
-        if (v.x < v.routeMin) v.routeDir = 1;
-        v.yaw = v.routeDir === 1 ? Math.PI / 2 : -Math.PI / 2;
       } else {
-        v.z += dir * effectiveSpd * dt;
-        if (laneShift !== 0) {
-          v.x += laneShift * dt * 2.1;
-        }
-        if (v.z > v.routeMax) v.routeDir = -1;
-        if (v.z < v.routeMin) v.routeDir = 1;
-        v.yaw = v.routeDir === 1 ? 0 : Math.PI;
-      }
+        // Smart road safety: player auto-dodges sideways; traffic stops at pedestrians, signals & crashes
+        if (!this.insideBuilding) {
+          const pdx = cur.x - v.x;
+          const pdz = cur.z - v.z;
+          const pAhead = pdx * fwdX + pdz * fwdZ;
+          const pSignedSide = pdx * fwdZ - pdz * fwdX;
+          const pSide = Math.abs(pSignedSide);
 
-      // Clamp AI vehicles strictly inside road lanes (never drifting onto sidewalks)
-      const nearestRoad = this.layout.roads.reduce<typeof this.layout.roads[number] | null>((best, r) => {
-        if (!best) return r;
-        const db = Math.hypot(v.x - best.cx, v.z - best.cz);
-        const dr = Math.hypot(v.x - r.cx, v.z - r.cz);
-        return dr < db ? r : best;
-      }, null);
-      if (nearestRoad && Math.abs(v.x - nearestRoad.cx) <= nearestRoad.w * 0.5 + 4 && Math.abs(v.z - nearestRoad.cz) <= nearestRoad.d * 0.5 + 4) {
-        if (v.routeAxis === 'x') {
-          const halfLane = Math.max(1.8, nearestRoad.d * 0.5 - v.radius - 0.8);
-          v.z = THREE.MathUtils.clamp(v.z, nearestRoad.cz - halfLane, nearestRoad.cz + halfLane);
+          if (this.playerMode === 'on_foot' && pAhead > 0.3 && pAhead < v.radius + 8.5 && pSide < v.radius + 2.2) {
+            const dodgeSign = pSignedSide >= 0 ? 1 : -1;
+            const stepX = fwdZ * dodgeSign * dt * 5.8;
+            const stepZ = -fwdX * dodgeSign * dt * 5.8;
+            const safe = this.resolveCollisions(
+              THREE.MathUtils.clamp(this.footX + stepX, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX),
+              THREE.MathUtils.clamp(this.footZ + stepZ, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ),
+              0.58,
+            );
+            this.footX = safe.x;
+            this.footZ = safe.z;
+            this.driverRig.root.position.set(this.footX, 0.1, this.footZ);
+          }
+
+          if (pAhead > 0.25 && pAhead < v.radius + 6.2 && pSide < v.radius + 1.9) {
+            blocked = true;
+            if (this.playerMode === 'on_foot' && (this.hornCooldowns.get(v.id) ?? 0) <= 0) {
+              this.hornCooldowns.set(v.id, 4.6);
+              this.audio.playCarHorn();
+              const lang = getPrimaryLanguageForState(this.currentStateId);
+              this.trafficAlert = {
+                vehicleName: v.name,
+                shoutText: lang.moveAsideShout,
+                language: lang.label,
+              };
+              this.trafficAlertTimer = 3.8;
+              this.spawnPopup('Dodging!', this.footX, 2.35, this.footZ, '#fda4af');
+            }
+          }
+        }
+        if (!blocked) {
+          for (const p of this.pedestrians) {
+            if (p.state === 'airborne' || p.state === 'downed') continue;
+            const dx = p.x - v.x;
+            const dz = p.z - v.z;
+            const ahead = dx * fwdX + dz * fwdZ;
+            const signedSide = dx * fwdZ - dz * fwdX;
+            const side = Math.abs(signedSide);
+            if (ahead > 0.2 && ahead < v.radius + 5.8 && side < v.radius + 1.4) {
+              blocked = true;
+              const yieldSign = signedSide >= 0 ? 1 : -1;
+              p.x += fwdZ * yieldSign * dt * 3.8;
+              p.z += -fwdX * yieldSign * dt * 3.8;
+              p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
+              if ((this.hornCooldowns.get(v.id) ?? 0) <= 0) {
+                this.hornCooldowns.set(v.id, 5.5);
+                if (distToPlayer < 36) this.audio.playCarHorn();
+              }
+              break;
+            }
+          }
+        }
+        if (!blocked && (laneAxis === 'x' || laneAxis === 'z')) {
+          if (this.worldSystems.shouldVehicleStopForSignal(v.x, v.z, laneAxis, dir)) {
+            blocked = true;
+          }
+        }
+        let laneShift = 0;
+        if (!blocked) {
+          for (const other of this.vehicles) {
+            if (other === v || other.y > 1.5) continue;
+            const dx = other.x - v.x;
+            const dz = other.z - v.z;
+            const ahead = dx * fwdX + dz * fwdZ;
+            const signedSide = dx * fwdZ - dz * fwdX;
+            const side = Math.abs(signedSide);
+            if (ahead > 0.2 && ahead < v.radius + other.radius + 4.4 && side < v.radius + other.radius - 0.1) {
+              if (Math.abs(other.speed) < 0.8 && ahead > v.radius + other.radius + 0.8) {
+                laneShift = signedSide >= 0 ? -1 : 1;
+              } else {
+                blocked = true;
+              }
+              break;
+            }
+          }
+        }
+
+        // Flip direction cleanly at route bounds & steer smoothly toward desired road heading
+        if (laneAxis === 'x') {
+          if (v.x > (v.routeMax ?? 900)) v.routeDir = -1;
+          if (v.x < (v.routeMin ?? -900)) v.routeDir = 1;
         } else {
-          const halfLane = Math.max(1.8, nearestRoad.w * 0.5 - v.radius - 0.8);
-          v.x = THREE.MathUtils.clamp(v.x, nearestRoad.cx - halfLane, nearestRoad.cx + halfLane);
+          if (v.z > (v.routeMax ?? 900)) v.routeDir = -1;
+          if (v.z < (v.routeMin ?? -900)) v.routeDir = 1;
+        }
+        const desiredYaw = laneAxis === 'x'
+          ? ((v.routeDir ?? 1) === 1 ? Math.PI / 2 : -Math.PI / 2)
+          : ((v.routeDir ?? 1) === 1 ? 0 : Math.PI);
+        let yawDiff = desiredYaw - v.yaw;
+        while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+        while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+        steerInput = THREE.MathUtils.clamp(yawDiff * 1.4 + laneShift * 0.28, -1, 1);
+      }
+
+      // Run BOTH AI traffic & Police interceptors through the EXACT SAME Pacejka physics controller!
+      if (!v.dynamics) {
+        v.dynamics = createVehicleDynamicsState(v.x, v.z, v.yaw, v.kind);
+      }
+      const dyn = v.dynamics;
+      const aiDmgPct = this.vehicleDamage.get(v.id) ?? 0;
+      const aiDmgRatio = THREE.MathUtils.clamp(aiDmgPct / 100, 0, 1);
+      const cruiseTarget = isPolicePursuit ? 21.0 + this.wantedLevel * 2.4 : (v.aiSpeed ?? 10.5);
+      const throttleInput = blocked
+        ? (Math.abs(v.speed) > 0.6 ? -0.9 : 0)
+        : v.speed < cruiseTarget
+          ? Math.min(1, (cruiseTarget - v.speed) * 0.28)
+          : 0.05;
+
+      const stepOut = stepVehicleDynamics(
+        dyn,
+        v.kind,
+        throttleInput,
+        steerInput,
+        isPolicePursuit && this.wantedLevel >= 2,
+        estAltitudeM,
+        1.0,
+        dt,
+        aiDmgRatio,
+      );
+
+      v.speed = THREE.MathUtils.clamp(stepOut.forwardSpeed, -6, cruiseTarget * 1.15);
+      dyn.vzLocal = v.speed;
+      v.yaw += stepOut.yawDelta;
+      v.steerAngle = stepOut.steerRad;
+
+      const vFwdX = Math.sin(v.yaw);
+      const vFwdZ = Math.cos(v.yaw);
+      const vRightX = Math.cos(v.yaw);
+      const vRightZ = -Math.sin(v.yaw);
+
+      let nextX = THREE.MathUtils.clamp(
+        v.x + (vFwdX * v.speed + vRightX * stepOut.lateralSpeed) * dt,
+        WORLD_BOUNDS.minX,
+        WORLD_BOUNDS.maxX,
+      );
+      let nextZ = THREE.MathUtils.clamp(
+        v.z + (vFwdZ * v.speed + vRightZ * stepOut.lateralSpeed) * dt,
+        WORLD_BOUNDS.minZ,
+        WORLD_BOUNDS.maxZ,
+      );
+
+      // Keep regular lane traffic gently inside road lanes unless reacting to a crash
+      if (!isPolicePursuit && !blocked && Math.abs(v.speed) > 0.5) {
+        const nearestRoad = this.layout.roads.reduce<typeof this.layout.roads[number] | null>((best, r) => {
+          if (!best) return r;
+          const db = Math.hypot(nextX - best.cx, nextZ - best.cz);
+          const dr = Math.hypot(nextX - r.cx, nextZ - r.cz);
+          return dr < db ? r : best;
+        }, null);
+        if (nearestRoad && Math.abs(nextX - nearestRoad.cx) <= nearestRoad.w * 0.5 + 4 && Math.abs(nextZ - nearestRoad.cz) <= nearestRoad.d * 0.5 + 4) {
+          if (laneAxis === 'x') {
+            const halfLane = Math.max(1.8, nearestRoad.d * 0.5 - v.radius - 0.8);
+            nextZ = THREE.MathUtils.clamp(nextZ, nearestRoad.cz - halfLane, nearestRoad.cz + halfLane);
+          } else {
+            const halfLane = Math.max(1.8, nearestRoad.w * 0.5 - v.radius - 0.8);
+            nextX = THREE.MathUtils.clamp(nextX, nearestRoad.cx - halfLane, nearestRoad.cx + halfLane);
+          }
         }
       }
 
-      v.root.position.set(v.x, 0.125, v.z);
+      const sat = this.resolveVehicleVsWorldSat(v, nextX, nextZ);
+      if (sat.hit) {
+        const imp = Math.hypot(v.speed, stepOut.lateralSpeed);
+        v.speed *= -0.22;
+        dyn.vzLocal = v.speed;
+        if (imp > 2.5) {
+          this.applyVehicleDamage(v, imp, sat.x, sat.z, sat.nx, sat.nz, false);
+        }
+        // Steer away from obstacle if AI gets stuck
+        v.yaw += (steerInput >= 0 ? 1 : -1) * 0.35;
+      }
+      v.x = sat.x;
+      v.z = sat.z;
+
+      if (aiDmgPct > 42 && Math.random() < dt * 3.0) {
+        this.spawnSmoke(v.x + vFwdX * 1.2, 0.9, v.z + vFwdZ * 1.2, 0.32, 1.15);
+      }
+
+      const dentZ = v.dentLevel ?? 0;
+      v.root.position.set(v.x, 0.125 + THREE.MathUtils.clamp(dyn.heaveM, -0.05, 0.05), v.z);
       v.root.rotation.y = v.yaw;
-      v.wheelSpin += (effectiveSpd * dt) / 0.36;
+      v.bodyPivot.rotation.x = dyn.pitchRad;
+      v.bodyPivot.rotation.z = dyn.rollRad + dentZ * 0.08;
+      v.bodyPivot.scale.set(1 + dentZ * 0.04, 1 - dentZ * 0.05, 1 - dentZ * 0.06);
+      v.wheelSpin += (v.speed * dt) / 0.36;
       for (const w of v.wheels) w.rotation.x = v.wheelSpin;
-      // Dynamic night headlights & crisp brake light glow when stopped at signals/pedestrians
-      v.headlightGlowLeft.visible = this.isNightTime || v === this.activeVehicle;
-      v.headlightGlowRight.visible = (this.isNightTime || v === this.activeVehicle) && v.kind !== 'motorbike' && v.kind !== 'scooter';
+      for (const fp of v.frontWheelPivots) fp.rotation.y = v.steerAngle;
+
+      v.headlightGlowLeft.visible = this.isNightTime || v === this.activeVehicle || isPolicePursuit;
+      v.headlightGlowRight.visible = (this.isNightTime || v === this.activeVehicle || isPolicePursuit) && v.kind !== 'motorbike' && v.kind !== 'scooter';
       if (v.headlightMat) {
-        v.headlightMat.emissiveIntensity = this.isNightTime ? 2.8 : 0.75;
+        v.headlightMat.emissiveIntensity = (this.isNightTime ? 2.8 : 0.75) * (aiDmgPct > 55 ? 0.35 : 1.0);
       }
       if (v.brakeLightMat) {
         v.brakeLightMat.emissiveIntensity = blocked ? 3.6 : this.isNightTime ? 1.5 : 0.55;
@@ -3100,45 +3685,252 @@ export class SnowplowGameEngine {
   private resolvePersonVsEntities(px: number, pz: number, pRadius: number): { x: number; z: number } {
     let rx = px;
     let rz = pz;
-    // Push player cleanly outside all grounded vehicles
+    const pInvMass = 1 / HUMAN_DEFAULT_MASS;
+
+    // 1) Push player cleanly outside ALL grounded vehicles using exact oriented bounding box (OBB) colliders
     for (const v of this.vehicles) {
       if (v.y > 1.5) continue;
       const dx = rx - v.x;
       const dz = rz - v.z;
-      const minD = v.radius + pRadius;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minD * minD) {
-        const d = Math.sqrt(dSq) || 0.001;
-        const push = minD - d;
-        rx += (dx / d) * push;
-        rz += (dz / d) * push;
+      const maxR = v.radius + pRadius + 1.5;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const body = this.getOrCreateVehicleBody(v);
+      body.x = v.x;
+      body.z = v.z;
+      body.yaw = v.yaw;
+      const obbHit = resolveCircleVsObb(rx, rz, pRadius, bodyToObb(body));
+      if (obbHit.hit) {
+        rx = obbHit.x;
+        rz = obbHit.z;
+        const vn = this.footBody.vx * obbHit.nx + this.footBody.vz * obbHit.nz;
+        if (vn < 0) {
+          this.footBody.vx -= vn * obbHit.nx;
+          this.footBody.vz -= vn * obbHit.nz;
+        }
       }
     }
-    // Push player & pedestrians apart via Newton's 3rd Law + polite "Sorry!" exchange on frontal collision!
+
+    // 2) Separate player <-> Pedestrians & Soldiers via mass-weighted capsule separation + impulse exchange
     for (const p of this.pedestrians) {
-      const dx = rx - p.x;
-      const dz = rz - p.z;
-      const minD = pRadius + 0.52;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minD * minD) {
-        const d = Math.sqrt(dSq) || 0.001;
-        const nx = dx / d;
-        const nz = dz / d;
-        const push = minD - d + 0.08;
-        // Equal-and-opposite reaction between player and NPC
-        rx += nx * push * 0.54;
-        rz += nz * push * 0.54;
-        p.x -= nx * push * 0.52;
-        p.z -= nz * push * 0.52;
-        p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
-        if (this.sorryCooldown <= 0) {
+      const sep = resolveCapsulePair(
+        rx,
+        rz,
+        this.footBody.vx,
+        this.footBody.vz,
+        pInvMass,
+        pRadius,
+        p.x,
+        p.z,
+        p.vx ?? 0,
+        p.vz ?? 0,
+        p.state === 'airborne' || p.state === 'downed' ? 0 : 1 / (p.mass ?? 70),
+        HUMAN_CAPSULE_RADIUS,
+        0.12,
+      );
+      if (sep.hit) {
+        rx = sep.ax;
+        rz = sep.az;
+        this.footBody.vx = sep.aVx;
+        this.footBody.vz = sep.aVz;
+        const pWall = this.resolveCollisions(sep.bx, sep.bz, HUMAN_CAPSULE_RADIUS);
+        p.x = pWall.x;
+        p.z = pWall.z;
+        p.vx = sep.bVx;
+        p.vz = sep.bVz;
+        p.y = p.state === 'airborne' ? p.y : this.sampleGroundHeight(p.x, p.z);
+        p.rig.root.position.set(p.x, p.y ?? this.sampleGroundHeight(p.x, p.z), p.z);
+        if (this.sorryCooldown <= 0 && p.state !== 'downed' && p.state !== 'airborne') {
           this.sorryCooldown = 3.2;
           this.spawnPopup('You: Sorry!', rx, 2.25, rz, '#bae6fd');
           this.spawnPopup('Sorry! No problem.', p.x, 2.45, p.z, '#fde68a');
         }
       }
     }
-    // Also separate cleanly from roaming jungle wild animals
+
+    // 3) Separate player <-> Streamed Crowd Humans, State NPCs & Dialogue Pairs
+    if (this.indiaStatesRefs) {
+      for (const cp of this.indiaStatesRefs.crowdPeople) {
+        if (Math.abs(cp.x - rx) > 10 || Math.abs(cp.z - rz) > 10) continue;
+        const sep = resolveCapsulePair(
+          rx,
+          rz,
+          this.footBody.vx,
+          this.footBody.vz,
+          pInvMass,
+          pRadius,
+          cp.x,
+          cp.z,
+          cp.vx,
+          cp.vz,
+          cp.state === 'airborne' || cp.state === 'downed' ? 0 : 1 / Math.max(40, cp.mass || HUMAN_DEFAULT_MASS),
+          cp.radius || HUMAN_CAPSULE_RADIUS,
+          0.12,
+        );
+        if (sep.hit) {
+          rx = sep.ax;
+          rz = sep.az;
+          this.footBody.vx = sep.aVx;
+          this.footBody.vz = sep.aVz;
+          const cpWall = this.resolveCollisions(sep.bx, sep.bz, cp.radius || HUMAN_CAPSULE_RADIUS);
+          cp.x = cpWall.x;
+          cp.z = cpWall.z;
+          cp.vx = sep.bVx;
+          cp.vz = sep.bVz;
+          if (this.sorryCooldown <= 0 && cp.state !== 'downed' && cp.state !== 'airborne') {
+            this.sorryCooldown = 3.2;
+            this.spawnPopup('You: Sorry!', rx, 2.25, rz, '#bae6fd');
+            this.spawnPopup('Excuse me!', cp.x, 2.45, cp.z, '#fde68a');
+          }
+        }
+      }
+
+      for (const sn of this.indiaStatesRefs.stateNpcs) {
+        if (Math.abs(sn.x - rx) > 8 || Math.abs(sn.z - rz) > 8) continue;
+        const sep = resolveCapsulePair(
+          rx,
+          rz,
+          this.footBody.vx,
+          this.footBody.vz,
+          pInvMass,
+          pRadius,
+          sn.x,
+          sn.z,
+          0,
+          0,
+          0,
+          HUMAN_CAPSULE_RADIUS,
+          0.08,
+        );
+        if (sep.hit) {
+          rx = sep.ax;
+          rz = sep.az;
+          this.footBody.vx = sep.aVx;
+          this.footBody.vz = sep.aVz;
+        }
+      }
+
+      for (const dp of this.indiaStatesRefs.dialoguePairs) {
+        if (Math.abs(dp.x - rx) > 8 || Math.abs(dp.z - rz) > 8) continue;
+        const pairCoords = [
+          { x: dp.x - 0.85, z: dp.z },
+          { x: dp.x + 0.85, z: dp.z },
+        ];
+        for (const pc of pairCoords) {
+          const sep = resolveCapsulePair(
+            rx,
+            rz,
+            this.footBody.vx,
+            this.footBody.vz,
+            pInvMass,
+            pRadius,
+            pc.x,
+            pc.z,
+            0,
+            0,
+            0,
+            HUMAN_CAPSULE_RADIUS,
+            0.08,
+          );
+          if (sep.hit) {
+            rx = sep.ax;
+            rz = sep.az;
+            this.footBody.vx = sep.aVx;
+            this.footBody.vz = sep.aVz;
+          }
+        }
+      }
+    }
+
+    // 4) Separate player <-> ECS Police Units & A* Market Shoppers
+    this.worldSystems.policeUnits.forEach((unit, id) => {
+      const tf = this.worldSystems.transforms.get(id);
+      if (!tf) return;
+      const sep = resolveCapsulePair(
+        rx,
+        rz,
+        this.footBody.vx,
+        this.footBody.vz,
+        pInvMass,
+        pRadius,
+        tf.x,
+        tf.z,
+        0,
+        0,
+        0.5 / HUMAN_DEFAULT_MASS,
+        HUMAN_CAPSULE_RADIUS,
+        0.1,
+      );
+      if (sep.hit) {
+        rx = sep.ax;
+        rz = sep.az;
+        this.footBody.vx = sep.aVx;
+        this.footBody.vz = sep.aVz;
+        const pWall = this.resolveCollisions(sep.bx, sep.bz, HUMAN_CAPSULE_RADIUS);
+        tf.x = pWall.x;
+        tf.z = pWall.z;
+        const rig = this.ecsPoliceRigs.get(unit.id);
+        if (rig) rig.root.position.set(tf.x, this.sampleGroundHeight(tf.x, tf.z), tf.z);
+      }
+    });
+    this.worldSystems.shoppers.forEach((_s, id) => {
+      const tf = this.worldSystems.transforms.get(id);
+      if (!tf) return;
+      const sep = resolveCapsulePair(
+        rx,
+        rz,
+        this.footBody.vx,
+        this.footBody.vz,
+        pInvMass,
+        pRadius,
+        tf.x,
+        tf.z,
+        0,
+        0,
+        0.8 / HUMAN_DEFAULT_MASS,
+        HUMAN_CAPSULE_RADIUS,
+        0.1,
+      );
+      if (sep.hit) {
+        rx = sep.ax;
+        rz = sep.az;
+        this.footBody.vx = sep.aVx;
+        this.footBody.vz = sep.aVz;
+        const sWall = this.resolveCollisions(sep.bx, sep.bz, HUMAN_CAPSULE_RADIUS);
+        tf.x = sWall.x;
+        tf.z = sWall.z;
+        const rig = this.ecsShopperRigs.get(id);
+        if (rig) rig.root.position.set(tf.x, this.sampleGroundHeight(tf.x, tf.z), tf.z);
+      }
+    });
+
+    // 5) Separate cleanly from city roaming animals & jungle wild animals
+    if (this.cityRefs) {
+      for (const a of this.cityRefs.animals) {
+        const sep = resolveCapsulePair(
+          rx,
+          rz,
+          this.footBody.vx,
+          this.footBody.vz,
+          pInvMass,
+          pRadius,
+          a.x,
+          a.z,
+          a.vx,
+          a.vz,
+          1 / 95,
+          0.62,
+          0.12,
+        );
+        if (sep.hit) {
+          rx = sep.ax;
+          rz = sep.az;
+          this.footBody.vx = sep.aVx;
+          this.footBody.vz = sep.aVz;
+          a.x = sep.bx;
+          a.z = sep.bz;
+        }
+      }
+    }
     for (const wa of this.jungleWildlife.animals) {
       const dx = rx - wa.x;
       const dz = rz - wa.z;
@@ -3151,7 +3943,10 @@ export class SnowplowGameEngine {
         rz += (dz / d) * push;
       }
     }
-    return { x: rx, z: rz };
+
+    // Final world wall re-clamp so entity separation never pushes the player inside a building or pole
+    const finalWall = this.resolveCollisions(rx, rz, pRadius);
+    return { x: finalWall.x, z: finalWall.z };
   }
 
   private resolveEntityPhysics(_dt: number): void {
@@ -3164,9 +3959,8 @@ export class SnowplowGameEngine {
       bodyA.x = a.x;
       bodyA.z = a.z;
       bodyA.yaw = a.yaw;
-      const spdA = a === this.activeVehicle ? a.speed : (a.isTraffic ? (a.aiSpeed ?? 0) * (a.routeDir ?? 1) : 0);
-      bodyA.vx = Math.sin(a.yaw) * spdA;
-      bodyA.vz = Math.cos(a.yaw) * spdA;
+      bodyA.vx = Math.sin(a.yaw) * a.speed;
+      bodyA.vz = Math.cos(a.yaw) * a.speed;
 
       for (let j = i + 1; j < n; j++) {
         const b = this.vehicles[j];
@@ -3181,9 +3975,8 @@ export class SnowplowGameEngine {
         bodyB.x = b.x;
         bodyB.z = b.z;
         bodyB.yaw = b.yaw;
-        const spdB = b === this.activeVehicle ? b.speed : (b.isTraffic ? (b.aiSpeed ?? 0) * (b.routeDir ?? 1) : 0);
-        bodyB.vx = Math.sin(b.yaw) * spdB;
-        bodyB.vz = Math.cos(b.yaw) * spdB;
+        bodyB.vx = Math.sin(b.yaw) * b.speed;
+        bodyB.vz = Math.cos(b.yaw) * b.speed;
 
         const manifold = resolveObbSatMtv(bodyToObb(bodyA), bodyToObb(bodyB));
         if (manifold.hit) {
@@ -3193,23 +3986,25 @@ export class SnowplowGameEngine {
           b.x = bodyB.x;
           b.z = bodyB.z;
 
-          if (a === this.activeVehicle) {
-            a.speed = bodyA.vx * Math.sin(a.yaw) + bodyA.vz * Math.cos(a.yaw);
-            if (impactSpeed > 3.0) {
+          a.speed = bodyA.vx * Math.sin(a.yaw) + bodyA.vz * Math.cos(a.yaw);
+          if (a.dynamics) a.dynamics.vzLocal = a.speed;
+          b.speed = bodyB.vx * Math.sin(b.yaw) + bodyB.vz * Math.cos(b.yaw);
+          if (b.dynamics) b.dynamics.vzLocal = b.speed;
+
+          if (impactSpeed > 2.6) {
+            const midX = (a.x + b.x) * 0.5;
+            const midZ = (a.z + b.z) * 0.5;
+            const byPlayer = a === this.activeVehicle || b === this.activeVehicle;
+            this.applyVehicleDamage(a, impactSpeed, midX, midZ, manifold.nx, manifold.nz, a === this.activeVehicle);
+            this.applyVehicleDamage(b, impactSpeed, midX, midZ, -manifold.nx, -manifold.nz, b === this.activeVehicle);
+            if (!a.isPoliceCar && a !== this.activeVehicle) a.accidentPauseTimer = 5.5;
+            if (!b.isPoliceCar && b !== this.activeVehicle) b.accidentPauseTimer = 5.5;
+
+            if (byPlayer) {
               this.audio.playBump(Math.min(1, impactSpeed / 14));
-              this.shakeIntensity = Math.min(0.28, this.shakeIntensity + 0.08);
-              if (impactSpeed > 7.5) {
-                this.worldSystems.reportIncident(a.x, a.z, Math.min(1, impactSpeed / 18));
-              }
-            }
-          }
-          if (b === this.activeVehicle) {
-            b.speed = bodyB.vx * Math.sin(b.yaw) + bodyB.vz * Math.cos(b.yaw);
-            if (impactSpeed > 3.0) {
-              this.audio.playBump(Math.min(1, impactSpeed / 14));
-              this.shakeIntensity = Math.min(0.28, this.shakeIntensity + 0.08);
-              if (impactSpeed > 7.5) {
-                this.worldSystems.reportIncident(b.x, b.z, Math.min(1, impactSpeed / 18));
+              this.shakeIntensity = Math.min(0.32, this.shakeIntensity + Math.min(0.18, impactSpeed * 0.01));
+              if (impactSpeed > 6.5) {
+                this.triggerCrowdIncident(midX, midZ, Math.min(1, impactSpeed / 16), true, 'Vehicle Collision');
               }
             }
           }
@@ -3220,50 +4015,288 @@ export class SnowplowGameEngine {
       }
     }
 
-    // 2) Solid Vehicle ↔ Pedestrian/Soldier deflection (no car ever penetrates a person!)
+    const focus = this.getPlayerFocus();
+
+    // 2) Solid Vehicle OBB <-> ALL Humans (Pedestrians, Crowd, State NPCs, ECS Police/Shoppers)
     for (const v of this.vehicles) {
       if (v.y > 1.5) continue;
-      // Check against player vehicle or moving AI vehicles
-      if (v !== this.activeVehicle && !v.isTraffic) continue;
+      const bodyV = this.getOrCreateVehicleBody(v);
+      bodyV.x = v.x;
+      bodyV.z = v.z;
+      bodyV.yaw = v.yaw;
+      const vObb = bodyToObb(bodyV);
+      const vehVx = Math.sin(v.yaw) * v.speed;
+      const vehVz = Math.cos(v.yaw) * v.speed;
+      const broadR = Math.hypot(vObb.halfW, vObb.halfD) + 1.2;
+      const broadRSq = broadR * broadR;
+      const byPlayer = v === this.activeVehicle;
+
       for (const p of this.pedestrians) {
         const dx = p.x - v.x;
         const dz = p.z - v.z;
-        const minD = v.radius + 0.62;
-        const dSq = dx * dx + dz * dz;
-        if (dSq < minD * minD) {
-          const d = Math.sqrt(dSq) || 0.001;
-          const nx = dx / d;
-          const nz = dz / d;
-          const push = minD - d + 0.08;
-          p.x += nx * push;
-          p.z += nz * push;
-          p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
-          if (v === this.activeVehicle && Math.abs(v.speed) > 2.5) {
-            v.speed *= 0.45;
-            this.audio.playBump(0.45);
+        if (dx * dx + dz * dz > broadRSq) continue;
+        const hit = resolveCircleVsObb(p.x, p.z, HUMAN_CAPSULE_RADIUS, vObb);
+        if (hit.hit) {
+          this.handleVehicleHitPedestrian(v, p, vehVx - (p.vx ?? 0), vehVz - (p.vz ?? 0), byPlayer, hit);
+        }
+      }
+
+      if (this.indiaStatesRefs) {
+        for (const cp of this.indiaStatesRefs.crowdPeople) {
+          const dx = cp.x - v.x;
+          const dz = cp.z - v.z;
+          if (dx * dx + dz * dz > broadRSq) continue;
+          const hit = resolveCircleVsObb(cp.x, cp.z, cp.radius || HUMAN_CAPSULE_RADIUS, vObb);
+          if (hit.hit) {
+            this.handleVehicleHitCrowdPerson(v, cp, vehVx - cp.vx, vehVz - cp.vz, byPlayer, hit);
+          }
+        }
+
+        for (const sn of this.indiaStatesRefs.stateNpcs) {
+          const dx = sn.x - v.x;
+          const dz = sn.z - v.z;
+          if (dx * dx + dz * dz > broadRSq) continue;
+          const hit = resolveCircleVsObb(sn.x, sn.z, HUMAN_CAPSULE_RADIUS, vObb);
+          if (hit.hit) {
+            // Static state cultural NPC stops/deflects the vehicle cleanly
+            v.x -= hit.nx * (hit.depth + 0.02);
+            v.z -= hit.nz * (hit.depth + 0.02);
+            v.speed *= 0.25;
+            if (v.dynamics) v.dynamics.vzLocal = v.speed;
+            v.root.position.set(v.x, v.y, v.z);
+          }
+        }
+      }
+
+      this.worldSystems.policeUnits.forEach((unit, id) => {
+        const tf = this.worldSystems.transforms.get(id);
+        if (!tf) return;
+        const dx = tf.x - v.x;
+        const dz = tf.z - v.z;
+        if (dx * dx + dz * dz > broadRSq) return;
+        const hit = resolveCircleVsObb(tf.x, tf.z, HUMAN_CAPSULE_RADIUS, vObb);
+        if (hit.hit) {
+          tf.x = hit.x;
+          tf.z = hit.z;
+          v.speed *= 0.65;
+          if (v.dynamics) v.dynamics.vzLocal = v.speed;
+          const rig = this.ecsPoliceRigs.get(unit.id);
+          if (rig) rig.root.position.set(tf.x, this.sampleGroundHeight(tf.x, tf.z), tf.z);
+          if (byPlayer && Math.abs(v.speed) > 4.5) {
+            this.triggerCrowdIncident(tf.x, tf.z, 0.85, true, 'Hit Police Officer');
+          }
+        }
+      });
+
+      this.worldSystems.shoppers.forEach((_s, id) => {
+        const tf = this.worldSystems.transforms.get(id);
+        if (!tf) return;
+        const dx = tf.x - v.x;
+        const dz = tf.z - v.z;
+        if (dx * dx + dz * dz > broadRSq) return;
+        const hit = resolveCircleVsObb(tf.x, tf.z, HUMAN_CAPSULE_RADIUS, vObb);
+        if (hit.hit) {
+          tf.x = hit.x;
+          tf.z = hit.z;
+          v.speed *= 0.68;
+          if (v.dynamics) v.dynamics.vzLocal = v.speed;
+          const rig = this.ecsShopperRigs.get(id);
+          if (rig) rig.root.position.set(tf.x, this.sampleGroundHeight(tf.x, tf.z), tf.z);
+          if (byPlayer && Math.abs(v.speed) > 4.0) {
+            this.triggerCrowdIncident(tf.x, tf.z, 0.6, true, 'Pedestrian Hit');
+          }
+        }
+      });
+    }
+
+    // 3) Two-pass Human <-> Human Capsule Separation + Building & Vehicle Re-Clamp (zero overlapping anywhere!)
+    const nearbyCrowd: CrowdPersonRef[] = [];
+    if (this.indiaStatesRefs) {
+      for (const cp of this.indiaStatesRefs.crowdPeople) {
+        if (Math.abs(cp.x - focus.x) <= 75 && Math.abs(cp.z - focus.z) <= 75) {
+          nearbyCrowd.push(cp);
+        }
+      }
+    }
+
+    for (let pass = 0; pass < 2; pass++) {
+      // 3a) Pedestrians <-> Pedestrians
+      for (let i = 0; i < this.pedestrians.length; i++) {
+        const a = this.pedestrians[i];
+        const aIm = a.state === 'airborne' || a.state === 'downed' ? 0 : 1 / (a.mass ?? 70);
+        for (let j = i + 1; j < this.pedestrians.length; j++) {
+          const b = this.pedestrians[j];
+          if (Math.abs(a.x - b.x) > 1.5 || Math.abs(a.z - b.z) > 1.5) continue;
+          const bIm = b.state === 'airborne' || b.state === 'downed' ? 0 : 1 / (b.mass ?? 70);
+          const sep = resolveCapsulePair(
+            a.x,
+            a.z,
+            a.vx ?? 0,
+            a.vz ?? 0,
+            aIm,
+            HUMAN_CAPSULE_RADIUS,
+            b.x,
+            b.z,
+            b.vx ?? 0,
+            b.vz ?? 0,
+            bIm,
+            HUMAN_CAPSULE_RADIUS,
+            0.08,
+          );
+          if (sep.hit) {
+            a.x = sep.ax;
+            a.z = sep.az;
+            a.vx = sep.aVx;
+            a.vz = sep.aVz;
+            b.x = sep.bx;
+            b.z = sep.bz;
+            b.vx = sep.bVx;
+            b.vz = sep.bVz;
+          }
+        }
+      }
+
+      // 3b) Nearby Crowd Humans <-> Nearby Crowd Humans
+      for (let i = 0; i < nearbyCrowd.length; i++) {
+        const a = nearbyCrowd[i];
+        const aIm = a.state === 'airborne' || a.state === 'downed' ? 0 : 1 / Math.max(40, a.mass || HUMAN_DEFAULT_MASS);
+        const aRad = a.radius || HUMAN_CAPSULE_RADIUS;
+        for (let j = i + 1; j < nearbyCrowd.length; j++) {
+          const b = nearbyCrowd[j];
+          if (Math.abs(a.x - b.x) > 1.5 || Math.abs(a.z - b.z) > 1.5) continue;
+          const bIm = b.state === 'airborne' || b.state === 'downed' ? 0 : 1 / Math.max(40, b.mass || HUMAN_DEFAULT_MASS);
+          const sep = resolveCapsulePair(
+            a.x,
+            a.z,
+            a.vx,
+            a.vz,
+            aIm,
+            aRad,
+            b.x,
+            b.z,
+            b.vx,
+            b.vz,
+            bIm,
+            b.radius || HUMAN_CAPSULE_RADIUS,
+            0.08,
+          );
+          if (sep.hit) {
+            a.x = sep.ax;
+            a.z = sep.az;
+            a.vx = sep.aVx;
+            a.vz = sep.aVz;
+            b.x = sep.bx;
+            b.z = sep.bz;
+            b.vx = sep.bVx;
+            b.vz = sep.bVz;
+          }
+        }
+
+        // 3c) Nearby Crowd <-> Pedestrians
+        for (const p of this.pedestrians) {
+          if (Math.abs(a.x - p.x) > 1.5 || Math.abs(a.z - p.z) > 1.5) continue;
+          const pIm = p.state === 'airborne' || p.state === 'downed' ? 0 : 1 / (p.mass ?? 70);
+          const sep = resolveCapsulePair(
+            a.x,
+            a.z,
+            a.vx,
+            a.vz,
+            aIm,
+            aRad,
+            p.x,
+            p.z,
+            p.vx ?? 0,
+            p.vz ?? 0,
+            pIm,
+            HUMAN_CAPSULE_RADIUS,
+            0.08,
+          );
+          if (sep.hit) {
+            a.x = sep.ax;
+            a.z = sep.az;
+            a.vx = sep.aVx;
+            a.vz = sep.aVz;
+            p.x = sep.bx;
+            p.z = sep.bz;
+            p.vx = sep.bVx;
+            p.vz = sep.bVz;
+          }
+        }
+      }
+
+      // 3d) Clamp moved pedestrians & crowd humans outside walls, poles, and parked vehicles
+      for (const p of this.pedestrians) {
+        const wall = this.resolveCollisions(p.x, p.z, HUMAN_CAPSULE_RADIUS);
+        p.x = wall.x;
+        p.z = wall.z;
+        for (const v of this.vehicles) {
+          if (v.y > 1.5) continue;
+          if (Math.abs(p.x - v.x) > v.radius + 2.5 || Math.abs(p.z - v.z) > v.radius + 2.5) continue;
+          const bodyV = this.getOrCreateVehicleBody(v);
+          const obbHit = resolveCircleVsObb(p.x, p.z, HUMAN_CAPSULE_RADIUS, bodyToObb(bodyV));
+          if (obbHit.hit) {
+            p.x = obbHit.x;
+            p.z = obbHit.z;
+          }
+        }
+        if (p.state !== 'airborne') {
+          const gy = this.sampleGroundHeight(p.x, p.z);
+          p.rig.root.position.set(p.x, p.state === 'downed' ? gy + 0.14 : gy, p.z);
+        }
+      }
+
+      for (const cp of nearbyCrowd) {
+        const r = cp.radius || HUMAN_CAPSULE_RADIUS;
+        const wall = this.resolveCollisions(cp.x, cp.z, r);
+        cp.x = wall.x;
+        cp.z = wall.z;
+        if (wall.hit) {
+          const vn = cp.vx * wall.nx + cp.vz * wall.nz;
+          if (vn < 0) {
+            cp.vx -= vn * wall.nx;
+            cp.vz -= vn * wall.nz;
+          }
+        }
+        for (const v of this.vehicles) {
+          if (v.y > 1.5) continue;
+          if (Math.abs(cp.x - v.x) > v.radius + 2.5 || Math.abs(cp.z - v.z) > v.radius + 2.5) continue;
+          const bodyV = this.getOrCreateVehicleBody(v);
+          const obbHit = resolveCircleVsObb(cp.x, cp.z, r, bodyToObb(bodyV));
+          if (obbHit.hit) {
+            cp.x = obbHit.x;
+            cp.z = obbHit.z;
           }
         }
       }
     }
 
-    // 3) Solid active player on foot ↔ all entities check (jump safely sideways if touched by a car!)
+    // 4) Solid active player on foot <-> all entities check + exact OBB vehicle knock-aside if hit by traffic
     if (this.playerMode === 'on_foot') {
       for (const v of this.vehicles) {
         if (v.y > 1.5 || v === this.activeVehicle) continue;
         const dx = this.footX - v.x;
         const dz = this.footZ - v.z;
-        const minD = v.radius + 0.72;
-        if (dx * dx + dz * dz < minD * minD) {
-          const latX = Math.cos(v.yaw);
-          const latZ = -Math.sin(v.yaw);
-          const sideSign = dx * latX + dz * latZ >= 0 ? 1 : -1;
-          this.footX = THREE.MathUtils.clamp(this.footX + latX * sideSign * 2.1, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
-          this.footZ = THREE.MathUtils.clamp(this.footZ + latZ * sideSign * 2.1, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+        const maxR = v.radius + HUMAN_CAPSULE_RADIUS + 1.5;
+        if (dx * dx + dz * dz > maxR * maxR) continue;
+        const bodyV = this.getOrCreateVehicleBody(v);
+        bodyV.x = v.x;
+        bodyV.z = v.z;
+        bodyV.yaw = v.yaw;
+        const hit = resolveCircleVsObb(this.footX, this.footZ, HUMAN_CAPSULE_RADIUS, bodyToObb(bodyV));
+        if (hit.hit) {
+          this.footX = THREE.MathUtils.clamp(hit.x, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+          this.footZ = THREE.MathUtils.clamp(hit.z, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+          if (Math.abs(v.speed) > 2.0) {
+            this.footBody.vx += hit.nx * Math.min(8.5, Math.abs(v.speed) * 0.65);
+            this.footBody.vz += hit.nz * Math.min(8.5, Math.abs(v.speed) * 0.65);
+          }
         }
       }
-      const sep = this.resolvePersonVsEntities(this.footX, this.footZ, 0.56);
+      const sep = this.resolvePersonVsEntities(this.footX, this.footZ, HUMAN_CAPSULE_RADIUS);
       this.footX = sep.x;
       this.footZ = sep.z;
+      this.footBody.x = this.footX;
+      this.footBody.z = this.footZ;
       this.driverRig.root.position.set(this.footX, this.footBody.y, this.footZ);
     }
   }
@@ -3303,8 +4336,16 @@ export class SnowplowGameEngine {
       const nextHour = this.timeOfDay + (24 / DAY_NIGHT_CONFIG.cycleDurationSec) * dt;
       if (nextHour >= 24) {
         this.gameDay += Math.floor(nextHour / 24);
+        this.timeOfDay = nextHour % 24;
+        this.saveTravelState();
+      } else {
+        this.timeOfDay = nextHour;
       }
-      this.timeOfDay = nextHour % 24;
+      this.travelSaveTimer += dt;
+      if (this.travelSaveTimer >= 5) {
+        this.travelSaveTimer = 0;
+        this.saveTravelState();
+      }
     }
     const h = this.timeOfDay;
     // Latitude-accurate Solar Position (34.08°N Srinagar, solar declination + hour angle)
@@ -3350,31 +4391,30 @@ export class SnowplowGameEngine {
 
     const quality = QUALITY_PRESETS[this.qualityPreset];
     const targetSky = _colorTmp.setHex(st.skyHex);
-    const nightSky = new THREE.Color(0x03060c); // True dark black-blue night sky!
-    const duskSky = new THREE.Color(0xd96e3b);
-    targetSky.lerp(duskSky, duskFactor * 0.72).lerp(nightSky, nightFactor);
+    targetSky.lerp(_skyDusk, duskFactor * 0.72).lerp(_skyNight, nightFactor);
 
     if (this.scene.background instanceof THREE.Color) {
       if (this.isUnderwater || this.camera.position.y < -0.15) {
-        this.scene.background.lerp(new THREE.Color(0x063b52), Math.min(1, dt * 6.0));
+        this.scene.background.lerp(_bgUnderwater, Math.min(1, dt * 6.0));
       } else {
         this.scene.background.lerp(targetSky, Math.min(1, dt * 2.2));
       }
     }
-    if (this.scene.fog instanceof THREE.FogExp2) {
+    if (this.scene.fog instanceof THREE.Fog) {
       if (this.isUnderwater || this.camera.position.y < -0.15) {
-        this.scene.fog.color.lerp(new THREE.Color(0x08465e), Math.min(1, dt * 6.0));
-        this.scene.fog.density = THREE.MathUtils.lerp(this.scene.fog.density, 0.026, Math.min(1, dt * 5.0));
+        this.scene.fog.color.lerp(_fogUnderwater, Math.min(1, dt * 6.0));
+        this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, 2, Math.min(1, dt * 5.0));
+        this.scene.fog.far = THREE.MathUtils.lerp(this.scene.fog.far, 38, Math.min(1, dt * 5.0));
       } else {
-        const targetFog = new THREE.Color(st.fogHex)
-          .lerp(new THREE.Color(0xc96a3f), duskFactor * 0.55)
-          .lerp(new THREE.Color(0x050912), nightFactor);
-        this.scene.fog.color.lerp(targetFog, Math.min(1, dt * 2.2));
-        this.scene.fog.density = THREE.MathUtils.lerp(
-          this.scene.fog.density,
-          st.fogDensity * quality.fogScale * (1 + nightFactor * 0.25),
-          Math.min(1, dt * 1.8),
-        );
+        _fogTarget.setHex(st.fogHex)
+          .lerp(_fogDusk, duskFactor * 0.55)
+          .lerp(_fogNight, nightFactor);
+        this.scene.fog.color.lerp(_fogTarget, Math.min(1, dt * 2.2));
+        this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, this.renderTiers.fogNear, Math.min(1, dt * 3.0));
+        this.scene.fog.far = THREE.MathUtils.lerp(this.scene.fog.far, this.renderTiers.fogFar, Math.min(1, dt * 3.0));
+        // Keep distant horizon skirt tinted to match the active fog so no seam appears
+        const hMat = this.horizonGroundPlane.material as THREE.MeshBasicMaterial;
+        hMat.color.copy(this.scene.fog.color);
       }
     }
 
@@ -3391,10 +4431,10 @@ export class SnowplowGameEngine {
     const daySunInt = Math.min(maxSun, st.sunIntensity * 0.72);
     const moonLightInt = 0.36;
     const targetSunInt = THREE.MathUtils.lerp(moonLightInt, daySunInt, dayFactor);
-    const sunColor = new THREE.Color(0xffecd0)
-      .lerp(new THREE.Color(0xff8e47), duskFactor * 0.85)
-      .lerp(new THREE.Color(0x8bb0e8), nightFactor);
-    this.sunLight.color.lerp(sunColor, Math.min(1, dt * 2.0));
+    _sunTarget.copy(_sunBase)
+      .lerp(_sunDusk, duskFactor * 0.85)
+      .lerp(_sunNight, nightFactor);
+    this.sunLight.color.lerp(_sunTarget, Math.min(1, dt * 2.0));
     if (this.csm) {
       // Avoid double-lighting when CSM cascades represent the active directional sun/moon light
       this.sunLight.intensity = 0;
@@ -3423,25 +4463,512 @@ export class SnowplowGameEngine {
   }
 
   private updatePedestrians(dt: number): void {
-    for (const p of this.pedestrians) {
+    const camF = this.getPlayerFocus();
+    this.pedFrameCounter++;
+    const actorCull = this.renderTiers.tier3DynamicActor;
+    for (let pi = 0; pi < this.pedestrians.length; pi++) {
+      const p = this.pedestrians[pi];
+      const st = p.state ?? 'walk';
+      const distToPlayer = Math.hypot(p.x - camF.x, p.z - camF.z);
+      if (st === 'walk' && distToPlayer > actorCull) {
+        p.rig.root.visible = false;
+        continue;
+      }
+      p.rig.root.visible = true;
+      if (st === 'airborne') {
+        const gY = this.sampleGroundHeight(p.x, p.z);
+        p.vy = (p.vy ?? 0) - 9.81 * dt;
+        const nx = THREE.MathUtils.clamp(p.x + (p.vx ?? 0) * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+        const nz = THREE.MathUtils.clamp(p.z + (p.vz ?? 0) * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+        const safe = this.resolveCollisions(nx, nz, 0.42);
+        p.x = safe.x;
+        p.z = safe.z;
+        if (safe.hit) {
+          p.vx = (p.vx ?? 0) * -0.35;
+          p.vz = (p.vz ?? 0) * -0.35;
+        }
+        const curY = p.rig.root.position.y + p.vy * dt;
+        p.fallPitch = THREE.MathUtils.damp(p.fallPitch ?? 0, Math.PI * 0.5, 6.5, dt);
+        p.tumbleYaw = (p.tumbleYaw ?? 0) + dt * 5.2;
+
+        if (curY <= gY + 0.14) {
+          if (Math.abs(p.vy) > 3.2) {
+            p.vy = -p.vy * 0.28;
+            p.rig.root.position.set(p.x, gY + 0.14, p.z);
+            this.spawnSmoke(p.x, gY + 0.2, p.z, 0.25, 0.7);
+          } else {
+            p.vy = 0;
+            p.rig.root.position.set(p.x, gY + 0.14, p.z);
+            // Slide along ground with Coulomb friction before resting downed
+            p.vx = (p.vx ?? 0) * Math.max(0, 1 - dt * 5.4);
+            p.vz = (p.vz ?? 0) * Math.max(0, 1 - dt * 5.4);
+            if (Math.hypot(p.vx ?? 0, p.vz ?? 0) < 0.7) {
+              p.state = 'downed';
+              p.stateTimer = 9.0;
+              p.vx = 0;
+              p.vz = 0;
+            }
+          }
+        } else {
+          p.rig.root.position.set(p.x, curY, p.z);
+        }
+        p.rig.root.rotation.x = p.fallPitch;
+        p.rig.root.rotation.z = Math.sin(p.tumbleYaw ?? 0) * 0.35;
+        p.rig.leftArm.rotation.x = -1.6;
+        p.rig.rightArm.rotation.x = -1.2;
+        if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
+        continue;
+      }
+
+      if (st === 'downed') {
+        const gY = this.sampleGroundHeight(p.x, p.z);
+        p.rig.root.position.set(p.x, gY + 0.14, p.z);
+        p.rig.root.rotation.x = Math.PI * 0.5;
+        p.rig.root.rotation.z = 0.15;
+        p.stateTimer = (p.stateTimer ?? 8) - dt;
+        if (p.stateTimer <= 0) {
+          p.state = 'walk';
+          p.rig.root.rotation.x = 0;
+          p.rig.root.rotation.z = 0;
+          p.rig.root.position.y = gY;
+        }
+        continue;
+      }
+
+      if (st === 'stagger') {
+        p.x = THREE.MathUtils.clamp(p.x + (p.vx ?? 0) * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+        p.z = THREE.MathUtils.clamp(p.z + (p.vz ?? 0) * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+        p.vx = (p.vx ?? 0) * Math.max(0, 1 - dt * 5.2);
+        p.vz = (p.vz ?? 0) * Math.max(0, 1 - dt * 5.2);
+        p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
+        p.rig.root.rotation.x = Math.sin((p.stateTimer ?? 0) * 9) * 0.24;
+        p.rig.leftArm.rotation.x = -0.9;
+        p.rig.rightArm.rotation.x = -0.9;
+        p.stateTimer = (p.stateTimer ?? 1) - dt;
+        if (p.stateTimer <= 0) {
+          p.state = 'walk';
+          p.rig.root.rotation.x = 0;
+        }
+        continue;
+      }
+
+      if (st === 'panic') {
+        const dx = p.x - (p.panicX ?? p.x);
+        const dz = p.z - (p.panicZ ?? p.z);
+        const d = Math.hypot(dx, dz) || 1;
+        const runSpd = p.speed * 2.75;
+        const nx = THREE.MathUtils.clamp(p.x + (dx / d) * runSpd * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+        const nz = THREE.MathUtils.clamp(p.z + (dz / d) * runSpd * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+        const safe = this.resolveCollisions(nx, nz, 0.45);
+        p.x = safe.x;
+        p.z = safe.z;
+        p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
+        p.rig.root.rotation.set(0, Math.atan2(dx, dz), 0);
+        p.walkPhase += dt * runSpd * 4.5;
+        const sw = Math.sin(p.walkPhase) * 0.72;
+        p.rig.leftLeg.rotation.x = sw;
+        p.rig.rightLeg.rotation.x = -sw;
+        p.rig.leftArm.rotation.x = -2.4 + Math.sin(p.walkPhase * 1.4) * 0.35;
+        p.rig.rightArm.rotation.x = -2.4 - Math.sin(p.walkPhase * 1.4) * 0.35;
+        if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
+        p.stateTimer = (p.stateTimer ?? 8) - dt;
+        if (p.stateTimer <= 0) {
+          p.state = 'walk';
+        }
+        continue;
+      }
+
+      if (st === 'call_police') {
+        p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
+        p.rig.root.rotation.set(0, Math.atan2((p.panicX ?? p.x) - p.x, (p.panicZ ?? p.z) - p.z), 0);
+        p.rig.leftLeg.rotation.x = 0;
+        p.rig.rightLeg.rotation.x = 0;
+        p.rig.leftArm.rotation.x = -0.15;
+        p.rig.rightArm.rotation.x = -1.65;
+        if (p.rig.rightForearm) p.rig.rightForearm.rotation.x = -1.15;
+        if (p.rig.phoneProp) p.rig.phoneProp.visible = true;
+        p.stateTimer = (p.stateTimer ?? 6) - dt;
+        if (p.stateTimer <= 0) {
+          p.state = 'walk';
+          if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
+          if (p.rig.rightForearm) p.rig.rightForearm.rotation.x = -0.25;
+        }
+        continue;
+      }
+
+      p.rig.root.rotation.x = 0;
+      p.rig.root.rotation.z = 0;
+      if (p.rig.phoneProp) p.rig.phoneProp.visible = false;
+      const gY = this.sampleGroundHeight(p.x, p.z);
+      let curY = p.y ?? gY;
+      if (curY > gY) {
+        p.vy = (p.vy ?? 0) - 9.81 * dt;
+        curY = Math.max(gY, curY + p.vy * dt);
+        if (curY === gY) p.vy = 0;
+      } else {
+        curY = gY;
+        p.vy = 0;
+      }
+      p.y = curY;
+
+      let desVx = 0;
+      let desVz = 0;
       if (p.axis === 'x') {
-        p.x += p.dir * p.speed * dt;
         if (p.x > p.max) p.dir = -1;
         if (p.x < p.min) p.dir = 1;
+        desVx = p.dir * p.speed;
         p.rig.root.rotation.y = p.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
       } else {
-        p.z += p.dir * p.speed * dt;
         if (p.z > p.max) p.dir = -1;
         if (p.z < p.min) p.dir = 1;
+        desVz = p.dir * p.speed;
         p.rig.root.rotation.y = p.dir === 1 ? 0 : Math.PI;
       }
-      p.rig.root.position.set(p.x, this.sampleGroundHeight(p.x, p.z), p.z);
-      p.walkPhase += dt * (p.speed * 4.5);
-      const swing = Math.sin(p.walkPhase) * 0.45;
-      p.rig.leftLeg.rotation.x = swing;
-      p.rig.rightLeg.rotation.x = -swing;
-      p.rig.leftArm.rotation.x = -swing * 0.7;
-      p.rig.rightArm.rotation.x = swing * 0.7;
+      const accelK = Math.min(1, dt * 8.5);
+      p.vx = (p.vx ?? desVx) + (desVx - (p.vx ?? desVx)) * accelK;
+      p.vz = (p.vz ?? desVz) + (desVz - (p.vz ?? desVz)) * accelK;
+      const nx = THREE.MathUtils.clamp(p.x + p.vx * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+      const nz = THREE.MathUtils.clamp(p.z + p.vz * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+      const safe = this.resolveCollisions(nx, nz, HUMAN_CAPSULE_RADIUS);
+      p.x = safe.x;
+      p.z = safe.z;
+      if (safe.hit) {
+        const vn = p.vx * safe.nx + p.vz * safe.nz;
+        if (vn < 0) {
+          p.vx -= vn * safe.nx;
+          p.vz -= vn * safe.nz;
+        }
+        if (p.axis === 'x' && Math.abs(safe.nx) > 0.5) p.dir = safe.nx > 0 ? 1 : -1;
+        if (p.axis === 'z' && Math.abs(safe.nz) > 0.5) p.dir = safe.nz > 0 ? 1 : -1;
+      }
+      p.rig.root.position.set(p.x, p.y, p.z);
+      const pedSpeed = Math.hypot(p.vx, p.vz);
+      if (p.rig.updateAnimation) {
+        const isSpeaking = this.nearbyPerson?.name === p.rig.root.name && this.talkingActive;
+        const accum = (p.animAccum ?? 0) + dt;
+        const fullAnimDist = Math.min(45, actorCull * 0.35);
+        const midAnimDist = Math.min(110, actorCull * 0.92);
+        if (distToPlayer <= fullAnimDist) {
+          p.rig.updateAnimation(accum, pedSpeed, isSpeaking);
+          p.animAccum = 0;
+        } else if (distToPlayer <= midAnimDist) {
+          const stride = distToPlayer <= fullAnimDist + (midAnimDist - fullAnimDist) * 0.5 ? 2 : 3;
+          if ((this.pedFrameCounter + pi) % stride === 0) {
+            p.rig.updateAnimation(accum, pedSpeed, isSpeaking);
+            p.animAccum = 0;
+          } else {
+            p.animAccum = accum;
+          }
+        } else {
+          p.animAccum = 0;
+        }
+      } else {
+        p.walkPhase += dt * (pedSpeed * 4.5);
+        const swing = Math.sin(p.walkPhase) * 0.45;
+        p.rig.leftLeg.rotation.x = swing;
+        p.rig.rightLeg.rotation.x = -swing;
+        p.rig.leftArm.rotation.x = -swing * 0.7;
+        p.rig.rightArm.rotation.x = swing * 0.7;
+      }
+    }
+  }
+
+  private spawnImpactSparks(x: number, y: number, z: number, nx: number, nz: number, count: number): void {
+    for (let i = 0; i < count; i++) {
+      this.spawnSpray(
+        x + (Math.random() - 0.5) * 0.45,
+        y + Math.random() * 0.35,
+        z + (Math.random() - 0.5) * 0.45,
+        -nx * (2.5 + Math.random() * 4.5) + (Math.random() - 0.5) * 4.0,
+        2.2 + Math.random() * 4.2,
+        -nz * (2.5 + Math.random() * 4.5) + (Math.random() - 0.5) * 4.0,
+        true,
+      );
+    }
+  }
+
+  private applyVehicleDamage(
+    v: DrivableVehicle,
+    impactSpeedMs: number,
+    hitX: number,
+    hitZ: number,
+    nx: number,
+    nz: number,
+    byPlayer: boolean,
+  ): void {
+    if (impactSpeedMs < 2.2) return;
+    const prevDmg = this.vehicleDamage.get(v.id) ?? 0;
+    const added = Math.max(1, Math.round(impactSpeedMs * 1.45));
+    const nextDmg = Math.min(100, prevDmg + added);
+    this.vehicleDamage.set(v.id, nextDmg);
+    v.dentLevel = Math.min(1.0, nextDmg / 100);
+    this.spawnImpactSparks(hitX, 0.85, hitZ, nx, nz, Math.min(10, Math.max(3, Math.round(impactSpeedMs * 0.7))));
+    if (impactSpeedMs > 4.5) {
+      this.spawnImpactScar(hitX, 1.05, hitZ, v.yaw);
+      this.spawnSmoke(hitX, 0.9, hitZ, 0.52, 1.15);
+    }
+    if (byPlayer && impactSpeedMs > 8.0) {
+      this.triggerCrowdIncident(hitX, hitZ, Math.min(1, impactSpeedMs / 20), true, 'Reckless Crash');
+    }
+  }
+
+  private handleVehicleHitPedestrian(
+    v: DrivableVehicle,
+    p: PedestrianEntity,
+    relVx: number,
+    relVz: number,
+    byPlayer: boolean,
+    obbHit?: { x: number; z: number; nx: number; nz: number; depth: number },
+  ): void {
+    let nx: number;
+    let nz: number;
+    if (obbHit) {
+      p.x = obbHit.x;
+      p.z = obbHit.z;
+      nx = obbHit.nx;
+      nz = obbHit.nz;
+    } else {
+      const pdx = p.x - v.x;
+      const pdz = p.z - v.z;
+      const minD = v.radius + 0.65;
+      const d = Math.hypot(pdx, pdz) || 0.001;
+      nx = pdx / d;
+      nz = pdz / d;
+      const push = minD - d + 0.35;
+      p.x += nx * push;
+      p.z += nz * push;
+    }
+
+    // Avoid re-triggering fresh knockback impulse while already launched or downed
+    if (p.state === 'airborne' || p.state === 'downed') {
+      p.rig.root.position.set(p.x, Math.max(p.rig.root.position.y, this.sampleGroundHeight(p.x, p.z)), p.z);
+      return;
+    }
+
+    const relSpd = Math.hypot(relVx, relVz);
+    const kmh = relSpd * 3.6;
+    const dirX = relSpd > 0.5 ? relVx / relSpd : nx;
+    const dirZ = relSpd > 0.5 ? relVz / relSpd : nz;
+
+    if (kmh < 15) {
+      p.state = 'stagger';
+      p.stateTimer = 1.15;
+      p.vx = dirX * Math.max(1.8, relSpd * 0.55);
+      p.vz = dirZ * Math.max(1.8, relSpd * 0.55);
+      v.speed *= 0.72;
+      if (byPlayer && this.sorryCooldown <= 0) {
+        this.sorryCooldown = 2.6;
+        this.spawnPopup('Watch out!', p.x, 2.3, p.z, '#fde047');
+        this.audio.playBump(0.28);
+      }
+      if (kmh > 4) {
+        this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 1));
+      }
+    } else if (kmh <= 40) {
+      p.state = 'airborne';
+      p.vx = dirX * Math.max(4.5, relSpd * 0.65);
+      p.vz = dirZ * Math.max(4.5, relSpd * 0.65);
+      p.vy = 2.6;
+      p.fallPitch = 0;
+      p.tumbleYaw = 0;
+      v.speed *= 0.55;
+      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 4));
+      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
+      this.audio.playBump(0.58);
+      this.triggerCrowdIncident(p.x, p.z, 0.55, byPlayer, 'Pedestrian Hit');
+    } else {
+      p.state = 'airborne';
+      p.vx = dirX * Math.min(20, relSpd * 0.72);
+      p.vz = dirZ * Math.min(20, relSpd * 0.72);
+      p.vy = THREE.MathUtils.clamp(relSpd * 0.34, 4.2, 8.2);
+      p.fallPitch = 0;
+      p.tumbleYaw = 0;
+      v.speed *= 0.48;
+      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 8));
+      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
+      this.spawnImpactSparks(p.x, 0.9, p.z, -nx, -nz, 5);
+      if (byPlayer) {
+        this.audio.playBump(0.92);
+        this.shakeIntensity = Math.min(0.35, this.shakeIntensity + 0.16);
+      }
+      this.triggerCrowdIncident(p.x, p.z, 1.0, byPlayer, 'High-Speed Hit & Run');
+    }
+    p.rig.root.position.set(p.x, Math.max(p.rig.root.position.y, this.sampleGroundHeight(p.x, p.z)), p.z);
+  }
+
+  private handleVehicleHitCrowdPerson(
+    v: DrivableVehicle,
+    cp: CrowdPersonRef,
+    relVx: number,
+    relVz: number,
+    byPlayer: boolean,
+    obbHit: { x: number; z: number; nx: number; nz: number; depth: number },
+  ): void {
+    cp.x = obbHit.x;
+    cp.z = obbHit.z;
+
+    if (cp.state === 'airborne' || cp.state === 'downed') return;
+
+    const relSpd = Math.hypot(relVx, relVz);
+    const kmh = relSpd * 3.6;
+    const dirX = relSpd > 0.5 ? relVx / relSpd : obbHit.nx;
+    const dirZ = relSpd > 0.5 ? relVz / relSpd : obbHit.nz;
+
+    if (kmh < 15) {
+      cp.state = 'stagger';
+      cp.stateTimer = 1.1;
+      cp.vx = dirX * Math.max(1.8, relSpd * 0.55);
+      cp.vz = dirZ * Math.max(1.8, relSpd * 0.55);
+      v.speed *= 0.74;
+      if (byPlayer && this.sorryCooldown <= 0) {
+        this.sorryCooldown = 2.6;
+        this.spawnPopup('Sorry! Watch out!', cp.x, 2.3, cp.z, '#fde047');
+        this.audio.playBump(0.28);
+      }
+      if (kmh > 4) {
+        this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 1));
+      }
+    } else if (kmh <= 40) {
+      cp.state = 'airborne';
+      cp.vx = dirX * Math.max(4.5, relSpd * 0.65);
+      cp.vz = dirZ * Math.max(4.5, relSpd * 0.65);
+      cp.vy = 2.6;
+      cp.fallPitch = 0;
+      cp.tumbleYaw = 0;
+      v.speed *= 0.55;
+      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 4));
+      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
+      this.audio.playBump(0.58);
+      this.triggerCrowdIncident(cp.x, cp.z, 0.55, byPlayer, 'Pedestrian Hit');
+    } else {
+      cp.state = 'airborne';
+      cp.vx = dirX * Math.min(20, relSpd * 0.72);
+      cp.vz = dirZ * Math.min(20, relSpd * 0.72);
+      cp.vy = THREE.MathUtils.clamp(relSpd * 0.34, 4.2, 8.2);
+      cp.fallPitch = 0;
+      cp.tumbleYaw = 0;
+      v.speed *= 0.48;
+      this.vehicleDamage.set(v.id, Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + 8));
+      v.dentLevel = Math.min(1, (this.vehicleDamage.get(v.id) ?? 0) / 100);
+      this.spawnImpactSparks(cp.x, 0.9, cp.z, -obbHit.nx, -obbHit.nz, 5);
+      if (byPlayer) {
+        this.audio.playBump(0.92);
+        this.shakeIntensity = Math.min(0.35, this.shakeIntensity + 0.16);
+      }
+      this.triggerCrowdIncident(cp.x, cp.z, 1.0, byPlayer, 'High-Speed Hit & Run');
+    }
+  }
+
+  private triggerCrowdIncident(ix: number, iz: number, severity: number, byPlayer: boolean, reason: string): void {
+    this.worldSystems.reportIncident(ix, iz, severity);
+
+    let callerAssigned = false;
+    for (const p of this.pedestrians) {
+      if (p.state === 'airborne' || p.state === 'downed') continue;
+      const dist = Math.hypot(p.x - ix, p.z - iz);
+      if (dist < 42) {
+        if (!callerAssigned && dist > 8 && dist < 34) {
+          callerAssigned = true;
+          p.state = 'call_police';
+          p.stateTimer = 7.5;
+          p.panicX = ix;
+          p.panicZ = iz;
+          this.spawnPopup('Calling Police 112!', p.x, 2.5, p.z, '#f87171');
+        } else {
+          p.state = 'panic';
+          p.stateTimer = 7.0 + Math.random() * 4.0;
+          p.panicX = ix;
+          p.panicZ = iz;
+        }
+      }
+    }
+    if (this.indiaStatesRefs) {
+      for (const cp of this.indiaStatesRefs.crowdPeople) {
+        if (cp.state === 'airborne' || cp.state === 'downed') continue;
+        const dist = Math.hypot(cp.x - ix, cp.z - iz);
+        if (dist < 38) {
+          cp.state = 'panic';
+          cp.stateTimer = 6.5 + Math.random() * 4.0;
+          cp.panicX = ix;
+          cp.panicZ = iz;
+        }
+      }
+    }
+
+    // Pause nearby AI traffic smoothly for emergency scene
+    for (const tv of this.vehicles) {
+      if (!tv.isTraffic || tv.isPoliceCar || tv === this.activeVehicle) continue;
+      if (Math.hypot(tv.x - ix, tv.z - iz) < 28) {
+        tv.accidentPauseTimer = Math.max(tv.accidentPauseTimer ?? 0, 5.0);
+      }
+    }
+
+    if (byPlayer) {
+      const nextWanted = Math.min(5, Math.max(this.wantedLevel + (severity >= 0.75 ? 1 : this.wantedLevel === 0 ? 1 : 0), severity >= 0.9 ? 2 : 1));
+      if (nextWanted > this.wantedLevel) {
+        this.wantedLevel = nextWanted;
+        this.wantedReason = reason;
+        this.audio.playPoliceSirenPulse();
+        this.spawnPopup(`WANTED ★${this.wantedLevel}`, ix, 3.1, iz, '#ef4444');
+      } else {
+        this.wantedReason = reason;
+      }
+      this.wantedDecayTimer = 22.0;
+    }
+  }
+
+  private updatePolicePursuitState(dt: number): void {
+    if (this.wantedLevel <= 0 || this.insideBuilding) return;
+
+    const focus = this.getPlayerFocus();
+    let closestPoliceDist = 9999;
+    for (const v of this.vehicles) {
+      if (!v.isPoliceCar) continue;
+      closestPoliceDist = Math.min(closestPoliceDist, Math.hypot(v.x - focus.x, v.z - focus.z));
+    }
+    this.worldSystems.policeUnits.forEach((_u, id) => {
+      const tf = this.worldSystems.transforms.get(id);
+      if (tf) closestPoliceDist = Math.min(closestPoliceDist, Math.hypot(tf.x - focus.x, tf.z - focus.z));
+    });
+
+    if (closestPoliceDist < 55) {
+      this.audio.playPoliceSirenPulse();
+    }
+
+    // Cornered & slowed down right next to police -> apprehended!
+    const playerSpeedMs = this.playerMode === 'vehicle' && this.activeVehicle
+      ? Math.abs(this.activeVehicle.speed)
+      : Math.hypot(this.footBody.vx, this.footBody.vz);
+    if (closestPoliceDist < 9.5 && playerSpeedMs < 1.8) {
+      this.arrestedHoldTimer += dt;
+      if (this.arrestedHoldTimer >= 2.8) {
+        this.arrestedHoldTimer = 0;
+        const fine = Math.min(this.save.coins, 250 * this.wantedLevel);
+        this.save.coins = Math.max(0, this.save.coins - fine);
+        persistSaveData(this.save);
+        this.wantedLevel = 0;
+        this.wantedReason = null;
+        this.wantedDecayTimer = 0;
+        this.spawnPopup(`Police Fine -${fine} Coins`, focus.x, 3.0, focus.z, '#fb7185');
+        return;
+      }
+    } else {
+      this.arrestedHoldTimer = Math.max(0, this.arrestedHoldTimer - dt * 1.5);
+    }
+
+    // Escape out of police range to cool off Wanted level
+    if (closestPoliceDist > 105) {
+      this.wantedDecayTimer -= dt;
+      if (this.wantedDecayTimer <= 0) {
+        this.wantedLevel = Math.max(0, this.wantedLevel - 1);
+        this.wantedDecayTimer = 14.0;
+        if (this.wantedLevel === 0) {
+          this.wantedReason = null;
+          this.spawnPopup('Wanted Cleared!', focus.x, 2.8, focus.z, '#4ade80');
+        }
+      }
+    } else {
+      this.wantedDecayTimer = 18.0;
     }
   }
 
@@ -3649,23 +5176,71 @@ export class SnowplowGameEngine {
   private refreshCombinedObstacles(): void {
     const chunkVer = this.indiaStatesRefs ? this.indiaStatesRefs.getChunkVersion() : 0;
     const cityLoaded = Boolean(this.cityRefs);
-    if (chunkVer === this.lastChunkVersion && cityLoaded === this.lastCityLoaded && this.combinedObstacles.length > 0) {
+    const heroLoaded = Boolean(this.heroStreet);
+    if (
+      chunkVer === this.lastChunkVersion &&
+      cityLoaded === this.lastCityLoaded &&
+      heroLoaded === this.lastHeroLoaded &&
+      this.combinedObstacles.length > 0
+    ) {
       return;
     }
     this.lastChunkVersion = chunkVer;
     this.lastCityLoaded = cityLoaded;
+    this.lastHeroLoaded = heroLoaded;
     this.combinedObstacles.length = 0;
+    this.combinedObbs.length = 0;
+    this.physicalDoors.length = 0;
+    this.walkInShops.length = 0;
+    this.travelTerminals.length = 0;
+
+    if (this.heroStreet) {
+      for (const d of this.heroStreet.physicalDoors) this.physicalDoors.push(d);
+    }
     if (this.cityRefs) {
       for (const b of this.cityRefs.obstacleBoxes) this.combinedObstacles.push(b);
+      for (const obb of this.cityRefs.obstacleObbs) this.combinedObbs.push(obb);
+      for (const d of this.cityRefs.physicalDoors) this.physicalDoors.push(d);
+      for (const s of this.cityRefs.walkInShops) this.walkInShops.push(s);
+      for (const t of this.cityRefs.travelTerminals) this.travelTerminals.push(t);
     }
     if (this.indiaStatesRefs) {
       for (const b of this.indiaStatesRefs.obstacleBoxes) this.combinedObstacles.push(b);
+      for (const obb of this.indiaStatesRefs.obstacleObbs) this.combinedObbs.push(obb);
+      for (const d of this.indiaStatesRefs.physicalDoors) this.physicalDoors.push(d);
+      for (const s of this.indiaStatesRefs.walkInShops) this.walkInShops.push(s);
+      for (const t of this.indiaStatesRefs.travelTerminals) this.travelTerminals.push(t);
     }
     if (this.constructionSys) {
       for (const b of this.constructionSys.obstacleBoxes) this.combinedObstacles.push(b);
     }
     for (const b of this.tollPlazas.boxes) this.combinedObstacles.push(b);
     for (const b of this.coastalWorld.boxes) this.combinedObstacles.push(b);
+    this.obstacleGrid.rebuild(this.combinedObstacles);
+    this.physicsWorker?.setObstacles(this.combinedObstacles);
+
+    // Populate shelf items inside newly active walk-in shops & clean up unmounted shop shelves
+    const activeShopIds = new Set(this.walkInShops.map((s) => s.id));
+    this.seededShopIds.forEach((sid) => {
+      if (!activeShopIds.has(sid)) {
+        this.worldItemSys.clearShopItemsForShop(sid);
+        this.seededShopIds.delete(sid);
+      }
+    });
+    for (let i = 0; i < this.walkInShops.length; i++) {
+      const shop = this.walkInShops[i];
+      if (this.seededShopIds.has(shop.id)) continue;
+      this.seededShopIds.add(shop.id);
+      for (let k = 0; k < shop.stockSlots.length; k++) {
+        const slot = shop.stockSlots[k];
+        this.worldItemSys.spawnWorldItem(slot.templateId, slot.wx, slot.wy, slot.wz, {
+          shopId: shop.id,
+          paid: false,
+          yaw: slot.yaw,
+          shelfResting: true,
+        });
+      }
+    }
   }
 
   private spawnImpactScar(x: number, y: number, z: number, yaw: number): void {
@@ -3696,16 +5271,20 @@ export class SnowplowGameEngine {
     v: DrivableVehicle,
     x: number,
     z: number,
-  ): { x: number; z: number; hit: boolean } {
+  ): { x: number; z: number; hit: boolean; nx: number; nz: number } {
     const body = this.getOrCreateVehicleBody(v);
     let rx = x;
     let rz = z;
     let hit = false;
+    let outNx = Math.sin(v.yaw);
+    let outNz = Math.cos(v.yaw);
     const broadRad = Math.hypot(body.halfW, body.halfD) + 0.5;
     const obb = { cx: rx, cz: rz, halfW: body.halfW, halfD: body.halfD, yaw: v.yaw };
 
-    for (let i = 0; i < this.combinedObstacles.length; i++) {
-      const box = this.combinedObstacles[i];
+    this.obstacleGrid.query(rx - broadRad, rx + broadRad, rz - broadRad, rz + broadRad, this.gridQueryOut);
+    for (let k = 0; k < this.gridQueryOut.length; k++) {
+      const box = this.combinedObstacles[this.gridQueryOut[k]];
+      if (!box) continue;
       if (rx + broadRad < box.minX || rx - broadRad > box.maxX || rz + broadRad < box.minZ || rz - broadRad > box.maxZ) {
         continue;
       }
@@ -3714,19 +5293,97 @@ export class SnowplowGameEngine {
       const manifold = resolveObbSatMtv(obb, aabbToObb(box));
       if (manifold.hit) {
         hit = true;
+        outNx = manifold.nx;
+        outNz = manifold.nz;
         // Normal points from A (vehicle) toward B (wall/tree), so push vehicle along -normal
         rx -= manifold.nx * (manifold.depth + 0.008);
         rz -= manifold.nz * (manifold.depth + 0.008);
       }
     }
+    for (let k = 0; k < this.combinedObbs.length; k++) {
+      const wob = this.combinedObbs[k];
+      const maxSpan = broadRad + Math.hypot(wob.halfW, wob.halfD);
+      if (Math.abs(rx - wob.cx) > maxSpan || Math.abs(rz - wob.cz) > maxSpan) continue;
+      obb.cx = rx;
+      obb.cz = rz;
+      const manifold = resolveObbSatMtv(obb, wob);
+      if (manifold.hit) {
+        hit = true;
+        outNx = manifold.nx;
+        outNz = manifold.nz;
+        rx -= manifold.nx * (manifold.depth + 0.008);
+        rz -= manifold.nz * (manifold.depth + 0.008);
+      }
+    }
+    for (let k = 0; k < this.physicalDoors.length; k++) {
+      const door = this.physicalDoors[k];
+      if (door.isOpen && door.currentAngle >= 1.15) continue;
+      const dob = door.colliderObb;
+      const maxSpan = broadRad + dob.halfW + 0.4;
+      if (Math.abs(rx - dob.cx) > maxSpan || Math.abs(rz - dob.cz) > maxSpan) continue;
+      obb.cx = rx;
+      obb.cz = rz;
+      const manifold = resolveObbSatMtv(obb, dob);
+      if (manifold.hit) {
+        hit = true;
+        outNx = manifold.nx;
+        outNz = manifold.nz;
+        rx -= manifold.nx * (manifold.depth + 0.008);
+        rz -= manifold.nz * (manifold.depth + 0.008);
+      }
+    }
     // Vehicles CAN enter lakes & ocean so they sink realistically instead of bouncing off invisible walls!
-    return { x: rx, z: rz, hit };
+    return { x: rx, z: rz, hit, nx: outNx, nz: outNz };
   }
 
-  private resolveCollisions(x: number, z: number, radius: number): { x: number; z: number; hit: boolean } {
-    const res = resolveCircleVsAabbs(x, z, radius, this.combinedObstacles);
+  private resolveCollisions(
+    x: number,
+    z: number,
+    radius: number,
+  ): { x: number; z: number; hit: boolean; nx: number; nz: number } {
+    const pad = radius + 0.5;
+    this.obstacleGrid.query(x - pad, x + pad, z - pad, z + pad, this.gridQueryOut);
+    this.gridBoxScratch.length = 0;
+    for (let k = 0; k < this.gridQueryOut.length; k++) {
+      const box = this.combinedObstacles[this.gridQueryOut[k]];
+      if (box) this.gridBoxScratch.push(box);
+    }
+    const res = resolveCircleVsAabbs(x, z, radius, this.gridBoxScratch);
+    let rx = res.x;
+    let rz = res.z;
+    let hit = res.hit;
+    let nx = res.nx;
+    let nz = res.nz;
+    for (let k = 0; k < this.combinedObbs.length; k++) {
+      const wob = this.combinedObbs[k];
+      const maxSpan = radius + Math.hypot(wob.halfW, wob.halfD) + 0.5;
+      if (Math.abs(rx - wob.cx) > maxSpan || Math.abs(rz - wob.cz) > maxSpan) continue;
+      const obbHit = resolveCircleVsObb(rx, rz, radius, wob);
+      if (obbHit.hit) {
+        rx = obbHit.x;
+        rz = obbHit.z;
+        hit = true;
+        nx = obbHit.nx;
+        nz = obbHit.nz;
+      }
+    }
+    for (let k = 0; k < this.physicalDoors.length; k++) {
+      const door = this.physicalDoors[k];
+      if (door.isOpen && door.currentAngle >= 1.15) continue;
+      const dob = door.colliderObb;
+      const maxSpan = radius + dob.halfW + 0.4;
+      if (Math.abs(rx - dob.cx) > maxSpan || Math.abs(rz - dob.cz) > maxSpan) continue;
+      const obbHit = resolveCircleVsObb(rx, rz, radius, dob);
+      if (obbHit.hit) {
+        rx = obbHit.x;
+        rz = obbHit.z;
+        hit = true;
+        nx = obbHit.nx;
+        nz = obbHit.nz;
+      }
+    }
     // Players CAN walk/exit into lakes & ocean to swim back to land!
-    return { x: res.x, z: res.z, hit: res.hit };
+    return { x: rx, z: rz, hit, nx, nz };
   }
 
   private rebuildWorldSystemsVisuals(): void {
@@ -3911,6 +5568,11 @@ export class SnowplowGameEngine {
       if (v.id !== 'jcb_hero') v.dispose();
     }
     this.vehicles = [];
+    this.vehicleDamage.clear();
+    this.wantedLevel = 0;
+    this.wantedDecayTimer = 0;
+    this.wantedReason = null;
+    this.arrestedHoldTimer = 0;
     for (const p of this.pedestrians) {
       this.scene.remove(p.rig.root);
       p.rig.dispose();
@@ -3921,6 +5583,27 @@ export class SnowplowGameEngine {
       b.dispose();
     }
     this.bells = [];
+    if (this.worldItemSys.getHeldItem()) {
+      this.worldItemSys.consumeHeldItem();
+    }
+    this.worldItemSys.clearAllNonHeld();
+    this.heldItemName = null;
+    this.seededShopIds.clear();
+    this.physicalDoors = [];
+    this.walkInShops = [];
+    this.nearbyDoor = null;
+    this.nearbyItem = null;
+    this.pendingPickupItem = null;
+    this.insideShop = null;
+    this.lastVisibleRoofShop = null;
+    this.nearCounter = false;
+    this.shopkeeperGreeting = null;
+    this.shopWarning = null;
+    this.activeShopMenu = null;
+    this.shopInteriorLight.intensity = 0;
+    this.lastChunkVersion = -1;
+    this.lastCityLoaded = false;
+    this.lastHeroLoaded = false;
 
     const disposedMats = new Set<THREE.Material>();
     while (this.roadGroup.children.length > 0) {
@@ -3936,7 +5619,7 @@ export class SnowplowGameEngine {
     // Apply atmospheric mood
     const m = this.layout.mood;
     this.scene.background = new THREE.Color(m.skyColor);
-    this.scene.fog = new THREE.FogExp2(m.fogColor, m.fogDensity);
+    this.scene.fog = new THREE.Fog(m.fogColor, this.renderTiers.fogNear, this.renderTiers.fogFar);
     this.sunLight.color.setHex(m.sunColor);
     this.sunLight.intensity = Math.min(1.68, m.sunIntensity * 0.75);
     this.hemiLight.color.setHex(m.hemiSky);
@@ -4116,9 +5799,56 @@ export class SnowplowGameEngine {
       cityWaterShader.dispose();
     }
     this.scene.add(this.cityRefs.group);
+    // Register discrete city buildings/landmarks with tiered LOD manager (skip world-spanning terrain & InstancedMeshes)
+    const lodBox = new THREE.Box3();
+    const lodCenter = new THREE.Vector3();
+    const lodSize = new THREE.Vector3();
+    for (const child of this.cityRefs.group.children) {
+      if (child.userData.noLodCull || (child as THREE.InstancedMesh).isInstancedMesh) continue;
+      lodBox.setFromObject(child);
+      if (lodBox.isEmpty()) continue;
+      lodBox.getSize(lodSize);
+      if (lodSize.x > 320 || lodSize.z > 320) continue;
+      lodBox.getCenter(lodCenter);
+      const radius = Math.max(4, Math.hypot(lodSize.x, lodSize.y, lodSize.z) * 0.5);
+      const category: LodTierCategory =
+        (child.userData.lodCategory as LodTierCategory | undefined) ??
+        (Math.max(lodSize.x, lodSize.y, lodSize.z) >= 42 ? 'TerrainLandmark' : 'Building');
+      this.lodManager.register({
+        object: child,
+        x: lodCenter.x,
+        y: lodCenter.y,
+        z: lodCenter.z,
+        radius,
+        highDist: 160,
+        midDist: 260,
+        cullDist: 300,
+        category,
+      });
+    }
     // Street life details: road wear decals, balconies, wind-swaying laundry, AC units, drainpipes, cables, signs, bus stops, bikes, light pools, puddles, footprints, mist & exhaust!
     this.streetDetails = buildStreetDetailsSystem(this.layout, this.shaderRegistry);
     this.scene.add(this.streetDetails.group);
+    // Register discrete tagged street clutter/shelters (never cull origin-less FX InstancedMeshes like footprints/mist/exhaust)
+    for (const child of this.streetDetails.group.children) {
+      const cat = child.userData.lodCategory as LodTierCategory | undefined;
+      if (!cat || (child as THREE.InstancedMesh).isInstancedMesh) continue;
+      lodBox.setFromObject(child);
+      if (lodBox.isEmpty()) continue;
+      lodBox.getCenter(lodCenter);
+      lodBox.getSize(lodSize);
+      this.lodManager.register({
+        object: child,
+        x: lodCenter.x,
+        y: lodCenter.y,
+        z: lodCenter.z,
+        radius: Math.max(2, Math.hypot(lodSize.x, lodSize.y, lodSize.z) * 0.5),
+        highDist: 35,
+        midDist: 55,
+        cullDist: 66,
+        category: cat,
+      });
+    }
     // Stage 2 showcase street: Srinagar Residency Boulevard upgraded PBR sidewalks, curbs, drains, drifts, bespoke buildings, winter trees, 3D TubeGeometry wires & gooseneck streetlights
     this.heroStreet = buildHeroStreetKit(this.layout, this.textures, this.shaderRegistry);
     this.scene.add(this.heroStreet.group);
@@ -4127,12 +5857,13 @@ export class SnowplowGameEngine {
     }
     this.indiaStatesRefs = buildIndiaStatesWorld(this.textures, this.shaderRegistry);
     this.scene.add(this.indiaStatesRefs.group);
-    this.indiaStatesRefs.updateStreaming(this.layout.spawn.x, this.layout.spawn.z, 0.016, 0, this.timeOfDay, 0);
+    this.indiaStatesRefs.updateStreaming(this.layout.spawn.x, this.layout.spawn.z, 0.016, 0, this.timeOfDay, 0, this.renderTiers.tier3DynamicActor);
 
     // Build 10 active construction sites across Indian states (bricks, sand, stones + 5-stage buildings)
     this.constructionSys = buildConstructionSitesSystem(getConstructionSites(), this.constructionSave.stages);
     this.scene.add(this.constructionSys.group);
     this.lastCityLoaded = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     // Spawn Hero Yellow JCB parked right near the open-world start!
     this.jcbRig.updateUpgrades(this.save.upgrades);
@@ -4202,11 +5933,21 @@ export class SnowplowGameEngine {
       road_roller: 15.0,
       bulldozer: 14.0,
     };
-    for (const vs of this.layout.vehicles) {
-      const rig: GenericVehicleRig = createRoadVehicle(vs.kind, this.textures, vs.color);
+    for (let vi = 0; vi < this.layout.vehicles.length; vi++) {
+      const vs = this.layout.vehicles[vi];
+      const rig: GenericVehicleRig = createRoadVehicle(vs.kind, this.textures, vs.color, vi);
       const startY = vs.isAirPatrol ? (vs.patrolAlt ?? 34) : 0.125;
       if (rig.riderGroup) {
         rig.riderGroup.visible = Boolean(vs.isTraffic);
+        if (vs.isTraffic && rig.riderGroup.children.length === 0) {
+          const rider = createPersonCharacter(vs.color ?? 0x1e3a8a, 0x111827, null, false, false, vi % 5);
+          rider.root.position.set(0, 0.1, -0.15);
+          rider.leftLeg.rotation.x = -0.95;
+          rider.rightLeg.rotation.x = -0.95;
+          rider.leftArm.rotation.x = -1.05;
+          rider.rightArm.rotation.x = -1.05;
+          rig.riderGroup.add(rider.root);
+        }
       }
       if (rig.driverGroup) {
         rig.driverGroup.visible = Boolean(vs.isTraffic);
@@ -4275,6 +6016,75 @@ export class SnowplowGameEngine {
       veh.root.rotation.y = veh.yaw;
       this.scene.add(veh.root);
       this.vehicles.push(veh);
+    }
+
+    // Spawn 2 Active Police Patrol Interceptor SUVs (patrol streets calmly & chase/block player on crime!)
+    const policeSpecs: Array<{ id: string; x: number; z: number; yaw: number; axis: 'x' | 'z'; min: number; max: number }> = [
+      { id: 'police_car_1', x: -75, z: 3.6, yaw: Math.PI / 2, axis: 'x', min: -160, max: 160 },
+      { id: 'police_car_2', x: 118, z: -3.6, yaw: -Math.PI / 2, axis: 'x', min: -160, max: 180 },
+    ];
+    const barBaseGeo = new THREE.BoxGeometry(0.95, 0.14, 0.24);
+    const barRedGeo = new THREE.BoxGeometry(0.38, 0.16, 0.26);
+    const barBlueGeo = new THREE.BoxGeometry(0.38, 0.16, 0.26);
+    const barBaseMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 });
+    for (const ps of policeSpecs) {
+      const rig: GenericVehicleRig = createRoadVehicle('suv', this.textures, 0x1e293b);
+      if (rig.driverGroup) rig.driverGroup.visible = true;
+      const barBase = new THREE.Mesh(barBaseGeo, barBaseMat);
+      barBase.position.set(0, 1.92, 0.12);
+      const redMesh = new THREE.Mesh(barRedGeo, new THREE.MeshBasicMaterial({ color: 0x450a0a }));
+      redMesh.position.set(-0.26, 1.93, 0.12);
+      const blueMesh = new THREE.Mesh(barBlueGeo, new THREE.MeshBasicMaterial({ color: 0x0c1a3a }));
+      blueMesh.position.set(0.26, 1.93, 0.12);
+      rig.bodyPivot.add(barBase, redMesh, blueMesh);
+
+      const props = getVehiclePhysicsProps('suv');
+      const pVeh: DrivableVehicle = {
+        id: ps.id,
+        kind: 'suv',
+        name: 'Police Interceptor SUV',
+        root: rig.root,
+        bodyPivot: rig.bodyPivot,
+        exteriorShell: rig.exteriorShell,
+        cockpit: rig.cockpit,
+        boundingRadius: rig.boundingRadius,
+        visualCenterY: rig.visualCenterY,
+        wheels: rig.wheels,
+        frontWheelPivots: rig.frontWheelPivots,
+        headlightGlowLeft: rig.headlightGlowLeft,
+        headlightGlowRight: rig.headlightGlowRight,
+        headlightMat: rig.headlightMat,
+        brakeLightMat: rig.brakeLightMat,
+        leftSignalMat: rig.leftSignalMat,
+        rightSignalMat: rig.rightSignalMat,
+        x: ps.x,
+        y: 0.125,
+        z: ps.z,
+        yaw: ps.yaw,
+        speed: 0,
+        radius: getVehicleCollisionRadius('suv'),
+        wheelSpin: 0,
+        steerAngle: 0,
+        maxSpeedBase: 44.0,
+        gripBase: 1.18,
+        isTraffic: true,
+        isPoliceCar: true,
+        policeBeacons: { red: redMesh, blue: blueMesh },
+        driverGroup: rig.driverGroup,
+        routeLabel: 'Police Patrol',
+        routeAxis: ps.axis,
+        routeMin: ps.min,
+        routeMax: ps.max,
+        routeDir: ps.yaw > 0 ? 1 : -1,
+        aiSpeed: 11.5,
+        dispose: rig.dispose,
+      };
+      pVeh.rigidBody = createRigidBody(pVeh.id, pVeh.x, pVeh.y, pVeh.z, pVeh.yaw, props);
+      pVeh.root.add(createContactShadowDisc(this.textures.contactShadow, props.halfW * 1.42, props.halfD * 1.24, 0.58, -0.095));
+      pVeh.root.position.set(pVeh.x, pVeh.y, pVeh.z);
+      pVeh.root.rotation.y = pVeh.yaw;
+      this.scene.add(pVeh.root);
+      this.vehicles.push(pVeh);
     }
 
     // Spawn usable heavy construction machines parked at every construction site across India!
@@ -4401,6 +6211,7 @@ export class SnowplowGameEngine {
         rig,
         x: ps.x,
         z: ps.z,
+        y: 0.04,
         axis: ps.axis,
         min: ps.min,
         max: ps.max,
@@ -4408,11 +6219,48 @@ export class SnowplowGameEngine {
         speed: ps.speed,
         walkPhase: Math.random() * Math.PI * 2,
         isSoldier: ps.isSoldier,
+        mass: ps.isSoldier ? 82 : 70,
+        vx: 0,
+        vy: 0,
+        vz: 0,
       });
     }
 
     this.refreshCombinedObstacles();
+    if (this.physicsWorker) {
+      this.physicsWorker.syncVehicles(
+        this.vehicles.map((v, idx) => ({
+          index: idx,
+          kind: v.kind,
+          x: v.x,
+          y: v.y,
+          z: v.z,
+          yaw: v.yaw,
+          halfW: v.rigidBody?.halfW ?? 1.0,
+          halfD: v.rigidBody?.halfD ?? 2.2,
+          height: v.rigidBody?.height ?? 1.6,
+          mass: v.rigidBody?.mass ?? 1500,
+          wheelRadius: 0.36,
+          isActive: v === this.activeVehicle,
+        })),
+      );
+      this.physicsWorker.syncCrowd(
+        this.pedestrians.map((p, idx) => ({
+          index: idx,
+          x: p.x,
+          y: p.y ?? 0,
+          z: p.z,
+          yaw: p.rig.root.rotation.y,
+          speed: p.speed,
+          axis: p.axis,
+          min: p.min,
+          max: p.max,
+          dir: p.dir,
+        })),
+      );
+    }
     this.rebuildWorldSystemsVisuals();
+    this.seedOutdoorWorldTools();
 
     // Old collectible golden bells & streak system removed per user request
     this.bellsCollected = 0;
@@ -4512,18 +6360,10 @@ export class SnowplowGameEngine {
     this.seasonSnowFactor = 1.0;
 
     if (name === 'interior') {
-      this.debugViewLock = null;
-      if (!this.insideBuilding) {
-        const target = this.cityRefs?.enterableBuildings.find((b) => b.kind === 'house') ?? this.cityRefs?.enterableBuildings[0];
-        if (target) this.enterBuilding(target);
-      }
-      if (this.activeInterior) {
-        const py = INTERIOR_ORIGIN_Y + 2.25;
-        this.debugViewLock = {
-          pos: new THREE.Vector3(0.8, py, this.activeInterior.spawnZ + 1.8),
-          look: new THREE.Vector3(-0.4, INTERIOR_ORIGIN_Y + 1.35, this.activeInterior.spawnZ - 5.2),
-        };
-      }
+      this.debugViewLock = {
+        pos: new THREE.Vector3(-23.0, 2.35, -14.0),
+        look: new THREE.Vector3(-23.0, 1.4, -22.0),
+      };
       this.updateImmersiveCamera(0.016);
       return;
     }
@@ -4568,6 +6408,7 @@ export class SnowplowGameEngine {
     this.heroStreet?.update(0.016, this.elapsedClock, name === 'night' ? 1 : 0, 1.0);
     this.updateImmersiveCamera(0.016);
     this.csm?.update();
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   private getDebugStats(): Record<string, unknown> {
@@ -4588,6 +6429,8 @@ export class SnowplowGameEngine {
       this.combinedObstacles.length,
       this.indiaStatesRefs ? this.indiaStatesRefs.getActiveChunkCount() : 0,
       TOTAL_SIMULATED_POPULATION,
+      this.renderBackendLabel,
+      this.physicsWorker?.getBackendLabel() ?? 'Main Thread (Fallback)',
     );
     return {
       drawCalls: this.renderer.info.render.calls,
@@ -4609,7 +6452,7 @@ export class SnowplowGameEngine {
   }
 
   private enterBuilding(b: EnterableBuildingData): void {
-    this.savedFog = this.scene.fog as THREE.FogExp2 | null;
+    this.savedFog = this.scene.fog instanceof THREE.Fog ? this.scene.fog : null;
     this.savedSky = this.scene.background instanceof THREE.Color ? this.scene.background.clone() : null;
     this.scene.fog = null;
     this.scene.background = new THREE.Color(0x1e1a16);
@@ -4702,6 +6545,7 @@ export class SnowplowGameEngine {
 
   public setGameDay(day: number): void {
     this.gameDay = Math.max(1, Math.floor(day));
+    this.saveTravelState();
     this.emitSnapshot();
   }
 
@@ -4722,6 +6566,10 @@ export class SnowplowGameEngine {
     this.transitionTimer = 0;
     this.transitionCallback = null;
     this.transitionLabel = null;
+    this.wantedLevel = 0;
+    this.wantedDecayTimer = 0;
+    this.wantedReason = null;
+    this.arrestedHoldTimer = 0;
 
     // Exit any active vehicle, train, ride, or flight cleanly
     if (this.trainRiding) {
@@ -4743,19 +6591,21 @@ export class SnowplowGameEngine {
       this.exitInteriorImmediate();
     }
 
-    const foundHome = this.cityRefs?.enterableBuildings.find((b) => b.kind === 'house');
-    const homeBuilding: EnterableBuildingData = foundHome ?? {
-      id: 'player_home',
-      name: 'My Home',
-      kind: 'house',
-      doorX: -18,
-      doorZ: 10,
-      doorYaw: Math.PI,
-    };
-
-    this.footX = homeBuilding.doorX;
-    this.footZ = homeBuilding.doorZ;
-    this.footYaw = homeBuilding.doorYaw;
+    this.footX = -6.0;
+    this.footZ = 10.6;
+    this.footYaw = Math.PI;
+    this.footBody.x = this.footX;
+    this.footBody.z = this.footZ;
+    this.footBody.y = this.sampleGroundHeight(this.footX, this.footZ);
+    this.footBody.vx = 0;
+    this.footBody.vy = 0;
+    this.footBody.vz = 0;
+    this.footBody.grounded = true;
+    this.driverRig.root.position.set(this.footX, this.footBody.y, this.footZ);
+    this.driverRig.root.rotation.set(0, this.footYaw, 0);
+    this.driverRig.root.visible = this.isChaseCamera();
+    this.insideShop = null;
+    this.activeShopMenu = null;
     this.phase = 'playing';
 
     this.homeState = {
@@ -4764,8 +6614,7 @@ export class SnowplowGameEngine {
     };
     saveHomeState(this.homeState);
 
-    this.enterBuilding(homeBuilding);
-    this.spawnPopup('Respawned at Home', this.interiorPlayerX, 2.6, this.interiorPlayerZ, '#38bdf8');
+    this.spawnPopup('Residency Boulevard', this.footX, 2.6, this.footZ, '#38bdf8');
     this.emitSnapshot();
   }
 
@@ -5026,6 +6875,130 @@ export class SnowplowGameEngine {
       return;
     }
 
+    // Inside Boarded Airplane / Train / Bus Cabin: Sit down in assigned seat OR Stand up!
+    if (this.boardedTransit) {
+      const b = this.boardedTransit;
+      const tkt = this.tickets.find((t) => t.id === b.ticketId);
+      if (b.phase === 'waiting_departure' || b.phase === 'arrived') {
+        b.phase = b.phase === 'arrived' ? 'arrived' : 'walk_aisle';
+        if (b.phase === 'walk_aisle' && tkt) tkt.status = 'boarded';
+        const seat = b.craft.seats.find((s) => s.seatId === b.seatNumber);
+        if (seat) {
+          b.localX = seat.localX;
+          b.localZ = seat.localZ > 0 ? Math.max(0, seat.localZ - 0.55) : Math.min(0, seat.localZ + 0.55);
+          b.localY = b.craft.floorY;
+        }
+        this.driverRig.leftLeg.rotation.x = 0;
+        this.driverRig.rightLeg.rotation.x = 0;
+        this.driverRig.leftArm.rotation.x = 0;
+        this.driverRig.rightArm.rotation.x = 0;
+        this.audio.playDoorOpen();
+        this.spawnPopup('Standing in cabin aisle — walk out door', this.footX, b.craft.group.position.y + 2.4, this.footZ, '#fde68a');
+        this.saveTravelState();
+        this.emitSnapshot();
+      } else if (b.phase === 'walk_aisle') {
+        if (b.nearSeatId && b.nearSeatIsAssigned) {
+          const seat = b.craft.seats.find((s) => s.seatId === b.nearSeatId);
+          if (seat && tkt) {
+            b.localX = seat.localX;
+            b.localZ = seat.localZ;
+            b.localY = seat.cushionY;
+            b.localYaw = seat.facingLocalYaw;
+            tkt.status = 'seated';
+            const nowAbs = toAbsoluteGameMinutes(this.gameDay, this.timeOfDay);
+            if (nowAbs >= tkt.departureAbsMin) {
+              b.phase = 'door_closing';
+              b.doorCloseTimer = 1.8;
+              this.spawnPopup('Seated! Cabin doors closing for departure…', this.footX, b.craft.group.position.y + 2.6, this.footZ, '#4ade80');
+            } else {
+              b.phase = 'waiting_departure';
+              this.spawnPopup(`Seated in ${seat.seatId}! Departs ${tkt.departureTimeLabel} (Press T to wait)`, this.footX, b.craft.group.position.y + 2.6, this.footZ, '#38bdf8');
+            }
+            this.audio.playPhonePing();
+            this.saveTravelState();
+            this.emitSnapshot();
+          }
+        } else if (b.nearSeatId && !b.nearSeatIsAssigned) {
+          this.audio.playBump(0.35);
+          this.spawnPopup(`Reserved Seat ${b.nearSeatId} — Walk to highlighted Seat ${b.seatNumber}`, this.footX, b.craft.group.position.y + 2.5, this.footZ, '#fb923c');
+        }
+      }
+      return;
+    }
+
+    // Physical Hinged Door: smooth hand-reach animation + 0° <-> 90° swing (no teleport!)
+    if (this.playerMode === 'on_foot' && this.nearbyDoor) {
+      const door = this.nearbyDoor;
+      const nextOpen = !door.isOpen;
+      door.isOpen = nextOpen;
+      door.targetAngle = nextOpen ? Math.PI / 2 : 0;
+      // If part of a double-leaf doorway (_L / _R), toggle the paired leaf simultaneously
+      const baseId = door.id.replace(/_(L|R)$/, '');
+      for (const other of this.physicalDoors) {
+        if (other !== door && other.id.replace(/_(L|R)$/, '') === baseId) {
+          other.isOpen = nextOpen;
+          other.targetAngle = door.targetAngle;
+        }
+      }
+      this.doorReachTimer = 0.42;
+      this.doorReachTarget.copy(door.handleWorldPos);
+      this.audio.playDoorOpen();
+      this.emitSnapshot();
+      return;
+    }
+
+    // Terminal Check-In Counter Verification OR Physical Onboarding onto Parked Craft
+    if (this.playerMode === 'on_foot' && this.travelActionPrompt) {
+      const prompt = this.travelActionPrompt;
+      if (prompt.kind === 'checkin') {
+        const tkt = this.tickets.find((t) => t.id === prompt.ticketId && t.status === 'booked');
+        if (tkt) {
+          tkt.status = 'checked_in';
+          this.activeTicketId = tkt.id;
+          this.audio.playUpgradeBuy();
+          this.spawnPopup(
+            `Verified ${tkt.pnr}! Proceed out rear ${tkt.gateOrPlatform} to board Seat ${tkt.seatNumber}`,
+            this.footX,
+            2.6,
+            this.footZ,
+            '#4ade80',
+          );
+          this.saveTravelState();
+          this.emitSnapshot();
+          return;
+        }
+      } else if (prompt.kind === 'board' && prompt.ticketId) {
+        this.boardDockedCraft(prompt.ticketId);
+        return;
+      } else if (prompt.kind === 'wait_lounge') {
+        this.waitUntilDeparture();
+        return;
+      }
+    }
+
+    // Shopkeeper Counter: pay carried unpaid item OR open "What do you want?" buy menu
+    if (this.playerMode === 'on_foot' && this.insideShop && this.nearCounter) {
+      const held = this.worldItemSys.getHeldItem();
+      if (held && !held.paid) {
+        this.payCounterItem();
+      } else {
+        this.openShopMenu();
+      }
+      return;
+    }
+
+    // Bare-hand world/shelf item pickup when right next to an item and not boarding a vehicle/train/ride
+    if (
+      this.playerMode === 'on_foot' &&
+      this.nearbyItem &&
+      !this.nearbyVehicle &&
+      !this.trainNearby &&
+      !this.nearbyRide
+    ) {
+      this.setHandAction('pickup');
+      return;
+    }
+
     // Board Express Train near train or station platform!
     if (this.playerMode === 'on_foot' && this.trainNearby) {
       this.startDoorTransition('Opening Express Train door…', this.trainX, 2.0, RAIL_TRACK_Z, () => {
@@ -5053,15 +7026,6 @@ export class SnowplowGameEngine {
           this.emitSnapshot();
         },
       );
-      return;
-    }
-
-    // Enter Building with realistic door-open & walk-in animation!
-    if (this.playerMode === 'on_foot' && this.nearbyBuilding) {
-      const targetB = this.nearbyBuilding;
-      this.startDoorTransition(`Opening ${targetB.name} door…`, targetB.doorX, 1.5, targetB.doorZ, () => {
-        this.enterBuilding(targetB);
-      });
       return;
     }
 
@@ -5331,184 +7295,696 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
-  // Sawari App: Big AC Interstate Coach Bus driven by a real driver to drop you in ANY Indian State/UT!
-  public bookSawariBus(targetStateId: StateId): void {
-    this.audio.unlock();
-    this.audio.playPhonePing();
-    const targetState = INDIAN_STATES.find((s) => s.id === targetStateId) ?? INDIAN_STATES[0];
-    if (this.insideBuilding) this.exitInteriorImmediate();
-    if (this.activeFlight) return;
-
-    const fx = this.playerMode === 'vehicle' && this.activeVehicle ? this.activeVehicle.x : this.footX;
-    const fz = this.playerMode === 'vehicle' && this.activeVehicle ? this.activeVehicle.z : this.footZ;
-
-    // Clear previous booked ride if waiting/approaching so the bus replaces cleanly
-    const spawnX = fx + 64;
-    const spawnZ = fz + 8;
-
-    const rig = createRoadVehicle('bus', this.textures);
-    if (rig.riderGroup) rig.riderGroup.visible = true;
-    if (rig.driverGroup) rig.driverGroup.visible = true;
-    const veh: DrivableVehicle = {
-      id: `sawari_${this.bookedCounter++}`,
-      kind: 'bus',
-      name: `Sawari AC Coach (${targetState.capital})`,
-      root: rig.root,
-      bodyPivot: rig.bodyPivot,
-      exteriorShell: rig.exteriorShell,
-      cockpit: rig.cockpit,
-      boundingRadius: rig.boundingRadius,
-      visualCenterY: rig.visualCenterY,
-      wheels: rig.wheels,
-      frontWheelPivots: rig.frontWheelPivots,
-      headlightGlowLeft: rig.headlightGlowLeft,
-      headlightGlowRight: rig.headlightGlowRight,
-      x: spawnX,
-      y: 0.125,
-      z: spawnZ,
-      yaw: Math.atan2(fx - spawnX, fz - spawnZ),
-      speed: 0,
-      radius: getVehicleCollisionRadius('bus'),
-      wheelSpin: 0,
-      steerAngle: 0,
-      maxSpeedBase: 72,
-      gripBase: 1.0,
-      isTraffic: false,
-      riderGroup: rig.riderGroup,
-      driverGroup: rig.driverGroup,
-      dispose: rig.dispose,
-    };
-    veh.root.position.set(spawnX, 0.125, spawnZ);
-    veh.root.rotation.y = veh.yaw;
-    this.scene.add(veh.root);
-    this.vehicles.push(veh);
-
-    const driverNames = ['Harpreet', 'Suresh', 'Mahesh', 'Iqbal', 'Ramesh', 'Deepak'];
-    const driverName = driverNames[this.bookedCounter % driverNames.length];
-    const distKm = Math.max(2, Math.round(Math.abs(targetState.centerX - fx) / 1000));
-    const fare = Math.min(2500, Math.max(150, Math.round(150 + distKm * 0.9)));
-
-    this.bookedRide = {
-      vehicle: veh,
-      kind: 'sawari',
-      driverName,
-      phase: 'approaching',
-      pickupX: fx + 5.2,
-      pickupZ: fz + 2.8,
-      destX: targetState.centerX,
-      destZ: 18,
-      destName: `${targetState.capital}, ${targetState.name}`,
-      stuckTimer: 0,
-      lastX: spawnX,
-      lastZ: spawnZ,
-      reverseTimer: 0,
-      yieldTimer: 0,
-      escapeSign: 1,
-      recoveredCount: 0,
-      isInterstate: Math.abs(targetState.centerX - fx) > WORLD_CONFIG.stateSpacing,
-    };
-
-    this.recordBankTxn(`Sawari Bus → ${targetState.name}`, -fare);
-    this.spawnPopup(`Sawari Coach (${driverName}) arriving!`, fx, 3.2, fz, '#f59e0b');
-    this.emitSnapshot();
+  // Save calendar date, clock & digital tickets to localStorage
+  private saveTravelState(): void {
+    persistTravelSave({
+      gameDay: this.gameDay,
+      timeOfDay: this.timeOfDay,
+      tickets: this.tickets,
+      activeTicketId: this.activeTicketId,
+    });
   }
 
-  // Fastest Transport Mode: Commercial Aeroplane Flight between ANY two Indian States/UTs!
-  public bookFlightToState(targetStateId: StateId): void {
+  // Phone Travel App: Book a Real Flight, Train or Bus Ticket (ZERO teleporting!)
+  public bookTravelTicket(opts: {
+    mode: TravelMode;
+    originStateId: StateId;
+    destStateId: StateId;
+    departureDay: number;
+    departureHour: number;
+    seatNumber?: string;
+  }): TravelTicket | null {
     this.audio.unlock();
-    this.audio.playPhonePing();
-    const targetState = INDIAN_STATES.find((s) => s.id === targetStateId) ?? INDIAN_STATES[0];
-    if (this.insideBuilding) this.exitInteriorImmediate();
-    if (this.trainRiding) this.exitTrain();
-    if (this.activeRide) this.activeRide = null;
-    if (this.activeFlight) {
-      this.scene.remove(this.activeFlight.jetGroup);
+    const focus = this.getPlayerFocus();
+    const originHub = getTerminalForState(opts.originStateId, opts.mode, focus.x);
+    const destNearX = opts.destStateId === 'jk' && opts.originStateId === 'jk'
+      ? (originHub.x < 1000 ? 3500 : 0)
+      : (opts.destStateId === 'jk' ? (Math.abs(focus.x) < 1000 ? 3500 : 0) : 0);
+    const destHub = getTerminalForState(opts.destStateId, opts.mode, destNearX);
+
+    if (originHub.id === destHub.id) {
+      this.spawnPopup('Choose a different destination!', focus.x, 2.5, focus.z, '#fb923c');
+      return null;
     }
 
-    const fromX = this.playerMode === 'vehicle' && this.activeVehicle ? this.activeVehicle.x : this.footX;
-    const fromState = getStateAtX(fromX);
-    const dist = Math.abs(targetState.centerX - fromX);
-    const duration = THREE.MathUtils.clamp(5.5 + dist / 450000, 5.5, 11.5);
-    const fare = Math.min(8500, Math.max(950, Math.round(950 + (dist / 1000) * 3.1)));
+    const quote = computeTicketQuote(opts.originStateId, opts.destStateId, opts.mode, focus.x);
+    if (this.bankBalance < quote.fareRs) {
+      this.audio.playBump(0.4);
+      this.spawnPopup(`Need ₹${quote.fareRs.toLocaleString('en-IN')} in Bank!`, focus.x, 2.6, focus.z, '#fb7185');
+      this.emitSnapshot();
+      return null;
+    }
 
-    // Build sleek commercial airliner for the scenic sky flight
-    const jet = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25, metalness: 0.35 });
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35, metalness: 0.25 });
-    const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.0, 14, 14), bodyMat);
-    fuselage.rotation.z = Math.PI / 2;
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(1.1, 3.4, 14), bodyMat);
-    nose.rotation.z = -Math.PI / 2;
-    nose.position.set(8.7, 0, 0);
-    const wings = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.28, 17), stripeMat);
-    wings.position.set(0.4, -0.25, 0);
-    const tail = new THREE.Mesh(new THREE.BoxGeometry(2.6, 3.4, 0.3), stripeMat);
-    tail.position.set(-6.0, 1.8, 0);
-    const stab = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.22, 6.2), bodyMat);
-    stab.position.set(-6.2, 0.2, 0);
-    jet.add(fuselage, nose, wings, tail, stab);
-    jet.rotation.y = targetState.centerX >= fromX ? 0 : Math.PI;
-    jet.position.set(fromX, 16, -24);
-    this.scene.add(jet);
+    const seats = getSeatsForMode(opts.mode);
+    const seatNumber = opts.seatNumber && seats.includes(opts.seatNumber) ? opts.seatNumber : seats[0];
+    const safeDay = Math.max(this.gameDay, Math.floor(opts.departureDay));
+    const safeHour = ((opts.departureHour % 24) + 24) % 24;
+    const departureAbsMin = toAbsoluteGameMinutes(safeDay, safeHour);
 
-    this.activeFlight = {
-      fromX,
-      toX: targetState.centerX,
-      fromStateName: fromState.name,
-      toStateName: targetState.name,
-      fromAirport: fromState.airportName,
-      toAirport: targetState.airportName,
-      elapsed: 0,
-      duration,
-      jetGroup: jet,
+    this.recordBankTxn(
+      `${opts.mode.toUpperCase()} Ticket ${originHub.stateName} → ${destHub.stateName}`,
+      -quote.fareRs,
+    );
+
+    const ticket: TravelTicket = {
+      id: `tkt_${Date.now()}_${this.ticketPnrCounter}`,
+      pnr: generatePnr(opts.mode, this.ticketPnrCounter++),
+      mode: opts.mode,
+      originStateId: opts.originStateId,
+      originStateName: originHub.stateName,
+      originTerminalId: originHub.id,
+      originTerminalName: originHub.name,
+      destStateId: opts.destStateId,
+      destStateName: destHub.stateName,
+      destTerminalId: destHub.id,
+      destTerminalName: destHub.name,
+      departureDay: safeDay,
+      departureHour: safeHour,
+      departureAbsMin,
+      departureDateLabel: formatCalendarDate(safeDay),
+      departureTimeLabel: formatClock12h(safeHour),
+      gateOrPlatform: quote.gateOrPlatform,
+      seatNumber,
+      fareRs: quote.fareRs,
+      vehicleLabel: quote.vehicleLabel,
+      status: 'booked',
+      createdAtDay: this.gameDay,
+      createdAtHour: this.timeOfDay,
     };
-    this.playerMode = 'on_foot';
-    this.driverRig.root.visible = false;
-    this.bookedRide = null;
-    this.recordBankTxn(`Flight → ${targetState.airportName}`, -fare);
-    this.spawnPopup(`Takeoff! Flying to ${targetState.name}`, fromX, 18, -24, '#38bdf8');
+
+    this.tickets = [ticket, ...this.tickets].slice(0, 12);
+    this.activeTicketId = ticket.id;
+    this.saveTravelState();
+    this.audio.playPhonePing();
+    this.spawnPopup(
+      `Ticket ${ticket.pnr} Issued! Go to ${ticket.originTerminalName}`,
+      focus.x,
+      2.8,
+      focus.z,
+      '#4ade80',
+    );
     this.emitSnapshot();
+    return ticket;
   }
 
-  private updateFlight(dt: number): void {
-    const f = this.activeFlight;
-    if (!f) return;
-    f.elapsed += dt;
-    const t = THREE.MathUtils.clamp(f.elapsed / f.duration, 0, 1);
-    const ease = t * t * (3 - 2 * t);
-    const x = THREE.MathUtils.lerp(f.fromX, f.toX, ease);
-    const alt = 14 + Math.sin(t * Math.PI) * 145;
-    const z = -24 + Math.sin(t * Math.PI) * 18;
-    f.jetGroup.position.set(x, alt, z);
-    const pitch = Math.cos(t * Math.PI) * 0.16;
-    f.jetGroup.rotation.z = pitch;
-    this.footX = x;
-    this.footZ = 18;
-    this.currentAltitudeM = Math.round(alt * 32);
-    this.currentSpeedKmh = Math.round(520 + Math.sin(t * Math.PI) * 340);
-
-    if (t >= 1) {
-      this.scene.remove(f.jetGroup);
-      f.jetGroup.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
-        }
-      });
-      this.footX = f.toX;
-      this.footZ = 22;
-      this.driverRig.root.position.set(this.footX, 0.1, this.footZ);
-      this.driverRig.root.visible = this.isChaseCamera();
-      this.currentSpeedKmh = 0;
-      const landedState = f.toStateName;
-      const landedAirport = f.toAirport;
-      this.activeFlight = null;
-      this.indiaStatesRefs?.updateStreaming(this.footX, this.footZ, dt, this.elapsedClock);
-      this.audio.playPhonePing();
-      this.spawnPopup(`Landed at ${landedAirport} (${landedState})!`, this.footX, 3.2, this.footZ, '#4ade80');
+  public selectActiveTicket(ticketId: string): void {
+    if (this.tickets.some((t) => t.id === ticketId)) {
+      this.activeTicketId = ticketId;
+      this.saveTravelState();
       this.emitSnapshot();
     }
+  }
+
+  public cancelTicket(ticketId: string): void {
+    if (this.boardedTransit?.ticketId === ticketId) return;
+    const tkt = this.tickets.find((t) => t.id === ticketId);
+    if (!tkt) return;
+    if (tkt.status === 'booked' || tkt.status === 'checked_in') {
+      const refund = Math.round(tkt.fareRs * 0.8);
+      this.recordBankTxn(`Refund ${tkt.pnr}`, refund);
+    }
+    this.tickets = this.tickets.filter((t) => t.id !== ticketId);
+    if (this.activeTicketId === ticketId) {
+      this.activeTicketId = this.tickets.find((t) => t.status !== 'completed')?.id ?? null;
+    }
+    this.saveTravelState();
+    this.emitSnapshot();
+  }
+
+  // Wait physically in terminal lounge OR onboard seated craft to advance clock to scheduled departure
+  public waitUntilDeparture(): void {
+    const activeTicket =
+      this.tickets.find((t) => t.id === this.activeTicketId && t.status !== 'completed') ??
+      this.tickets.find((t) => t.status !== 'completed');
+    if (!activeTicket) return;
+
+    const canWait =
+      Boolean(this.boardedTransit && this.boardedTransit.phase === 'waiting_departure') ||
+      Boolean(this.travelActionPrompt?.canWaitClock) ||
+      Boolean(this.insideTerminal && this.insideTerminal.id === activeTicket.originTerminalId);
+    if (!canWait) return;
+
+    const targetAbs = this.boardedTransit ? activeTicket.departureAbsMin : Math.max(0, activeTicket.departureAbsMin - 1);
+    const nextClock = fromAbsoluteGameMinutes(targetAbs);
+    this.gameDay = nextClock.gameDay;
+    this.timeOfDay = nextClock.timeOfDay;
+    this.saveTravelState();
+    const focus = this.getPlayerFocus();
+    this.audio.playPhonePing();
+    this.spawnPopup(
+      `Time: ${formatCalendarDate(this.gameDay)} · ${formatClock12h(this.timeOfDay)}`,
+      focus.x,
+      2.6,
+      focus.z,
+      '#38bdf8',
+    );
+    this.emitSnapshot();
+  }
+
+  // Legacy quick-booking wrappers converted to zero-teleport ticket issuance
+  public bookSawariBus(targetStateId: StateId): void {
+    const originState = getStateAtX(this.getPlayerFocus().x);
+    this.bookTravelTicket({
+      mode: 'bus',
+      originStateId: originState.id,
+      destStateId: targetStateId,
+      departureDay: this.gameDay + (this.timeOfDay > 23.75 ? 1 : 0),
+      departureHour: (this.timeOfDay + 0.15) % 24,
+      seatNumber: '1A',
+    });
+  }
+
+  public bookFlightToState(targetStateId: StateId): void {
+    const originState = getStateAtX(this.getPlayerFocus().x);
+    this.bookTravelTicket({
+      mode: 'flight',
+      originStateId: originState.id,
+      destStateId: targetStateId,
+      departureDay: this.gameDay + (this.timeOfDay > 23.75 ? 1 : 0),
+      departureHour: (this.timeOfDay + 0.15) % 24,
+      seatNumber: '1A',
+    });
+  }
+
+  private boardDockedCraft(ticketId: string): void {
+    if (this.boardedTransit || this.playerMode !== 'on_foot') return;
+    const tkt = this.tickets.find((t) => t.id === ticketId && t.status === 'checked_in');
+    const craft = this.parkedCraft;
+    if (!tkt || !craft || craft.mode !== tkt.mode) return;
+    const originTerm = this.travelTerminals.find((t) => t.id === tkt.originTerminalId);
+    if (!originTerm) return;
+
+    const destHub = getTerminalForState(
+      tkt.destStateId,
+      tkt.mode,
+      tkt.destStateId === 'jk' ? (originTerm.cx < 1000 ? 3500 : 0) : 0,
+    );
+    const isDestAirportZeroYaw = destHub.kind === 'airport' && Math.abs(destHub.yaw) < 0.2;
+    const destHalfD = destHub.kind === 'airport' ? 9 : destHub.kind === 'station' ? 8 : 6.2;
+    const destDockX = destHub.x;
+    const destDockZ =
+      destHub.kind === 'station'
+        ? RAIL_TRACK_Z
+        : destHub.kind === 'airport'
+          ? (isDestAirportZeroYaw ? destHub.z - destHalfD - 22 : destHub.z + destHalfD + 22)
+          : destHub.z + destHalfD + 9.5;
+    const destDockYaw = isDestAirportZeroYaw ? Math.PI : 0;
+
+    const dist = Math.abs(destDockX - originTerm.craftDockX);
+    const duration =
+      tkt.mode === 'flight'
+        ? THREE.MathUtils.clamp(9 + dist / 350000, 9, 16)
+        : tkt.mode === 'train'
+          ? THREE.MathUtils.clamp(11 + dist / 240000, 11, 20)
+          : THREE.MathUtils.clamp(10 + dist / 180000, 10, 18);
+
+    tkt.status = 'boarded';
+    craft.setDoorOpenFraction(1);
+    craft.setHighlightedSeat(tkt.seatNumber);
+    craft.exteriorRoofGroup.visible = false;
+
+    const startLx = craft.rampExitLocalX;
+    const startLz = craft.boardingDoorLocalZ + 0.65;
+    this.boardedTransit = {
+      ticketId: tkt.id,
+      mode: tkt.mode,
+      phase: 'walk_aisle',
+      craft,
+      originTerm,
+      destTerminalName: destHub.name,
+      destStateName: destHub.stateName,
+      destCraftX: destDockX,
+      destCraftZ: destDockZ,
+      destCraftYaw: destDockYaw,
+      startCraftX: originTerm.craftDockX,
+      startCraftZ: originTerm.craftDockZ,
+      startCraftYaw: originTerm.craftDockYaw,
+      localX: startLx,
+      localY: craft.floorY,
+      localZ: startLz,
+      localYaw: 0,
+      seatNumber: tkt.seatNumber,
+      doorCloseTimer: 0,
+      journeyElapsed: 0,
+      journeyDuration: duration,
+      nearSeatId: null,
+      nearSeatIsAssigned: false,
+    };
+    this.travelActionPrompt = null;
+    this.insideTerminal = null;
+    if (this.lastVisibleRoofTerminal) {
+      this.lastVisibleRoofTerminal.roofGroup.visible = true;
+      this.lastVisibleRoofTerminal = null;
+    }
+    this.driverRig.root.visible = this.isChaseCamera();
+    this.audio.playDoorOpen();
+    this.spawnPopup(`Walk to Seat ${tkt.seatNumber} & Press E to Sit`, this.footX, 2.8, this.footZ, '#38bdf8');
+    this.saveTravelState();
+    this.emitSnapshot();
+  }
+
+  private stepBoardedTransit(dt: number, throttle: number, steer: number, wantsBoost: boolean): void {
+    const b = this.boardedTransit;
+    if (!b) return;
+    const tkt = this.tickets.find((t) => t.id === b.ticketId);
+    if (!tkt) {
+      this.boardedTransit = null;
+      return;
+    }
+
+    b.craft.updateVisuals(dt, b.phase === 'departing' || b.phase === 'cruising' || b.phase === 'arriving' ? 35 : 0, this.elapsedClock);
+
+    if (b.phase === 'walk_aisle' || b.phase === 'arrived') {
+      b.localYaw += steer * 2.7 * dt;
+      const walkSpd = wantsBoost ? 5.2 : 3.4;
+      const candLx = b.localX + Math.sin(b.localYaw) * throttle * walkSpd * dt;
+      const candLz = b.localZ + Math.cos(b.localYaw) * throttle * walkSpd * dt;
+      const wc = b.craft.clampLocalWalk(candLx, candLz, true);
+      if (wc.exitedExterior) {
+        b.craft.localToWorld(b.craft.rampExitLocalX, 0, b.craft.rampExitLocalZ - 0.8, _vec3A);
+        this.footX = _vec3A.x;
+        this.footZ = _vec3A.z;
+        this.footBody.x = this.footX;
+        this.footBody.z = this.footZ;
+        this.footBody.y = 0.08;
+        this.footBody.vx = 0;
+        this.footBody.vz = 0;
+        this.footYaw = b.craft.group.rotation.y + b.localYaw;
+        this.driverRig.root.position.set(this.footX, 0.08, this.footZ);
+        this.driverRig.root.rotation.set(0, this.footYaw, 0);
+        this.driverRig.leftLeg.rotation.x = 0;
+        this.driverRig.rightLeg.rotation.x = 0;
+        this.driverRig.leftArm.rotation.x = 0;
+        this.driverRig.rightArm.rotation.x = 0;
+        b.craft.exteriorRoofGroup.visible = true;
+        if (b.phase === 'arrived') {
+          tkt.status = 'completed';
+          b.craft.setHighlightedSeat(null);
+          this.spawnPopup(`Welcome to ${b.destStateName}!`, this.footX, 2.8, this.footZ, '#4ade80');
+        } else {
+          tkt.status = 'checked_in';
+          this.spawnPopup('Stepped outside onto boarding bay', this.footX, 2.4, this.footZ, '#fde68a');
+        }
+        this.boardedTransit = null;
+        this.travelActionPrompt = null;
+        this.currentSpeedKmh = 0;
+        this.currentAltitudeM = 0;
+        this.saveTravelState();
+        this.emitSnapshot();
+        return;
+      }
+
+      b.localX = wc.lx;
+      b.localY = wc.ly;
+      b.localZ = wc.lz;
+      const isMoving = Math.abs(throttle) > 0.05;
+      this.currentSpeedKmh = isMoving ? Math.round(walkSpd * 3.6) : 0;
+      if (isMoving) {
+        this.footWalkPhase += dt * 9.5;
+        const sw = Math.sin(this.footWalkPhase) * 0.55;
+        this.driverRig.leftLeg.rotation.x = sw;
+        this.driverRig.rightLeg.rotation.x = -sw;
+        this.driverRig.leftArm.rotation.x = -sw * 0.72;
+        this.driverRig.rightArm.rotation.x = sw * 0.72;
+      } else {
+        this.driverRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.x, 0, 12, dt);
+        this.driverRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.rightLeg.rotation.x, 0, 12, dt);
+        this.driverRig.leftArm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.x, 0, 12, dt);
+        this.driverRig.rightArm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.x, 0, 12, dt);
+      }
+
+      b.craft.localToWorld(b.localX, b.localY, b.localZ, _vec3A);
+      this.footX = _vec3A.x;
+      this.footZ = _vec3A.z;
+      this.driverRig.root.position.copy(_vec3A);
+      this.driverRig.root.rotation.set(0, b.craft.group.rotation.y + b.localYaw, 0);
+      this.driverRig.root.visible = this.isChaseCamera();
+
+      // Detect nearest seat for sit prompt
+      let bestSeat: string | null = null;
+      let bestDist = 1.35;
+      for (const s of b.craft.seats) {
+        const d = Math.hypot(s.localX - b.localX, s.localZ - b.localZ);
+        if (d < bestDist) {
+          bestDist = d;
+          bestSeat = s.seatId;
+        }
+      }
+      b.nearSeatId = bestSeat;
+      b.nearSeatIsAssigned = bestSeat === b.seatNumber;
+      if (b.phase === 'arrived') {
+        this.travelActionPrompt = {
+          kind: 'disembark',
+          label: `Walk Out ${b.mode === 'flight' ? 'Jetway Door' : 'Coach Door'}`,
+          detail: `Arrived at ${b.destTerminalName}`,
+          ticketId: tkt.id,
+          canWaitClock: false,
+        };
+      } else if (bestSeat && b.nearSeatIsAssigned) {
+        this.travelActionPrompt = {
+          kind: 'sit_seat',
+          label: `Sit in Seat ${bestSeat} [E]`,
+          detail: `${tkt.pnr} · Departure ${tkt.departureTimeLabel}`,
+          ticketId: tkt.id,
+          canWaitClock: false,
+        };
+      } else if (bestSeat) {
+        this.travelActionPrompt = {
+          kind: 'wrong_seat',
+          label: `Seat ${bestSeat} Reserved`,
+          detail: `Walk to highlighted Seat ${b.seatNumber}`,
+          ticketId: tkt.id,
+          canWaitClock: false,
+        };
+      } else {
+        this.travelActionPrompt = {
+          kind: 'sit_seat',
+          label: `Walk to Seat ${b.seatNumber}`,
+          detail: `Highlighted blue ring on aisle`,
+          ticketId: tkt.id,
+          canWaitClock: false,
+        };
+      }
+      return;
+    }
+
+    // Pose seated inside craft
+    this.driverRig.leftLeg.rotation.x = -1.32;
+    this.driverRig.rightLeg.rotation.x = -1.32;
+    this.driverRig.leftArm.rotation.x = -0.45;
+    this.driverRig.rightArm.rotation.x = this.phoneOpen ? -1.35 : -0.45;
+    if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = this.phoneOpen;
+    b.craft.localToWorld(b.localX, b.localY, b.localZ, _vec3A);
+    this.footX = _vec3A.x;
+    this.footZ = _vec3A.z;
+    this.driverRig.root.position.copy(_vec3A);
+    this.driverRig.root.rotation.set(b.craft.group.rotation.x, b.craft.group.rotation.y + b.localYaw, b.craft.group.rotation.z);
+
+    if (b.phase === 'waiting_departure') {
+      this.currentSpeedKmh = 0;
+      const nowAbs = toAbsoluteGameMinutes(this.gameDay, this.timeOfDay);
+      if (nowAbs >= tkt.departureAbsMin) {
+        b.phase = 'door_closing';
+        b.doorCloseTimer = 1.8;
+        this.audio.playDoorOpen();
+        this.spawnPopup('Departure Time! Closing doors…', _vec3A.x, 2.8, _vec3A.z, '#4ade80');
+      } else {
+        this.travelActionPrompt = {
+          kind: 'wait_seated',
+          label: `Seated in ${b.seatNumber} · Departs ${tkt.departureTimeLabel}`,
+          detail: `Press T or Wait button · E to stand`,
+          ticketId: tkt.id,
+          canWaitClock: true,
+        };
+      }
+      return;
+    }
+
+    if (b.phase === 'door_closing') {
+      b.doorCloseTimer = Math.max(0, b.doorCloseTimer - dt);
+      b.craft.setDoorOpenFraction(b.doorCloseTimer / 1.8);
+      this.travelActionPrompt = {
+        kind: 'in_transit',
+        label: 'Cabin Doors Closing…',
+        detail: `${tkt.vehicleLabel} → ${b.destStateName}`,
+        ticketId: tkt.id,
+        canWaitClock: false,
+      };
+      if (b.doorCloseTimer <= 0) {
+        b.craft.setDoorOpenFraction(0);
+        b.phase = 'departing';
+        tkt.status = 'in_transit';
+        if (b.mode === 'train') this.audio.playTrainHorn();
+        else this.audio.playPhonePing();
+        this.saveTravelState();
+      }
+      return;
+    }
+
+    // Active Departure -> Cruise -> Arrival along real geography!
+    b.journeyElapsed += dt;
+    const u = THREE.MathUtils.clamp(b.journeyElapsed / b.journeyDuration, 0, 1);
+    const ease = u * u * (3 - 2 * u);
+    const dir = b.destCraftX >= b.startCraftX ? 1 : -1;
+
+    let wx = THREE.MathUtils.lerp(b.startCraftX, b.destCraftX, ease);
+    let wy = 0;
+    let wz = THREE.MathUtils.lerp(b.startCraftZ, b.destCraftZ, ease);
+    let yaw = dir === 1 ? 0 : Math.PI;
+    let pitch = 0;
+
+    if (b.mode === 'flight') {
+      b.phase = u < 0.18 ? 'departing' : u > 0.82 ? 'arriving' : 'cruising';
+      const airSin = Math.sin(u * Math.PI);
+      wy = u < 0.08 ? 0 : Math.pow(airSin, 1.3) * 145;
+      wz = THREE.MathUtils.lerp(b.startCraftZ, b.destCraftZ, ease) + airSin * 18;
+      pitch = u < 0.06 ? 0 : dir * Math.cos(u * Math.PI) * 0.16;
+      yaw = u < 0.06 ? b.startCraftYaw : u > 0.94 ? b.destCraftYaw : (dir === 1 ? 0 : Math.PI);
+      this.currentSpeedKmh = Math.round(140 + airSin * 710);
+      this.currentAltitudeM = Math.round(wy * 32);
+    } else if (b.mode === 'train') {
+      b.phase = u < 0.15 ? 'departing' : u > 0.85 ? 'arriving' : 'cruising';
+      wz = RAIL_TRACK_Z;
+      yaw = dir === 1 ? 0 : Math.PI;
+      this.currentSpeedKmh = Math.round(Math.sin(u * Math.PI) * 165);
+      this.audio.tickTrainChug(dt, u > 0.04 && u < 0.96);
+    } else {
+      b.phase = u < 0.15 ? 'departing' : u > 0.85 ? 'arriving' : 'cruising';
+      const hwySin = Math.sin(u * Math.PI);
+      wz = THREE.MathUtils.lerp(b.startCraftZ, 18, Math.min(1, hwySin * 2.2));
+      if (u > 0.78) {
+        const pullT = (u - 0.78) / 0.22;
+        wz = THREE.MathUtils.lerp(18, b.destCraftZ, pullT);
+      }
+      yaw = dir === 1 ? 0 : Math.PI;
+      this.currentSpeedKmh = Math.round(Math.sin(u * Math.PI) * 98);
+    }
+
+    b.craft.group.position.set(wx, wy, wz);
+    b.craft.group.rotation.set(0, yaw, pitch);
+    this.footX = wx;
+    this.footZ = wz;
+
+    // Stream destination chunks proactively along path!
+    this.indiaStatesRefs?.updateStreaming(wx, wz, dt, this.elapsedClock, this.timeOfDay, this.currentSpeedKmh / 3.6, this.renderTiers.tier3DynamicActor);
+    this.refreshCombinedObstacles();
+
+    this.travelActionPrompt = {
+      kind: 'in_transit',
+      label: `${b.phase === 'departing' ? 'Departing' : b.phase === 'arriving' ? 'Approaching' : 'En Route'} → ${b.destStateName}`,
+      detail: `${Math.round(u * 100)}% · ${b.destTerminalName}`,
+      ticketId: tkt.id,
+      canWaitClock: false,
+    };
+
+    if (u >= 1) {
+      b.phase = 'arrived';
+      b.craft.group.position.set(b.destCraftX, 0, b.destCraftZ);
+      b.craft.group.rotation.set(0, b.destCraftYaw, 0);
+      b.craft.setDoorOpenFraction(1);
+      b.craft.exteriorRoofGroup.visible = false;
+      tkt.status = 'arrived';
+      this.parkedCraftTerminalId = tkt.destTerminalId;
+      this.parkedCraftMode = b.mode;
+      this.currentSpeedKmh = 0;
+      this.currentAltitudeM = 0;
+      this.audio.playDoorOpen();
+      this.audio.playPhonePing();
+      this.spawnPopup(`Arrived at ${b.destTerminalName}! Press E to stand & walk out`, b.destCraftX, 3.2, b.destCraftZ, '#4ade80');
+      this.saveTravelState();
+      this.emitSnapshot();
+    }
+  }
+
+  private updateTravelSystem(dt: number): void {
+    if (this.boardedTransit) {
+      if (this.lastVisibleRoofTerminal) {
+        this.lastVisibleRoofTerminal.roofGroup.visible = true;
+        this.lastVisibleRoofTerminal = null;
+      }
+      return;
+    }
+
+    const focus = this.getPlayerFocus();
+    let curTerm: WalkableTerminalRef | null = null;
+    let nearestTerm: WalkableTerminalRef | null = null;
+    let nearestDist = 145;
+
+    for (let i = 0; i < this.travelTerminals.length; i++) {
+      const t = this.travelTerminals[i];
+      const dist = Math.hypot(t.cx - focus.x, t.cz - focus.z);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearestTerm = t;
+      }
+      if (this.playerMode === 'on_foot' && !this.insideBuilding) {
+        const dx = this.footX - t.cx;
+        const dz = this.footZ - t.cz;
+        const c = Math.cos(t.yaw);
+        const s = Math.sin(t.yaw);
+        const lx = dx * c - dz * s;
+        const lz = dx * s + dz * c;
+        if (Math.abs(lx) <= t.halfW - 0.1 && Math.abs(lz) <= t.halfD - 0.1) {
+          curTerm = t;
+        }
+      }
+
+      // Animate staff officer behind Check-In desk
+      if (t.officerRig && dist < 32) {
+        const lookYaw = Math.atan2(focus.x - t.officerWorldX, focus.z - t.officerWorldZ) - t.yaw;
+        t.officerRig.root.rotation.y = lookYaw;
+        t.officerRig.rightArm.rotation.x = Math.sin(this.elapsedClock * 2.2 + i) * 0.14 - 0.25;
+      }
+    }
+
+    this.insideTerminal = curTerm;
+    if (this.lastVisibleRoofTerminal && this.lastVisibleRoofTerminal !== curTerm) {
+      this.lastVisibleRoofTerminal.roofGroup.visible = true;
+      this.lastVisibleRoofTerminal = null;
+    }
+    if (curTerm) {
+      curTerm.roofGroup.visible = !this.isChaseCamera();
+      this.lastVisibleRoofTerminal = curTerm;
+      if (!this.insideShop) {
+        this.shopInteriorLight.position.copy(curTerm.interiorLightPos);
+        this.shopInteriorLight.intensity = 3.2;
+      }
+    }
+
+    const activeTicket =
+      this.tickets.find((t) => t.id === this.activeTicketId && t.status !== 'completed') ??
+      this.tickets.find((t) => t.status !== 'completed') ??
+      null;
+
+    // Manage single pooled parked craft at nearest terminal (zero excess GPU/RAM footprint!)
+    if (nearestTerm && !this.insideBuilding) {
+      const craftMode: TravelMode =
+        nearestTerm.kind === 'airport' ? 'flight' : nearestTerm.kind === 'station' ? 'train' : 'bus';
+      if (this.parkedCraftTerminalId !== nearestTerm.id || this.parkedCraftMode !== craftMode) {
+        if (this.parkedCraft) {
+          this.scene.remove(this.parkedCraft.group);
+          this.parkedCraft.dispose();
+          this.parkedCraft = null;
+        }
+        const accent = craftMode === 'flight' ? 0x0284c7 : craftMode === 'train' ? 0x0f766e : 0xb45309;
+        const craft = createBoardableTransitCraft(craftMode, accent);
+        craft.group.position.set(nearestTerm.craftDockX, 0, nearestTerm.craftDockZ);
+        craft.group.rotation.set(0, nearestTerm.craftDockYaw, 0);
+        this.scene.add(craft.group);
+        this.parkedCraft = craft;
+        this.parkedCraftTerminalId = nearestTerm.id;
+        this.parkedCraftMode = craftMode;
+      }
+      if (this.parkedCraft) {
+        const isCheckedInHere = Boolean(
+          activeTicket &&
+            activeTicket.originTerminalId === nearestTerm.id &&
+            activeTicket.status === 'checked_in',
+        );
+        this.parkedCraft.setDoorOpenFraction(isCheckedInHere ? 1 : 0.22);
+        this.parkedCraft.setHighlightedSeat(isCheckedInHere && activeTicket ? activeTicket.seatNumber : null);
+        this.parkedCraft.exteriorRoofGroup.visible = true;
+        this.parkedCraft.updateVisuals(dt, 0, this.elapsedClock);
+      }
+    } else if (this.parkedCraft) {
+      this.scene.remove(this.parkedCraft.group);
+      this.parkedCraft.dispose();
+      this.parkedCraft = null;
+      this.parkedCraftTerminalId = null;
+      this.parkedCraftMode = null;
+    }
+
+    // Compute interactive prompts inside terminal & at boarding ramp
+    this.travelActionPrompt = null;
+    if (this.playerMode !== 'on_foot' || this.insideBuilding) return;
+
+    if (curTerm) {
+      const distCheckIn = Math.hypot(this.footX - curTerm.checkInWorldX, this.footZ - curTerm.checkInWorldZ);
+      const distLounge = Math.hypot(this.footX - curTerm.loungeWorldX, this.footZ - curTerm.loungeWorldZ);
+      const matchingBooked = this.tickets.find(
+        (t) => t.originTerminalId === curTerm.id && t.status === 'booked',
+      );
+      const matchingCheckedIn = this.tickets.find(
+        (t) => t.originTerminalId === curTerm.id && t.status === 'checked_in',
+      );
+
+      if (distCheckIn < 3.4) {
+        if (matchingBooked) {
+          this.travelActionPrompt = {
+            kind: 'checkin',
+            label: `Verify Ticket & Check In [E]`,
+            detail: `${matchingBooked.pnr} · ${matchingBooked.gateOrPlatform} · Seat ${matchingBooked.seatNumber}`,
+            terminalId: curTerm.id,
+            ticketId: matchingBooked.id,
+            canWaitClock: false,
+          };
+          return;
+        }
+        if (matchingCheckedIn) {
+          this.travelActionPrompt = {
+            kind: 'checkin',
+            label: `Checked In · Go to ${matchingCheckedIn.gateOrPlatform}`,
+            detail: `Walk out rear boarding door to Seat ${matchingCheckedIn.seatNumber}`,
+            terminalId: curTerm.id,
+            ticketId: matchingCheckedIn.id,
+            canWaitClock: false,
+          };
+          return;
+        }
+      }
+
+      if (distLounge < 3.4 && activeTicket && activeTicket.originTerminalId === curTerm.id) {
+        const nowAbs = toAbsoluteGameMinutes(this.gameDay, this.timeOfDay);
+        if (activeTicket.departureAbsMin > nowAbs + 1) {
+          this.travelActionPrompt = {
+            kind: 'wait_lounge',
+            label: `Lounge Bench · Departs ${activeTicket.departureTimeLabel}`,
+            detail: `${activeTicket.departureDateLabel} · Press T or Wait`,
+            terminalId: curTerm.id,
+            ticketId: activeTicket.id,
+            canWaitClock: true,
+          };
+          return;
+        }
+      }
+    }
+
+    // Check ramp / door boarding onto docked craft
+    if (
+      this.parkedCraft &&
+      nearestTerm &&
+      activeTicket &&
+      activeTicket.originTerminalId === nearestTerm.id &&
+      activeTicket.status === 'checked_in'
+    ) {
+      this.parkedCraft.localToWorld(
+        this.parkedCraft.rampExitLocalX,
+        0,
+        this.parkedCraft.rampExitLocalZ + 0.5,
+        _vec3A,
+      );
+      const distRamp = Math.hypot(this.footX - _vec3A.x, this.footZ - _vec3A.z);
+      if (distRamp < 1.35) {
+        this.boardDockedCraft(activeTicket.id);
+        return;
+      }
+      if (distRamp < 3.4) {
+        const noun =
+          activeTicket.mode === 'flight' ? 'Airplane' : activeTicket.mode === 'train' ? 'Express Coach' : 'AC Bus';
+        this.travelActionPrompt = {
+          kind: 'board',
+          label: `Board ${noun} [E]`,
+          detail: `Seat ${activeTicket.seatNumber} · ${activeTicket.pnr}`,
+          terminalId: nearestTerm.id,
+          ticketId: activeTicket.id,
+          canWaitClock: false,
+        };
+      }
+    }
+  }
+
+  private updateFlight(_dt: number): void {
+    // Superseded by physical boardableTransit travel loop
   }
 
   // REAL-WORLD PHYSICS + UNSTUCK RECOVERY: Never penetrates buildings/people, and ALWAYS recovers if blocked!
@@ -5781,36 +8257,22 @@ export class SnowplowGameEngine {
   // =========================================================================
   private buildExpressTrain(): void {
     const tg = new THREE.Group();
-    const locoMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.4, metalness: 0.45 });
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 });
-    const coachMat = new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.48 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
-    const winMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xf59e0b, emissiveIntensity: 0.6 });
-
-    // Locomotive + 4 passenger coaches
-    const carLen = 14.5;
-    const gap = 1.2;
-    for (let i = 0; i < 5; i++) {
-      const car = new THREE.Group();
+    // Real 3D Indian Railways / Vande Bharat Train models
+    const trainModelFiles = [
+      'pf_beijing-subway-train-car-dfc958.glb',
+      'pf_berlin-s-bahn-train-4a453a.glb',
+      'pf_berlin-s-bahn-train-4a453a.glb',
+      'pf_berlin-s-bahn-train-4a453a.glb',
+      'pf_brake-coach-f83456.glb',
+    ];
+    const carLen = 18.8;
+    const gap = 0.6;
+    for (let i = 0; i < trainModelFiles.length; i++) {
+      const fileName = trainModelFiles[i];
+      const coachRig = modelAssetCache.cloneVehicleRigByFileName(fileName);
       const ox = (2 - i) * (carLen + gap);
-      const isLoco = i === 0;
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(carLen, isLoco ? 4.2 : 3.8, 3.3),
-        isLoco ? locoMat : coachMat,
-      );
-      body.position.y = 2.4;
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(carLen + 0.08, 0.55, 3.38), stripeMat);
-      stripe.position.y = 2.1;
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(carLen - 0.2, 0.45, 3.0), roofMat);
-      roof.position.y = isLoco ? 4.6 : 4.4;
-      car.add(body, stripe, roof);
-      for (let w = -5; w <= 5; w += 2.5) {
-        const win = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.0, 3.42), winMat);
-        win.position.set(w, 2.95, 0);
-        car.add(win);
-      }
-      car.position.x = ox;
-      tg.add(car);
+      coachRig.root.position.set(ox, 0, 0);
+      tg.add(coachRig.root);
     }
     tg.position.set(this.trainX, 0.2, RAIL_TRACK_Z);
     this.trainGroup = tg;
@@ -6162,50 +8624,388 @@ export class SnowplowGameEngine {
 
   public setHandAction(action: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap'): void {
     if (this.playerMode !== 'on_foot') return;
+    if (action === 'pickup') {
+      const target = this.nearbyItem ?? this.worldItemSys.findNearestPickupable(this.footX, this.footBody.y, this.footZ, 2.35);
+      if (!target) {
+        this.spawnPopup('Walk close to an item or shelf to pick up', this.footX, 2.1, this.footZ, '#cbd5e1');
+        return;
+      }
+      this.pendingPickupItem = target;
+      const dx = target.x - this.footX;
+      const dz = target.z - this.footZ;
+      if (Math.hypot(dx, dz) > 0.15) {
+        this.footYaw = Math.atan2(dx, dz);
+      }
+    }
     this.handAction = this.handAction === action && action !== 'pickup' ? 'none' : action;
     this.handActionTimer = 0;
     this.emitSnapshot();
   }
 
   public dropHeldItem(): void {
-    if (this.heldItemMesh) {
-      this.heldItemMesh.parent?.remove(this.heldItemMesh);
-      this.heldItemMesh = null;
+    const held = this.worldItemSys.getHeldItem();
+    if (!held) {
+      this.heldItemName = null;
+      this.emitSnapshot();
+      return;
     }
+    const wp = new THREE.Vector3(
+      this.footX + Math.sin(this.footYaw) * 0.48,
+      this.footBody.y + 1.15,
+      this.footZ + Math.cos(this.footYaw) * 0.48,
+    );
+    const socket = this.driverRig.rightHandSocket;
+    if (socket) {
+      socket.getWorldPosition(wp);
+    }
+    this.worldItemSys.dropHeldItem(
+      wp.x,
+      wp.y,
+      wp.z,
+      this.footBody.vx + Math.sin(this.footYaw) * 2.1,
+      1.6,
+      this.footBody.vz + Math.cos(this.footYaw) * 2.1,
+    );
     this.heldItemName = null;
+    this.spawnPopup(`Dropped ${held.name}`, wp.x, wp.y + 0.6, wp.z, '#cbd5e1');
     this.emitSnapshot();
   }
 
-  private finishPickupItem(): void {
-    const items: Array<{ name: string; color: number; kind: 'bottle' | 'apple' | 'box' | 'cup' }> = [
-      { name: 'Water Bottle', color: 0x38bdf8, kind: 'bottle' },
-      { name: 'Kashmiri Apple', color: 0xdc2626, kind: 'apple' },
-      { name: 'Chai Cup', color: 0xf59e0b, kind: 'cup' },
-      { name: 'Supply Box', color: 0xb45309, kind: 'box' },
-    ];
-    const picked = items[this.heldItemIdx % items.length];
-    this.heldItemIdx += 1;
-    if (this.heldItemMesh) {
-      this.heldItemMesh.parent?.remove(this.heldItemMesh);
-      this.heldItemMesh = null;
+  public useHeldItem(): void {
+    const held = this.worldItemSys.getHeldItem();
+    if (!held || this.playerMode !== 'on_foot') return;
+    this.audio.unlock();
+
+    if (held.templateId === 'flashlight') {
+      this.worldItemSys.toggleToolFlashlight();
+      const on = this.worldItemSys.isToolFlashlightOn();
+      this.audio.playPhonePing();
+      this.spawnPopup(`Flashlight ${on ? 'ON' : 'OFF'}`, this.footX, 2.2, this.footZ, '#fef08a');
+      this.emitSnapshot();
+      return;
     }
-    const g = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: picked.color, roughness: 0.45, metalness: 0.1 });
-    if (picked.kind === 'bottle') {
-      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.24, 10), mat));
-    } else if (picked.kind === 'apple') {
-      g.add(new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), mat));
-    } else if (picked.kind === 'cup') {
-      g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.04, 0.12, 10), mat));
+
+    if (held.templateId === 'wrench' || held.templateId === 'toolkit') {
+      this.toolSwingTimer = 0.42;
+      let nearestVeh: DrivableVehicle | null = this.nearbyVehicle;
+      let bestD = nearestVeh ? Math.hypot(nearestVeh.x - this.footX, nearestVeh.z - this.footZ) : 4.8;
+      for (const v of this.vehicles) {
+        const d = Math.hypot(v.x - this.footX, v.z - this.footZ);
+        if (d < bestD) {
+          bestD = d;
+          nearestVeh = v;
+        }
+      }
+      if (nearestVeh) {
+        const curDmg = this.vehicleDamage.get(nearestVeh.id) ?? 0;
+        const heal = held.templateId === 'toolkit' ? 65 : 35;
+        const nextDmg = Math.max(0, curDmg - heal);
+        this.vehicleDamage.set(nearestVeh.id, nextDmg);
+        nearestVeh.dentLevel = Math.max(0, (nearestVeh.dentLevel ?? 0) - 0.5);
+        this.audio.playUpgradeBuy();
+        this.spawnPopup(`Repaired ${nearestVeh.name} (${Math.round(nextDmg)}% dmg)`, nearestVeh.x, 2.6, nearestVeh.z, '#4ade80');
+      } else {
+        this.spawnPopup('Stand next to a vehicle to repair', this.footX, 2.2, this.footZ, '#fbbf24');
+      }
+      this.emitSnapshot();
+      return;
+    }
+
+    if (
+      held.templateId === 'hammer' ||
+      held.templateId === 'crowbar' ||
+      held.templateId === 'shovel' ||
+      held.templateId === 'cricket_bat'
+    ) {
+      this.toolSwingTimer = 0.42;
+      const fx = this.footX + Math.sin(this.footYaw) * 1.1;
+      const fz = this.footZ + Math.cos(this.footYaw) * 1.1;
+      for (let s = 0; s < 5; s++) {
+        this.spawnSpray(
+          fx,
+          0.25,
+          fz,
+          (Math.random() - 0.5) * 3.5,
+          2.2 + Math.random() * 1.5,
+          (Math.random() - 0.5) * 3.5,
+          false,
+        );
+      }
+      this.audio.playBump(0.45);
+      this.spawnPopup(held.templateId === 'shovel' ? 'Dug snow patch!' : `${held.useLabel}!`, fx, 2.0, fz, '#fde68a');
+      this.emitSnapshot();
+      return;
+    }
+
+    // Food / drink / medicine / retail items
+    this.boostCharge = 1;
+    this.waterExposureSec = Math.max(0, this.waterExposureSec - 15);
+    this.audio.playPhonePing();
+    const consumable =
+      held.templateId === 'bread' ||
+      held.templateId === 'milk' ||
+      held.templateId === 'apple' ||
+      held.templateId === 'tomato_crate' ||
+      held.templateId === 'water' ||
+      held.templateId === 'chai' ||
+      held.templateId === 'medicine';
+    this.spawnPopup(`Used ${held.name}!`, this.footX, 2.2, this.footZ, '#86efac');
+    if (consumable) {
+      this.worldItemSys.consumeHeldItem();
+      this.heldItemName = null;
+    }
+    this.emitSnapshot();
+  }
+
+  public openShopMenu(): void {
+    if (!this.insideShop) return;
+    const shop = this.insideShop;
+    this.keys.clear();
+    this.isDraggingCam = false;
+    this.activeShopMenu = {
+      shopId: shop.id,
+      shopName: shop.name,
+      shopKind: shop.shopKind,
+      shopkeeperName: shop.shopkeeperName,
+      greeting: shop.greetingText,
+      items: getCatalogItemsForShopKind(shop.shopKind).map((tid) => {
+        const tpl = WORLD_ITEM_TEMPLATES[tid];
+        return {
+          templateId: tpl.id,
+          name: tpl.name,
+          price: tpl.price,
+          isTool: tpl.isTool,
+          description: tpl.description,
+        };
+      }),
+    };
+    this.emitSnapshot();
+  }
+
+  public closeShopMenu(): void {
+    if (!this.activeShopMenu) return;
+    this.activeShopMenu = null;
+    this.emitSnapshot();
+  }
+
+  private deductShopPayment(price: number, label: string): boolean {
+    if (this.save.coins >= price) {
+      this.save.coins -= price;
+      persistSaveData(this.save);
+      return true;
+    }
+    if (this.bankBalance >= price) {
+      this.bankBalance -= price;
+      const hh = Math.floor(this.timeOfDay).toString().padStart(2, '0');
+      const mm = Math.floor((this.timeOfDay % 1) * 60).toString().padStart(2, '0');
+      this.bankTransactions.unshift({
+        id: this.bankTxnCounter++,
+        label,
+        amount: -price,
+        time: `${hh}:${mm}`,
+      });
+      if (this.bankTransactions.length > 10) this.bankTransactions.pop();
+      return true;
+    }
+    return false;
+  }
+
+  public payCounterItem(): void {
+    const held = this.worldItemSys.getHeldItem();
+    if (!held || held.paid) return;
+    if (!this.deductShopPayment(held.price, `Shop Purchase: ${held.name}`)) {
+      this.spawnPopup(`Need ₹${held.price} to pay!`, this.footX, 2.3, this.footZ, '#fb7185');
+      this.emitSnapshot();
+      return;
+    }
+    this.worldItemSys.markHeldItemPaid();
+    this.shopWarning = null;
+    this.shopWarningTimer = 0;
+    this.audio.playUpgradeBuy();
+    this.spawnPopup(`Paid ₹${held.price} · Thank you!`, this.footX, 2.4, this.footZ, '#4ade80');
+    this.emitSnapshot();
+  }
+
+  public buyShopItem(templateId: WorldItemTemplateId): void {
+    const tpl = WORLD_ITEM_TEMPLATES[templateId];
+    if (!tpl) return;
+    if (!this.deductShopPayment(tpl.price, `Bought ${tpl.name}`)) {
+      this.spawnPopup(`Need ₹${tpl.price}!`, this.footX, 2.3, this.footZ, '#fb7185');
+      this.emitSnapshot();
+      return;
+    }
+    const inst = this.worldItemSys.spawnWorldItem(templateId, this.footX, this.footBody.y + 1.0, this.footZ, {
+      shopId: null,
+      paid: true,
+      yaw: this.footYaw,
+      shelfResting: false,
+    });
+    const socket = this.driverRig.rightHandSocket ?? this.driverRig.rightForearm ?? this.driverRig.rightArm;
+    this.worldItemSys.attachToRightHand(inst, socket);
+    this.heldItemName = inst.name;
+    this.shopWarning = null;
+    this.activeShopMenu = null;
+    this.audio.playUpgradeBuy();
+    this.spawnPopup(`Bought ${tpl.name} (₹${tpl.price})`, this.footX, 2.4, this.footZ, '#4ade80');
+    this.emitSnapshot();
+  }
+
+  private updateWalkInShops(dt: number): void {
+    if (this.shopkeeperGreetingTimer > 0) {
+      this.shopkeeperGreetingTimer = Math.max(0, this.shopkeeperGreetingTimer - dt);
+      if (this.shopkeeperGreetingTimer === 0) this.shopkeeperGreeting = null;
+    }
+    if (this.shopWarningTimer > 0) {
+      this.shopWarningTimer = Math.max(0, this.shopWarningTimer - dt);
+      if (this.shopWarningTimer === 0) this.shopWarning = null;
+    }
+
+    const prevShop = this.insideShop;
+    let currentShop: WalkInShopRef | null = null;
+    let nearCounter = false;
+
+    if (this.playerMode === 'on_foot' && !this.insideBuilding) {
+      for (let i = 0; i < this.walkInShops.length; i++) {
+        const s = this.walkInShops[i];
+        const dx = this.footX - s.cx;
+        const dz = this.footZ - s.cz;
+        if (Math.abs(dx) > s.halfW + 4 || Math.abs(dz) > s.halfD + 4) continue;
+        const c = Math.cos(s.yaw);
+        const si = Math.sin(s.yaw);
+        const lx = dx * c - dz * si;
+        const lz = dx * si + dz * c;
+        if (Math.abs(lx) <= s.halfW - 0.15 && Math.abs(lz) <= s.halfD - 0.15) {
+          currentShop = s;
+          nearCounter = Math.hypot(this.footX - s.counterWorldX, this.footZ - s.counterWorldZ) <= 2.9;
+          break;
+        }
+      }
+    }
+
+    this.insideShop = currentShop;
+    this.nearCounter = nearCounter;
+
+    if (currentShop && currentShop !== prevShop) {
+      if (!currentShop.greetedThisVisit) {
+        currentShop.greetedThisVisit = true;
+        this.shopkeeperGreeting = `${currentShop.shopkeeperName}: "${currentShop.greetingText}"`;
+        this.shopkeeperGreetingTimer = 5.5;
+        this.audio.playPhonePing();
+      }
+    }
+    if (prevShop && currentShop !== prevShop) {
+      prevShop.greetedThisVisit = false;
+      this.activeShopMenu = null;
+    }
+
+    // Check unpaid shop shelf item carried outside
+    const held = this.worldItemSys.getHeldItem();
+    if (held && !held.paid && held.shopId) {
+      if (currentShop?.id !== held.shopId) {
+        const originShop = this.walkInShops.find((s) => s.id === held.shopId);
+        this.shopWarning = `Pay ₹${held.price} at counter for ${held.name}!`;
+        this.shopWarningTimer = 4.0;
+        if (originShop) {
+          const distOutside = Math.hypot(this.footX - originShop.cx, this.footZ - originShop.cz);
+          if (distOutside > Math.max(originShop.halfW, originShop.halfD) + 5.5 && this.wantedLevel < 1) {
+            this.wantedLevel = 1;
+            this.wantedDecayTimer = 28;
+            this.wantedReason = 'Unpaid Shop Item';
+          }
+        }
+      }
+    }
+
+    // Hide roof when standing inside in chase camera so the interior is clearly visible
+    if (this.lastVisibleRoofShop && this.lastVisibleRoofShop !== currentShop) {
+      this.lastVisibleRoofShop.roofGroup.visible = true;
+      this.lastVisibleRoofShop = null;
+    }
+    if (currentShop) {
+      const showRoof = !this.isChaseCamera();
+      currentShop.roofGroup.visible = showRoof;
+      this.lastVisibleRoofShop = currentShop;
+      this.shopInteriorLight.position.copy(currentShop.interiorLightPos);
+      this.shopInteriorLight.intensity = 3.2;
     } else {
-      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.18, 0.22), mat));
+      this.shopInteriorLight.intensity = 0;
     }
-    g.position.set(0, -0.32, 0.12);
-    const parent = this.driverRig.rightForearm ?? this.driverRig.rightArm;
-    parent.add(g);
-    this.heldItemMesh = g;
-    this.heldItemName = picked.name;
-    this.spawnPopup(`Picked up ${picked.name}`, this.footX, 2.2, this.footZ, '#fde68a');
+
+    // Animate nearby shopkeepers behind counters
+    for (let i = 0; i < this.walkInShops.length; i++) {
+      const s = this.walkInShops[i];
+      const rig = s.shopkeeperRig;
+      if (!rig) continue;
+      if (Math.hypot(s.cx - this.footX, s.cz - this.footZ) > 38) continue;
+      const isActive = currentShop === s;
+      if (isActive) {
+        const lookYaw = Math.atan2(this.footX - s.counterWorldX, this.footZ - s.counterWorldZ);
+        rig.root.rotation.y = lookYaw;
+        if (this.shopkeeperGreetingTimer > 2.5) {
+          rig.rightArm.rotation.x = -0.35;
+          rig.rightArm.rotation.z = -1.75 + Math.sin(this.elapsedClock * 7.5) * 0.35;
+        } else {
+          rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -0.25, 8, dt);
+          rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, 0, 8, dt);
+        }
+      } else {
+        rig.rightArm.rotation.x = Math.sin(this.elapsedClock * 1.4 + i) * 0.06;
+        rig.rightArm.rotation.z = 0;
+      }
+    }
+  }
+
+  private seedOutdoorWorldTools(): void {
+    const spawns: Array<{ tid: WorldItemTemplateId; x: number; z: number; yaw?: number }> = [
+      // Srinagar spawn & Residency Boulevard tools & supplies
+      { tid: 'flashlight', x: -13.5, z: 7.2, yaw: 0.4 },
+      { tid: 'wrench', x: -19.2, z: 6.4, yaw: 1.1 },
+      { tid: 'shovel', x: -11.4, z: 8.6, yaw: -0.5 },
+      { tid: 'hammer', x: -24.5, z: 7.0, yaw: 0.8 },
+      { tid: 'cricket_bat', x: 11.5, z: 7.4, yaw: 0.2 },
+      { tid: 'water', x: -15.8, z: 8.2, yaw: 0 },
+      { tid: 'apple', x: 4.5, z: 7.5, yaw: 0.3 },
+      { tid: 'toolkit', x: -28.0, z: -4.2, yaw: 0.6 },
+      { tid: 'crowbar', x: 20.5, z: -11.0, yaw: -0.4 },
+      { tid: 'chai', x: -3.2, z: -11.2, yaw: 0 },
+      // Construction site & highway tools
+      { tid: 'hammer', x: -128.0, z: 122.0, yaw: 0.9 },
+      { tid: 'shovel', x: -132.0, z: 126.0, yaw: -0.3 },
+      { tid: 'toolkit', x: -125.0, z: 124.0, yaw: 0.2 },
+      { tid: 'crowbar', x: 42.0, z: 6.2, yaw: 1.2 },
+      // Jammu district tools
+      { tid: 'wrench', x: JAMMU_CITY_X - 8, z: 7.0, yaw: 0.5 },
+      { tid: 'flashlight', x: JAMMU_CITY_X + 6, z: 7.4, yaw: -0.6 },
+      { tid: 'bread', x: JAMMU_CITY_X - 18, z: -10.5, yaw: 0.1 },
+    ];
+    for (let i = 0; i < spawns.length; i++) {
+      const s = spawns[i];
+      const gy = this.sampleGroundHeight(s.x, s.z) + WORLD_ITEM_TEMPLATES[s.tid].restY;
+      this.worldItemSys.spawnWorldItem(s.tid, s.x, gy, s.z, {
+        shopId: null,
+        paid: true,
+        yaw: s.yaw ?? 0,
+        shelfResting: false,
+      });
+    }
+  }
+
+  private finishPickupItem(): void {
+    const target =
+      this.pendingPickupItem && !this.pendingPickupItem.held
+        ? this.pendingPickupItem
+        : this.worldItemSys.findNearestPickupable(this.footX, this.footBody.y, this.footZ, 2.5);
+    this.pendingPickupItem = null;
+    if (!target) {
+      this.spawnPopup('Nothing in reach', this.footX, 2.0, this.footZ, '#cbd5e1');
+      return;
+    }
+    const socket = this.driverRig.rightHandSocket ?? this.driverRig.rightForearm ?? this.driverRig.rightArm;
+    this.worldItemSys.attachToRightHand(target, socket);
+    this.heldItemName = target.name;
+    this.audio.playPhonePing();
+    const note = !target.paid && target.shopId ? ` (₹${target.price} — Pay at counter)` : '';
+    this.spawnPopup(`Picked up ${target.name}${note}`, this.footX, 2.25, this.footZ, '#fde68a');
   }
 
   public togglePause(): void {
@@ -6256,19 +9056,48 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
+  public setRenderDistance(distance: number): void {
+    this.applyRenderDistance(distance, true);
+  }
+
+  private applyRenderDistance(distance: number, persist = true): void {
+    const next = clampRenderDistance(distance);
+    this.renderDistance = next;
+    this.renderTiers = computeRenderDistanceTiers(next);
+    if (persist) {
+      this.save.renderDistance = next;
+      persistSaveData(this.save);
+    }
+    this.camera.far = this.renderTiers.cameraFar;
+    this.camera.updateProjectionMatrix();
+    if (this.scene.fog instanceof THREE.Fog && !this.insideBuilding && !this.isUnderwater) {
+      this.scene.fog.near = this.renderTiers.fogNear;
+      this.scene.fog.far = this.renderTiers.fogFar;
+    }
+    this.csm?.updateFrustums();
+    this.lodManager.update(this.camera, this.renderTiers, performance.now(), true);
+    this.renderer.shadowMap.needsUpdate = true;
+    this.emitSnapshot();
+  }
+
   public setQualityPreset(presetId: QualityPresetId): void {
-    if (this.qualityPreset === presetId) return;
     this.qualityPreset = presetId;
     this.save.qualityPreset = presetId;
-    persistSaveData(this.save);
     const q = QUALITY_PRESETS[presetId];
     const shadowsOn = !this.isSoftwareGl && q.shadowsEnabled;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, q.pixelRatioCap));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, Math.min(1.25, q.pixelRatioCap)));
     this.renderer.toneMappingExposure = q.toneMappingExposure;
     this.renderer.shadowMap.enabled = shadowsOn;
+    const sd = q.shadowFrustumHalf;
+    this.sunLight.shadow.camera.left = -sd;
+    this.sunLight.shadow.camera.right = sd;
+    this.sunLight.shadow.camera.top = sd;
+    this.sunLight.shadow.camera.bottom = -sd;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
     if (this.csm) {
       this.sunLight.castShadow = false;
       this.sunLight.intensity = 0;
+      this.csm.maxFar = Math.min(180, q.shadowFrustumHalf * 2.1);
       const targetSize = Math.min(2048, q.shadowMapSize);
       for (const l of this.csm.lights) {
         l.castShadow = shadowsOn;
@@ -6300,14 +9129,13 @@ export class SnowplowGameEngine {
       );
     }
     this.textures.setAnisotropy(q.anisotropy);
-    this.camera.far = Math.max(1200, q.farCullDistance + 900);
-    this.camera.updateProjectionMatrix();
-    this.csm?.updateFrustums();
-    this.emitSnapshot();
+    this.applyRenderDistance(q.defaultRenderDistance, true);
   }
 
   public setTimeOfDay(hour: number): void {
     this.timeOfDay = ((hour % 24) + 24) % 24;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.saveTravelState();
     this.emitSnapshot();
   }
 
@@ -6470,10 +9298,41 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
+  public setGpsWaypoint(wp: GpsWaypoint): void {
+    this.gpsWaypoint = { ...wp };
+    this.gpsBeaconGroup.position.set(wp.x, 0, wp.z);
+    this.gpsBeaconGroup.visible = !this.insideBuilding;
+    const focus = this.insideBuilding
+      ? { x: this.returnOutdoorX, z: this.returnOutdoorZ, yaw: this.footYaw }
+      : this.getPlayerFocus();
+    const distM = Math.round(Math.hypot(wp.x - focus.x, wp.z - focus.z));
+    this.audio.playPhonePing();
+    this.spawnPopup(`GPS Route · ${wp.name} (${formatDistanceMeters(distM)})`, focus.x, 3.0, focus.z, '#38bdf8');
+    this.emitSnapshot();
+  }
+
+  public clearGpsWaypoint(): void {
+    if (!this.gpsWaypoint) return;
+    this.gpsWaypoint = null;
+    this.gpsBeaconGroup.visible = false;
+    this.emitSnapshot();
+  }
+
   private emitSnapshot(): void {
     const focus = this.insideBuilding
       ? { x: this.returnOutdoorX, z: this.returnOutdoorZ, yaw: this.footYaw }
       : this.getPlayerFocus();
+    const addrInfo = getNearestAddressAtPosition(focus.x, focus.z);
+    let gpsDistanceM = 0;
+    let gpsBearingDeg = 0;
+    if (this.gpsWaypoint) {
+      const dx = this.gpsWaypoint.x - focus.x;
+      const dz = this.gpsWaypoint.z - focus.z;
+      gpsDistanceM = Math.round(Math.hypot(dx, dz));
+      const fwd = dx * Math.sin(focus.yaw) + dz * Math.cos(focus.yaw);
+      const right = -dx * Math.cos(focus.yaw) + dz * Math.sin(focus.yaw);
+      gpsBearingDeg = (Math.atan2(right, fwd) * 180 / Math.PI + 360) % 360;
+    }
     const { current, next } = getNextComboThreshold(this.comboStreak);
     const nextComboProgress = next === null ? 1 : Math.max(0, Math.min(1, (this.comboStreak - current) / (next - current)));
     const istDayOfWeek = new Date(Date.now() + 5.5 * 3600_000).getUTCDay();
@@ -6497,6 +9356,13 @@ export class SnowplowGameEngine {
     const insideBuildingMeta = buildCivicMeta(this.insideBuilding);
 
     this.onSnapshot({
+      currentColonyName: addrInfo.colony.name,
+      nearestAddressLabel: addrInfo.nearest
+        ? `${addrInfo.nearest.buildingNo}, ${addrInfo.nearest.colony} (${formatDistanceMeters(addrInfo.distanceM)})`
+        : addrInfo.colony.name,
+      gpsWaypoint: this.gpsWaypoint,
+      gpsDistanceM,
+      gpsBearingDeg,
       phase: this.phase,
       stage: this.layout.stage,
       stageName: this.layout.name,
@@ -6641,6 +9507,7 @@ export class SnowplowGameEngine {
       trafficAlert: this.trafficAlert,
       worldPopulationLabel: WORLD_INDIA_POPULATION_LABEL,
       qualityPreset: this.qualityPreset,
+      renderDistance: this.renderDistance,
       timeOfDay: this.timeOfDay,
       dayNightAuto: this.dayNightAuto,
       showPerfOverlay: this.showPerfOverlay,
@@ -6660,6 +9527,29 @@ export class SnowplowGameEngine {
           ? ['On Back', 'Left Side', 'Right Side'][this.sleepPoseIdx] ?? 'Resting'
           : '',
       gameDay: this.gameDay,
+      calendarDateLabel: formatCalendarDate(this.gameDay),
+      clockTimeLabel: `${formatClock12h(this.timeOfDay)} (${formatClock24h(this.timeOfDay)})`,
+      tickets: [...this.tickets],
+      activeTicketId: this.activeTicketId,
+      insideTerminalName: this.insideTerminal ? this.insideTerminal.name : null,
+      boardedTransit: this.boardedTransit
+        ? {
+            mode: this.boardedTransit.mode,
+            phase: this.boardedTransit.phase,
+            seatNumber: this.boardedTransit.seatNumber,
+            nearSeatId: this.boardedTransit.nearSeatId,
+            nearSeatIsAssigned: this.boardedTransit.nearSeatIsAssigned,
+            destStateName: this.boardedTransit.destStateName,
+            destTerminalName: this.boardedTransit.destTerminalName,
+            progress: THREE.MathUtils.clamp(
+              this.boardedTransit.journeyElapsed / Math.max(1, this.boardedTransit.journeyDuration),
+              0,
+              1,
+            ),
+            etaSec: Math.max(0, Math.ceil(this.boardedTransit.journeyDuration - this.boardedTransit.journeyElapsed)),
+          }
+        : null,
+      travelActionPrompt: this.travelActionPrompt,
       seasonLabel:
         this.seasonSnowFactor <= 0.05
           ? 'Summer'
@@ -6679,17 +9569,62 @@ export class SnowplowGameEngine {
       rescueDialogue: this.rescueDialogue,
       vehicleSinking: this.vehicleSinking,
       vehicleDamagePct: this.activeVehicle ? (this.vehicleDamage.get(this.activeVehicle.id) ?? 0) : 0,
+      wantedLevel: this.wantedLevel,
+      wantedReason: this.wantedReason,
       tollMessages: [...this.tollMessages],
       keybinds: { ...this.keybinds },
       handAction: this.handAction,
       heldItemName: this.heldItemName,
+      heldItemInfo: (() => {
+        const held = this.worldItemSys.getHeldItem();
+        if (!held) return null;
+        return {
+          id: held.id,
+          name: held.name,
+          isTool: held.isTool,
+          price: held.price,
+          paid: held.paid,
+          shopId: held.shopId,
+          useLabel: held.useLabel,
+        };
+      })(),
+      nearbyDoorPrompt:
+        this.playerMode === 'on_foot' && this.nearbyDoor
+          ? {
+              id: this.nearbyDoor.id,
+              label: this.nearbyDoor.label,
+              isOpen: this.nearbyDoor.isOpen,
+            }
+          : null,
+      nearbyItemPrompt:
+        this.playerMode === 'on_foot' && this.nearbyItem
+          ? {
+              id: this.nearbyItem.id,
+              name: this.nearbyItem.name,
+              price: this.nearbyItem.price,
+              isTool: this.nearbyItem.isTool,
+              fromShelf: Boolean(this.nearbyItem.shopId && !this.nearbyItem.paid),
+            }
+          : null,
+      insideShop: this.insideShop
+        ? {
+            id: this.insideShop.id,
+            name: this.insideShop.name,
+            shopKind: this.insideShop.shopKind,
+            shopkeeperName: this.insideShop.shopkeeperName,
+            nearCounter: this.nearCounter,
+          }
+        : null,
+      shopkeeperGreeting: this.shopkeeperGreeting,
+      shopWarning: this.shopWarning,
+      activeShopMenu: this.activeShopMenu,
       activeAirDensityKgM3: this.activeAirDensityKgM3,
       activeGear: this.activeGear,
       activeRpm: this.activeRpm,
       construction: this.getNearbyConstructionState(),
       texelStats: this.textures.getTexelStats(
         QUALITY_PRESETS[this.qualityPreset].anisotropy,
-        Math.min(16, this.renderer.capabilities.getMaxAnisotropy()),
+        this.isWebGpu ? 8 : Math.min(16, this.renderer.capabilities.getMaxAnisotropy()),
         QUALITY_PRESETS[this.qualityPreset].vramBudgetMb,
         QUALITY_PRESETS[this.qualityPreset].shadowMapSize,
       ),
@@ -6699,6 +9634,8 @@ export class SnowplowGameEngine {
         this.combinedObstacles.length,
         this.indiaStatesRefs ? this.indiaStatesRefs.getActiveChunkCount() : 0,
         TOTAL_SIMULATED_POPULATION,
+        this.renderBackendLabel,
+        this.physicsWorker?.getBackendLabel() ?? 'Main Thread (Fallback)',
       ),
       insideFloorLabel: this.insideBuilding && this.activeInterior
         ? getFloorDescription(this.insideBuilding.kind, this.currentFloor, this.activeInterior.totalFloors)
@@ -6809,10 +9746,11 @@ export class SnowplowGameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     const q = QUALITY_PRESETS[this.qualityPreset];
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, q.pixelRatioCap));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, Math.min(1.25, q.pixelRatioCap)));
     this.renderer.setSize(w, h);
     this.postPipeline?.setSize(w, h);
     this.csm?.updateFrustums();
+    this.renderer.shadowMap.needsUpdate = true;
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -6832,6 +9770,10 @@ export class SnowplowGameEngine {
       this.toggleEnterExitVehicle();
       return;
     }
+    if (code === 'KeyT' && this.phase === 'playing' && (this.travelActionPrompt?.canWaitClock || this.boardedTransit?.phase === 'waiting_departure')) {
+      this.waitUntilDeparture();
+      return;
+    }
     if (code === this.keybinds.respawnHome && this.phase === 'playing') {
       this.respawnAtHome();
       return;
@@ -6847,6 +9789,7 @@ export class SnowplowGameEngine {
     if (this.phase === 'playing') {
       if (code === this.keybinds.handPickup) { this.setHandAction('pickup'); return; }
       if (code === this.keybinds.handDrop) { this.dropHeldItem(); return; }
+      if (code === 'KeyU') { this.useHeldItem(); return; }
       if (code === this.keybinds.handCurls) { this.setHandAction('curls'); return; }
       if (code === this.keybinds.handPushups) { this.setHandAction('pushups'); return; }
       if (code === this.keybinds.handJacks) { this.setHandAction('jacks'); return; }
@@ -6950,12 +9893,28 @@ export class SnowplowGameEngine {
     (this.smokeMesh.material as THREE.Material).dispose();
     this.flakePoints.geometry.dispose();
     (this.flakePoints.material as THREE.Material).dispose();
-    this.envRenderTarget.dispose();
+    this.envRenderTarget?.dispose();
     this.cc0Assets?.dispose();
-    this.mirrorCubeRT.dispose();
+    this.mirrorCubeRT?.dispose();
     this.postPipeline?.dispose();
+    this.physicsWorker?.dispose();
+    this.physicsWorker = null;
     this.lodManager.clear();
-    this.pmremGenerator.dispose();
+    this.worldItemSys.dispose();
+    if (this.parkedCraft) {
+      this.scene.remove(this.parkedCraft.group);
+      this.parkedCraft.dispose();
+      this.parkedCraft = null;
+    }
+    this.boardedTransit = null;
+    this.saveTravelState();
+    this.scene.remove(this.shopInteriorLight);
+    this.gpsBeaconBeam.geometry.dispose();
+    (this.gpsBeaconBeam.material as THREE.Material).dispose();
+    this.gpsBeaconRing.geometry.dispose();
+    (this.gpsBeaconRing.material as THREE.Material).dispose();
+    this.scene.remove(this.gpsBeaconGroup);
+    this.pmremGenerator?.dispose();
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentNode === this.container) {

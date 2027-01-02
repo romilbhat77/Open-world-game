@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   computeRouteComparison,
   getMusicCatalog,
@@ -7,7 +7,9 @@ import {
   SongSpec,
   StateId,
 } from '../game/indiaStates';
-import { HudSnapshot } from '../game/types';
+import { GpsWaypoint, HudSnapshot } from '../game/types';
+import { TravelMode } from '../game/travelTypes';
+import { TravelBookingPanel } from './TravelBookingPanel';
 import {
   DEFAULT_INSTALLED_APPS,
   DelhiMetroApp,
@@ -31,13 +33,14 @@ import {
   XPulseApp,
 } from './SnowdriftOsApps';
 import { HomeState } from '../game/homeState';
-import { CityMinimap } from './CityMinimap';
+import { PhoneGpsMap } from './PhoneGpsMap';
 import { IndiaSystemsApp, TranslatorApp } from './TranslatorAndSystemsApps';
 import { UNRULED_APP_LIST, UnruledAppId, UnruledAppView } from './UnruledDesktopApps';
 
 interface GamePhoneProps {
   snap: HudSnapshot;
   open: boolean;
+  requestedApp?: { app: 'maps' | 'home'; seq: number };
   homeState: HomeState;
   onToggleLike: (postId: string) => void;
   onAddComment: (postId: string, text: string) => void;
@@ -45,6 +48,16 @@ interface GamePhoneProps {
   onBookVehicle: (kind: 'taxi' | 'motorbike' | 'scooter' | 'bus' | 'matador', destinationName?: string) => void;
   onBookSawari: (stateId: StateId) => void;
   onBookFlight: (stateId: StateId) => void;
+  onBookTravelTicket: (opts: {
+    mode: TravelMode;
+    originStateId: StateId;
+    destStateId: StateId;
+    departureDay: number;
+    departureHour: number;
+    seatNumber: string;
+  }) => void;
+  onSelectTicket: (ticketId: string) => void;
+  onCancelTicket: (ticketId: string) => void;
   onCapturePhoto: () => string | null;
   onBankDeposit: (amount: number) => void;
   onBankWithdraw: (amount: number, label?: string) => void;
@@ -52,6 +65,8 @@ interface GamePhoneProps {
   onPlaySong: (song: SongSpec) => void;
   onToggleSongPause: () => void;
   onToggleFlashlight?: () => void;
+  onSetGpsWaypoint?: (wp: GpsWaypoint) => void;
+  onClearGpsWaypoint?: () => void;
 }
 
 type PhoneApp =
@@ -125,6 +140,7 @@ function formatEta(sec: number): string {
 export function GamePhone({
   snap,
   open,
+  requestedApp,
   homeState,
   onToggleLike,
   onAddComment,
@@ -132,6 +148,9 @@ export function GamePhone({
   onBookVehicle,
   onBookSawari,
   onBookFlight,
+  onBookTravelTicket,
+  onSelectTicket,
+  onCancelTicket,
   onCapturePhoto,
   onBankDeposit,
   onBankWithdraw,
@@ -139,12 +158,12 @@ export function GamePhone({
   onPlaySong,
   onToggleSongPause,
   onToggleFlashlight,
+  onSetGpsWaypoint,
+  onClearGpsWaypoint,
 }: GamePhoneProps) {
   const [app, setApp] = useState<PhoneApp>('home');
   const [hindi, setHindi] = useState(false);
   const [selectedDest, setSelectedDest] = useState<string>('');
-  const [stateFilter, setStateFilter] = useState<string>('');
-  const [regionFilter, setRegionFilter] = useState<string>('All');
   const [photos, setPhotos] = useState<Array<{ id: number; url: string; place: string }>>([]);
   const [flash, setFlash] = useState(false);
   const [installedApps, setInstalledApps] = useState<string[]>(loadInstalledApps);
@@ -155,6 +174,13 @@ export function GamePhone({
   const [appAnimKey, setAppAnimKey] = useState(0);
   const gestureStartY = useRef<number | null>(null);
 
+  useEffect(() => {
+    if (requestedApp && requestedApp.seq > 0) {
+      setApp(requestedApp.app);
+      setAppAnimKey((k) => k + 1);
+    }
+  }, [requestedApp]);
+
   const updateOsState = (next: SnowdriftOsState) => {
     setOsState(next);
     saveSnowdriftState(next);
@@ -164,9 +190,6 @@ export function GamePhone({
     setApp(nextApp);
     setAppAnimKey((k) => k + 1);
   };
-
-  // Maps state
-  const [mapZoom, setMapZoom] = useState<'near' | 'india'>('near');
 
   // Music state (1,200+ unique playable songs!)
   const catalog = useMemo(() => getMusicCatalog(), []);
@@ -223,20 +246,6 @@ export function GamePhone({
     [catalog, snap.currentSongId],
   );
 
-  const filteredStates = useMemo(() => {
-    const q = stateFilter.trim().toLowerCase();
-    return INDIAN_STATES.filter((st) => {
-      if (regionFilter !== 'All' && st.region !== regionFilter) return false;
-      if (!q) return true;
-      return (
-        st.name.toLowerCase().includes(q) ||
-        st.capital.toLowerCase().includes(q) ||
-        st.districts.some((d) => d.name.toLowerCase().includes(q)) ||
-        st.fruits.some((f) => f.toLowerCase().includes(q))
-      );
-    });
-  }, [stateFilter, regionFilter]);
-
   if (!open) return null;
 
   const landmarks = snap.minimap.landmarks;
@@ -291,13 +300,13 @@ export function GamePhone({
         }),
       });
       const data = (await resp.json().catch(() => ({}))) as { reply?: string; error?: string };
-      if (!resp.ok || !data.reply) {
-        setAiError(data.error || 'Could not reach Life AI right now.');
-        return;
-      }
-      setAiMessages((prev) => [...prev, { role: 'assistant', text: data.reply! }]);
+      const replyText =
+        data.reply ||
+        `You are in ${snap.currentDistrictName}, ${snap.stateName}. Weather is ${snap.climateLabel}. Open the Travel app to book tickets, or visit local monuments and shops.`;
+      setAiMessages((prev) => [...prev, { role: 'assistant', text: replyText }]);
     } catch {
-      setAiError('Network error reaching the Life AI service.');
+      const fallbackText = `You are in ${snap.currentDistrictName}, ${snap.stateName}. Weather is ${snap.climateLabel}. Open the Travel app to book tickets, or visit local monuments and shops.`;
+      setAiMessages((prev) => [...prev, { role: 'assistant', text: fallbackText }]);
     } finally {
       setAiLoading(false);
     }
@@ -422,12 +431,10 @@ export function GamePhone({
       <div className="pointer-events-auto fixed right-4 bottom-20 z-30 flex w-[318px] flex-col overflow-hidden rounded-[34px] border-[4px] border-[#334155] bg-[#060a14] text-[#f8fafc] shadow-2xl sm:right-5 sm:bottom-24">
         {flash && <div className="pointer-events-none absolute inset-0 z-40 bg-white/85" />}
 
-      {/* Snowdrift OS Status Bar & Dynamic Notch */}
+      {/* Snowdrift OS Status Bar & Calendar Clock */}
       <div className="relative flex items-center justify-between bg-[#020617] px-3.5 pt-2 pb-1.5 text-[10px] font-semibold text-[#e2e8f0]">
         <span className="font-mono text-[10px] font-bold tabular-nums">{formatGameClock(snap.timeOfDay)}</span>
-        <div className="h-3.5 w-16 rounded-full bg-[#111827] border border-slate-800 flex items-center justify-center">
-          <span className="h-1.5 w-1.5 rounded-full bg-slate-600" />
-        </div>
+        <span className="font-mono text-[9px] text-[#94a3b8] tabular-nums">{snap.calendarDateLabel}</span>
         <div className="flex items-center gap-1.5">
           <span className="font-mono text-[9px] text-amber-300 tabular-nums">{snap.temperatureC}°C</span>
           <button
@@ -457,12 +464,12 @@ export function GamePhone({
         {app === 'home' && (
           <div className="flex h-full flex-col justify-between gap-2">
             <div>
-              {/* Snowdrift OS Live Weather & Clock Card */}
+              {/* Snowdrift OS Live Calendar, Clock & Weather Card */}
               <div className="rounded-2xl border border-sky-400/25 bg-[#101e30] p-3 shadow-md">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[9px] font-black uppercase tracking-widest text-sky-300">
-                      Snowdrift OS
+                    <div className="font-mono text-[9px] font-bold tracking-wide text-sky-300 tabular-nums">
+                      {snap.calendarDateLabel} · {formatGameClock(snap.timeOfDay)}
                     </div>
                     <div className="truncate text-xs font-bold text-white">
                       {snap.currentDistrictName}, {snap.stateName}
@@ -568,151 +575,12 @@ export function GamePhone({
         )}
 
         {app === 'maps' && (
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#4ade80]">
-                {t('Live Surroundings Map', 'लाइव नक्शा')}
-              </span>
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  onClick={() => setMapZoom('near')}
-                  className={`cursor-pointer rounded px-2 py-0.5 text-[9px] font-bold ${
-                    mapZoom === 'near' ? 'bg-[#4ade80] text-[#052e16]' : 'bg-[#1e293b] text-[#cbd5e1]'
-                  }`}
-                >
-                  {t('Near', 'पास')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMapZoom('india')}
-                  className={`cursor-pointer rounded px-2 py-0.5 text-[9px] font-bold ${
-                    mapZoom === 'india' ? 'bg-[#4ade80] text-[#052e16]' : 'bg-[#1e293b] text-[#cbd5e1]'
-                  }`}
-                >
-                  {t('India', 'भारत')}
-                </button>
-              </div>
-            </div>
-
-            {mapZoom === 'near' ? (
-              <>
-                <CityMinimap
-                  embedded
-                  minimap={snap.minimap}
-                  districtLabel={snap.districtLabel}
-                  stateName={snap.insideBuildingName ?? snap.stateName}
-                  districtName={snap.insideFloorLabel || snap.currentDistrictName}
-                  temperatureC={snap.temperatureC}
-                  climateLabel={snap.climateLabel}
-                  gameDay={snap.gameDay}
-                  seasonLabel={snap.seasonLabel}
-                  timeOfDay={snap.timeOfDay}
-                  speedKmh={snap.speedKmh}
-                  onFoot={snap.playerMode === 'on_foot'}
-                />
-                <div className="mt-1 text-[9px] font-semibold uppercase tracking-wide text-[#94a3b8]">
-                  {t('Nearby Radar', 'आसपास का रडार')}
-                </div>
-                <svg
-                  viewBox="0 0 260 220"
-                  className="h-[155px] w-full rounded-xl border border-[#334155] bg-[#16222c]"
-                  role="img"
-                  aria-label="Live surrounding area radar map"
-                >
-                  {/* Grid circles */}
-                  <circle cx="130" cy="110" r="35" fill="none" stroke="#334155" strokeWidth="1" />
-                  <circle cx="130" cy="110" r="70" fill="none" stroke="#334155" strokeWidth="1" />
-                  <circle cx="130" cy="110" r="102" fill="none" stroke="#1e293b" strokeWidth="1" />
-                  <line x1="130" y1="8" x2="130" y2="212" stroke="#1e293b" strokeWidth="1" />
-                  <line x1="18" y1="110" x2="242" y2="110" stroke="#1e293b" strokeWidth="1" />
-
-                  {snap.nearbyMapEntities.map((ent, idx) => {
-                    const dx = ent.x - snap.minimap.playerX;
-                    const dz = ent.z - snap.minimap.playerZ;
-                    const sx = 130 + (dx / 240) * 105;
-                    const sy = 110 + (dz / 240) * 95;
-                    if (sx < 8 || sx > 252 || sy < 8 || sy > 212) return null;
-                    const color =
-                      ent.kind === 'bus'
-                        ? '#2dd4bf'
-                        : ent.kind === 'matador'
-                          ? '#fb923c'
-                          : ent.kind === 'ped'
-                            ? '#e2e8f0'
-                            : ent.kind === 'station'
-                              ? '#facc15'
-                              : ent.kind === 'airport'
-                                ? '#38bdf8'
-                                : ent.kind === 'shrine'
-                                  ? '#f472b6'
-                                  : '#94a3b8';
-                    return (
-                      <g key={idx}>
-                        <circle
-                          cx={sx}
-                          cy={sy}
-                          r={ent.kind === 'ped' ? 2.0 : ent.kind === 'station' || ent.kind === 'airport' ? 4.8 : 3.2}
-                          fill={color}
-                        />
-                      </g>
-                    );
-                  })}
-
-                  {/* Player center arrow */}
-                  <circle cx="130" cy="110" r="5" fill="#fbbf24" stroke="#0f172a" strokeWidth="1.5" />
-                </svg>
-                <div className="grid grid-cols-3 gap-1 text-[9px] text-[#cbd5e1]">
-                  <span><b className="text-[#fbbf24]">●</b> You</span>
-                  <span><b className="text-[#2dd4bf]">●</b> Bus</span>
-                  <span><b className="text-[#fb923c]">●</b> Matador</span>
-                  <span><b className="text-[#e2e8f0]">●</b> People</span>
-                  <span><b className="text-[#38bdf8]">●</b> Airport</span>
-                  <span><b className="text-[#facc15]">●</b> Station</span>
-                </div>
-              </>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between rounded-lg bg-[#1e293b] px-2.5 py-1.5 text-[9px] text-[#94a3b8]">
-                  <span>All 28 States + 8 UTs ({INDIAN_STATES.length} total)</span>
-                  <span className="text-[#38bdf8]">Ocean South →</span>
-                </div>
-                {INDIAN_STATES.map((st) => {
-                  const distKm = Math.abs(Math.round((st.centerX - snap.minimap.playerX) / 1000));
-                  const here = st.id === snap.stateId;
-                  return (
-                    <div
-                      key={st.id}
-                      className={`rounded-lg border px-2.5 py-2 ${
-                        here
-                          ? 'border-[#4ade80] bg-[#14532d]/50'
-                          : 'border-[#334155] bg-[#1e293b]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-[11px] font-bold">
-                        <span style={{ color: st.mapColor }} className="truncate">
-                          {hindi ? st.hindiName : st.name}{' '}
-                          <span className="text-[8px] uppercase text-[#94a3b8]">[{st.kind}]</span>
-                        </span>
-                        <span className="font-mono text-[10px] tabular-nums text-[#fbbf24]">
-                          {st.temperatureC}°C
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between text-[9px] text-[#cbd5e1]">
-                        <span>{st.districts.length} districts · {st.climateLabel}</span>
-                        <span className="font-mono tabular-nums">
-                          {here ? t('You are here', 'आप यहाँ हैं') : `${distKm} km`}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 truncate text-[8px] text-[#94a3b8]">
-                        Fruits: {st.fruits.join(', ')}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          <PhoneGpsMap
+            snap={snap}
+            hindi={hindi}
+            onSetGpsWaypoint={(wp) => onSetGpsWaypoint?.(wp)}
+            onClearGpsWaypoint={() => onClearGpsWaypoint?.()}
+          />
         )}
 
         {app === 'music' && (
@@ -912,61 +780,15 @@ export function GamePhone({
               <span className="text-xs font-bold text-[#f59e0b]">
                 {t('Sawari Interstate Bus', 'सवारी अंतरराज्यीय बस')}
               </span>
-              <span className="text-[9px] text-[#cbd5e1]">36 States & UTs</span>
+              <span className="text-[9px] text-[#cbd5e1]">ISBT Bus Stands</span>
             </div>
-            <div className="rounded-lg border border-[#f59e0b]/40 bg-[#78350f]/25 px-2.5 py-1.5 text-[9px] text-[#fde68a]">
-              A big AC Sawari coach with a driver will pick you up and drop you at any Indian State or UT!
-            </div>
-            <input
-              type="text"
-              value={stateFilter}
-              onChange={(e) => setStateFilter(e.target.value)}
-              placeholder={t('Search state, district, or fruit…', 'राज्य या जिला खोजें…')}
-              className="w-full rounded-lg border border-[#334155] bg-[#1e293b] px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-[#f59e0b]"
+            <TravelBookingPanel
+              initialMode="bus"
+              snap={snap}
+              onBookTicket={onBookTravelTicket}
+              onSelectTicket={onSelectTicket}
+              onCancelTicket={onCancelTicket}
             />
-            <div className="flex gap-1 overflow-x-auto pb-1">
-              {['All', 'North', 'West', 'Central', 'East', 'North-East', 'South', 'Islands'].map((rg) => (
-                <button
-                  key={rg}
-                  type="button"
-                  onClick={() => setRegionFilter(rg)}
-                  className={`shrink-0 cursor-pointer rounded px-2 py-0.5 text-[9px] font-semibold ${
-                    regionFilter === rg ? 'bg-[#d97706] text-white' : 'bg-[#1e293b] text-[#cbd5e1]'
-                  }`}
-                >
-                  {rg}
-                </button>
-              ))}
-            </div>
-            <div className="flex flex-col gap-1.5">
-              {filteredStates.map((st) => {
-                const distKm = Math.max(2, Math.round(Math.abs(st.centerX - snap.minimap.playerX) / 1000));
-                const fare = Math.min(2500, Math.max(150, Math.round(150 + distKm * 0.9)));
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => {
-                      onBookSawari(st.id);
-                      setApp('chalo');
-                    }}
-                    className="flex cursor-pointer items-center justify-between rounded-lg border border-[#334155] bg-[#1e293b] px-2.5 py-2 text-left hover:border-[#f59e0b]"
-                  >
-                    <div className="min-w-0 pr-2">
-                      <div className="truncate text-[11px] font-bold text-white">
-                        {st.name} <span className="text-[8px] uppercase text-[#94a3b8]">({st.kind})</span>
-                      </div>
-                      <div className="truncate text-[9px] text-[#cbd5e1]">
-                        {st.capital} · {st.districts.length} districts · {st.temperatureC}°C
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono text-[10px] font-bold tabular-nums text-[#fbbf24]">
-                      ₹{fare}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
           </div>
         )}
 
@@ -974,58 +796,17 @@ export function GamePhone({
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-[#38bdf8]">
-                {t('India Air · Fastest', 'हवाई यात्रा · सबसे तेज़')}
+                {t('India Air · Airport Tickets', 'हवाई टिकट बुकिंग')}
               </span>
-              <span className="text-[9px] font-semibold text-[#4ade80]">All 36 Hubs</span>
+              <span className="text-[9px] font-semibold text-[#4ade80]">36 States &amp; UTs</span>
             </div>
-            {snap.flightStatus && (
-              <div className="rounded-xl border border-[#38bdf8] bg-[#0c4a6e]/60 p-2.5">
-                <div className="flex items-center justify-between text-[10px] font-bold text-white">
-                  <span>{snap.flightStatus.fromStateName} → {snap.flightStatus.toStateName}</span>
-                  <span className="font-mono tabular-nums text-[#fbbf24]">{snap.flightStatus.etaSec}s</span>
-                </div>
-                <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#0f172a]">
-                  <div className="h-full bg-[#38bdf8]" style={{ width: `${Math.round(snap.flightStatus.progress * 100)}%` }} />
-                </div>
-                <div className="mt-1 flex justify-between font-mono text-[9px] tabular-nums text-[#bae6fd]">
-                  <span>{snap.flightStatus.altitudeM} m</span>
-                  <span>{snap.flightStatus.speedKmh} km/h</span>
-                </div>
-              </div>
-            )}
-            <input
-              type="text"
-              value={stateFilter}
-              onChange={(e) => setStateFilter(e.target.value)}
-              placeholder={t('Fly to any State, UT or airport…', 'हवाई अड्डा या राज्य खोजें…')}
-              className="w-full rounded-lg border border-[#334155] bg-[#1e293b] px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-[#38bdf8]"
+            <TravelBookingPanel
+              initialMode="flight"
+              snap={snap}
+              onBookTicket={onBookTravelTicket}
+              onSelectTicket={onSelectTicket}
+              onCancelTicket={onCancelTicket}
             />
-            <div className="flex flex-col gap-1.5">
-              {filteredStates.map((st) => {
-                const distKm = Math.round(Math.abs(st.centerX - snap.minimap.playerX) / 1000);
-                const fare = Math.min(8500, Math.max(950, Math.round(950 + distKm * 3.1)));
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => onBookFlight(st.id)}
-                    className="flex cursor-pointer items-center justify-between rounded-lg border border-[#334155] bg-[#1e293b] px-2.5 py-2 text-left hover:border-[#38bdf8]"
-                  >
-                    <div className="min-w-0 pr-2">
-                      <div className="truncate text-[11px] font-bold text-white">
-                        ✈ {st.name}
-                      </div>
-                      <div className="truncate text-[9px] text-[#7dd3fc]">
-                        {st.airportName}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono text-[10px] font-bold tabular-nums text-[#38bdf8]">
-                      ₹{fare}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
           </div>
         )}
 
@@ -1337,32 +1118,36 @@ export function GamePhone({
         {app === 'rail' && (
           <div className="flex flex-col gap-2.5">
             <div className="text-xs font-bold text-[#facc15]">{t('National Express Rail', 'राष्ट्रीय एक्सप्रेस ट्रेन')}</div>
-            <div className="rounded-xl border border-[#334155] bg-[#1e293b] p-3">
-              <div className="flex items-center justify-between text-[11px] font-semibold">
+            <div className="rounded-xl border border-[#334155] bg-[#1e293b] p-2.5">
+              <div className="flex items-center justify-between text-[10px] font-semibold">
                 <span>{snap.trainFromName}</span>
                 <span className="text-[#facc15]">→</span>
                 <span>{snap.trainToName}</span>
               </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#0f172a]">
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#0f172a]">
                 <div className="h-full rounded-full bg-[#facc15]" style={{ width: `${Math.round(snap.trainProgress * 100)}%` }} />
               </div>
-              <div className="mt-1.5 flex justify-between font-mono text-[10px] tabular-nums text-[#94a3b8]">
-                <span>ETA {formatEta(snap.trainEtaSec)}</span>
-                <span className="font-sans">{snap.trainRiding ? 'On Board' : 'Live'}</span>
+              <div className="mt-1 flex justify-between font-mono text-[9px] tabular-nums text-[#94a3b8]">
+                <span>Live Express ETA {formatEta(snap.trainEtaSec)}</span>
+                <span className="font-sans">{snap.trainRiding ? 'On Board' : 'Running'}</span>
               </div>
-            </div>
-            <div className="rounded-xl border border-[#334155] bg-[#1e293b] p-2.5 text-[10px] leading-relaxed text-[#cbd5e1]">
-              All-India Corridor links all 28 States &amp; 8 Union Territories — from Srinagar (J&amp;K) &amp; Ladakh through Punjab, Delhi, Rajasthan, Gujarat, Maharashtra, Goa, Kerala, Tamil Nadu, West Bengal, Assam &amp; Port Blair (Andaman). Fastest mode: use the Flights app!
             </div>
             {snap.trainRiding && (
               <button
                 type="button"
                 onClick={onExitTrain}
-                className="cursor-pointer rounded-lg bg-[#dc2626] py-2 text-xs font-bold text-white"
+                className="cursor-pointer rounded-lg bg-[#dc2626] py-1.5 text-xs font-bold text-white"
               >
                 Exit Train Now
               </button>
             )}
+            <TravelBookingPanel
+              initialMode="train"
+              snap={snap}
+              onBookTicket={onBookTravelTicket}
+              onSelectTicket={onSelectTicket}
+              onCancelTicket={onCancelTicket}
+            />
           </div>
         )}
         {app === 'dictation' && (

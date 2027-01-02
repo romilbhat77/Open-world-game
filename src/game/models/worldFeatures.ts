@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { isWebGpuShaderMode } from '../rendering/shaders';
+
+const _wgpuSkyDay = new THREE.Color(0x8ec3ee);
+const _wgpuSkyDusk = new THREE.Color(0xd98a64);
+const _wgpuSkyNight = new THREE.Color(0x0b1526);
 
 export interface SkyCelestials {
   group: THREE.Group;
@@ -150,7 +155,14 @@ export function buildSkyCelestials(): SkyCelestials {
 
   // Procedural Rayleigh + Mie Atmospheric Sky Dome (dynamic winter zenith, horizon mist, sunset band, cirrus wisps & night twilight)
   const skyDomeMat = track(
-    new THREE.ShaderMaterial({
+    isWebGpuShaderMode()
+      ? new THREE.MeshBasicMaterial({
+          side: THREE.BackSide,
+          depthWrite: false,
+          fog: false,
+          color: 0x8ec3ee,
+        })
+      : new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
@@ -279,10 +291,14 @@ export function buildSkyCelestials(): SkyCelestials {
     const sunDirZ = sunOffsetZ / sunLen;
     const duskGlow = THREE.MathUtils.clamp(Math.sin(Math.min(1, dayFactor) * Math.PI) * (1.0 - Math.max(0, sunDirY - 0.12) * 1.9), 0, 1);
 
-    skyDomeMat.uniforms.uSunDir.value.set(sunDirX, Math.max(0.02, sunDirY), sunDirZ).normalize();
-    skyDomeMat.uniforms.uDayFactor.value = dayFactor;
-    skyDomeMat.uniforms.uNightFactor.value = nightFactor;
-    skyDomeMat.uniforms.uDuskFactor.value = duskGlow;
+    if (skyDomeMat instanceof THREE.ShaderMaterial) {
+      skyDomeMat.uniforms.uSunDir.value.set(sunDirX, Math.max(0.02, sunDirY), sunDirZ).normalize();
+      skyDomeMat.uniforms.uDayFactor.value = dayFactor;
+      skyDomeMat.uniforms.uNightFactor.value = nightFactor;
+      skyDomeMat.uniforms.uDuskFactor.value = duskGlow;
+    } else {
+      skyDomeMat.color.copy(_wgpuSkyDay).lerp(_wgpuSkyDusk, duskGlow * 0.72).lerp(_wgpuSkyNight, nightFactor);
+    }
 
     // Sun visible ONLY during day/sunset (hidden cleanly at night)
     const sDist = 1150;

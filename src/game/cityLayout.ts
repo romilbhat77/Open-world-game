@@ -53,7 +53,16 @@ export interface HotelPlacement {
   noSnow?: boolean;
 }
 
-export type ShopSubKind = 'shop' | 'vegetable_shop' | 'mechanic_shop' | 'restaurant';
+export type ShopSubKind =
+  | 'shop'
+  | 'vegetable_shop'
+  | 'mechanic_shop'
+  | 'restaurant'
+  | 'bakery'
+  | 'pharmacy'
+  | 'hardware_store'
+  | 'clothing_store'
+  | 'grocery_store';
 
 export interface BuildingPlacement {
   name: string;
@@ -727,6 +736,7 @@ const KM_SIGNS: KmSignData[] = [
 export const FAST_TRAVEL_LANDMARKS: FastTravelLandmark[] = [
   { id: 'center', name: 'City Center', x: -18, z: 4.5, color: '#f4c44e' },
   { id: 'station_srinagar', name: 'Srinagar Station', x: SRINAGAR_STATION_X, z: 226, color: '#0ea5e9' },
+  { id: 'bus_stand_srinagar', name: 'Srinagar Bus Stand', x: 24, z: 152, color: '#f59e0b' },
   { id: 'amusement', name: 'Funland Park', x: AMUSEMENT_PARK.cx, z: 312, color: '#ec4899' },
   { id: 'pool', name: 'Splash Pool', x: 210, z: 98, color: '#06b6d4' },
   { id: 'airport_srinagar', name: 'Srinagar Airport', x: -560, z: 266, color: '#0284c7' },
@@ -747,6 +757,7 @@ export const FAST_TRAVEL_LANDMARKS: FastTravelLandmark[] = [
   { id: 'skyscrapers', name: 'Skyscrapers', x: -380, z: -320, color: '#64748b' },
   { id: 'military_camp', name: 'Military Camp', x: 1020, z: -30, color: '#6b7e47' },
   { id: 'jammu_station', name: 'Jammu Station', x: JAMMU_STATION_X, z: 226, color: '#f59e0b' },
+  { id: 'bus_stand_jammu', name: 'Jammu Bus Stand', x: JAMMU_CITY_X - 118, z: 152, color: '#f97316' },
   { id: 'jammu_city', name: 'Jammu City', x: JAMMU_CITY_X - 95, z: 0, color: '#fb923c' },
 ];
 
@@ -862,26 +873,25 @@ function generateCityBuildings(): BuildingPlacement[] {
   let houseNum = 1;
   let shopNum = 1;
 
-  const shopNames = ['Pashmina Craft', 'Kashmir Carpet', 'Saffron Tea', 'Walnut Woodwork', 'Spice Bazaar', 'Bakery House', 'Warm Apparel', 'Dry Fruit Mart'];
+  const shopNames = ['Kashmir Kirana Store', 'Dal Bakery House', 'Chinar Pharmacy', 'Valley Hardware', 'Pashmina Clothing', 'Saffron Tea Cafe', 'Spice Bazaar', 'Dry Fruit Mart'];
 
-  // Dedicated realistic street-front shops right near spawn
+  // Dedicated realistic 2.5x-3x street-front walk-in shops right near spawn (clear of roads, hotels & parks!)
   list.push(
-    { name: 'Kashmir Fresh Vegetable Mart', x: -32, z: -13.5, rot: 0, color: 0xdccbb2, roofColor: 0x31543d, scale: 1.18, stories: 2, isShop: true, shopKind: 'vegetable_shop' },
-    { name: 'Residency Auto Mechanic', x: -20, z: -13.5, rot: 0, color: 0x7c8a96, roofColor: 0x38434e, scale: 1.22, stories: 1, isShop: true, shopKind: 'mechanic_shop' },
-    { name: 'Shalimar Wazwan Restaurant', x: 6, z: -13.5, rot: 0, color: 0xa84b3e, roofColor: 0x4a3b34, scale: 1.24, stories: 2, isShop: true, shopKind: 'restaurant' },
-    { name: 'Chinar Fresh Produce', x: 26, z: 13.5, rot: Math.PI, color: 0xcbbca4, roofColor: 0x31543d, scale: 1.14, stories: 2, isShop: true, shopKind: 'vegetable_shop' },
-    { name: 'Dal Lake Bike Mechanic', x: -46, z: 13.5, rot: Math.PI, color: 0x627380, roofColor: 0x38434e, scale: 1.16, stories: 1, isShop: true, shopKind: 'mechanic_shop' },
-    { name: 'Highway Kashmiri Restaurant', x: 895, z: -19, rot: 0, color: 0xb68a4d, roofColor: 0x4a3b34, scale: 1.22, stories: 2, isShop: true, shopKind: 'restaurant' },
+    { name: 'Kashmir Fresh Vegetable Mart', x: -41, z: -17.6, rot: 0, color: 0xdccbb2, roofColor: 0x31543d, scale: 1.05, stories: 1, isShop: true, shopKind: 'vegetable_shop' },
+    { name: 'Residency Auto Mechanic', x: -23, z: -17.6, rot: 0, color: 0x7c8a96, roofColor: 0x38434e, scale: 1.08, stories: 1, isShop: true, shopKind: 'mechanic_shop' },
+    { name: 'Shalimar Wazwan Restaurant', x: 7, z: -17.6, rot: 0, color: 0xa84b3e, roofColor: 0x4a3b34, scale: 1.1, stories: 1, isShop: true, shopKind: 'restaurant' },
+    { name: 'Chinar Kirana & Bakery', x: 26, z: -17.6, rot: 0, color: 0xfef3c7, roofColor: 0x92400e, scale: 1.05, stories: 1, isShop: true, shopKind: 'bakery' },
+    { name: 'Highway Kashmiri Restaurant', x: 895, z: -22, rot: 0, color: 0xb68a4d, roofColor: 0x4a3b34, scale: 1.1, stories: 1, isShop: true, shopKind: 'restaurant' },
   );
 
-  // Sunny Jammu street shops & dhaba
+  // Sunny Jammu 2.5x street walk-in shops & dhaba (widely spaced along z = -22, clear of road!)
   list.push(
-    { name: 'Jammu Vaishno Dhaba', x: JAMMU_CITY_X - 40, z: -19, rot: 0, color: 0xe6c79c, roofColor: 0x8c5a3c, scale: 1.28, stories: 2, isShop: true, shopKind: 'restaurant', noSnow: true },
-    { name: 'Tawi Fresh Sabzi Mandi', x: JAMMU_CITY_X - 20, z: -19, rot: 0, color: 0xf0e3cc, roofColor: 0x5c7c48, scale: 1.22, stories: 2, isShop: true, shopKind: 'vegetable_shop', noSnow: true },
-    { name: 'Jammu Express Mechanic', x: JAMMU_CITY_X + 20, z: -19, rot: 0, color: 0xd4a47e, roofColor: 0x7a4e36, scale: 1.24, stories: 1, isShop: true, shopKind: 'mechanic_shop', noSnow: true },
-    { name: 'Raghunath Sweet Restaurant', x: JAMMU_CITY_X + 42, z: -19, rot: 0, color: 0xde9e6d, roofColor: 0x8c5a3c, scale: 1.22, stories: 2, isShop: true, shopKind: 'restaurant', noSnow: true },
-    { name: 'Highway Stop Dhaba (6km)', x: 6000, z: -19, rot: 0, color: 0xe8d5b5, roofColor: 0x8c5a3c, scale: 1.24, stories: 1, isShop: true, shopKind: 'restaurant', noSnow: true },
-    { name: 'Foothills Mechanic Bay', x: 6020, z: -19, rot: 0, color: 0x9aa4ad, roofColor: 0x5a4c42, scale: 1.18, stories: 1, isShop: true, shopKind: 'mechanic_shop', noSnow: true },
+    { name: 'Jammu Vaishno Dhaba', x: JAMMU_CITY_X - 54, z: -22, rot: 0, color: 0xe6c79c, roofColor: 0x8c5a3c, scale: 1.12, stories: 1, isShop: true, shopKind: 'restaurant', noSnow: true },
+    { name: 'Tawi Fresh Sabzi Mandi', x: JAMMU_CITY_X - 24, z: -22, rot: 0, color: 0xf0e3cc, roofColor: 0x5c7c48, scale: 1.08, stories: 1, isShop: true, shopKind: 'vegetable_shop', noSnow: true },
+    { name: 'Jammu Express Mechanic', x: JAMMU_CITY_X + 24, z: -22, rot: 0, color: 0xd4a47e, roofColor: 0x7a4e36, scale: 1.1, stories: 1, isShop: true, shopKind: 'mechanic_shop', noSnow: true },
+    { name: 'Raghunath Hardware & Tools', x: JAMMU_CITY_X + 54, z: -22, rot: 0, color: 0xffedd5, roofColor: 0x9a3412, scale: 1.08, stories: 1, isShop: true, shopKind: 'hardware_store', noSnow: true },
+    { name: 'Highway Stop Dhaba (6km)', x: 5995, z: -22, rot: 0, color: 0xe8d5b5, roofColor: 0x8c5a3c, scale: 1.1, stories: 1, isShop: true, shopKind: 'restaurant', noSnow: true },
+    { name: 'Foothills Mechanic Bay', x: 6025, z: -22, rot: 0, color: 0x9aa4ad, roofColor: 0x5a4c42, scale: 1.06, stories: 1, isShop: true, shopKind: 'mechanic_shop', noSnow: true },
   );
 
   const fillBlock = (
@@ -896,28 +906,38 @@ function generateCityBuildings(): BuildingPlacement[] {
   ) => {
     const startX = cx - (cols - 1) * spacingX * 0.5;
     const startZ = cz - (rows - 1) * spacingZ * 0.5;
+    const shopCycle: ShopSubKind[] = [
+      'grocery_store',
+      'bakery',
+      'pharmacy',
+      'hardware_store',
+      'clothing_store',
+      'vegetable_shop',
+      'mechanic_shop',
+      'restaurant',
+    ];
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const x = startX + c * spacingX;
         const z = startZ + r * spacingZ;
         const rot = r === 0 ? Math.PI : 0;
-        const stories = (isShopBlock ? (rand() > 0.45 ? 3 : 2) : rand() > 0.68 ? 3 : rand() > 0.2 ? 2 : 1) as 1 | 2 | 3;
+        const stories = (isShopBlock ? 1 : rand() > 0.68 ? 3 : rand() > 0.2 ? 2 : 1) as 1 | 2 | 3;
         let shopKind: ShopSubKind | undefined = undefined;
         let name: string;
         if (isShopBlock) {
-          const pick = (shopNum - 1) % 10;
-          if (pick === 2) shopKind = 'vegetable_shop';
-          else if (pick === 5) shopKind = 'mechanic_shop';
-          else if (pick === 8) shopKind = 'restaurant';
-          else shopKind = 'shop';
-          name =
-            shopKind === 'vegetable_shop'
-              ? `Vegetable Shop #${shopNum++}`
-              : shopKind === 'mechanic_shop'
-                ? `Mechanic Shop #${shopNum++}`
-                : shopKind === 'restaurant'
-                  ? `Restaurant #${shopNum++}`
-                  : `${shopNames[(shopNum - 1) % shopNames.length]} #${shopNum++}`;
+          shopKind = shopCycle[(shopNum - 1) % shopCycle.length];
+          const labelMap: Record<ShopSubKind, string> = {
+            grocery_store: 'Kirana Store',
+            bakery: 'Bakery House',
+            pharmacy: 'City Pharmacy',
+            hardware_store: 'Hardware Store',
+            clothing_store: 'Clothing Showroom',
+            vegetable_shop: 'Fresh Sabzi Mart',
+            mechanic_shop: 'Auto Workshop',
+            restaurant: 'Family Restaurant',
+            shop: shopNames[(shopNum - 1) % shopNames.length],
+          };
+          name = `${labelMap[shopKind]} #${shopNum++}`;
         } else {
           name = noSnow ? `Jammu Home #${houseNum++}` : `Heritage Home #${houseNum++}`;
         }
@@ -928,7 +948,7 @@ function generateCityBuildings(): BuildingPlacement[] {
           rot,
           color: (noSnow ? JAMMU_HOUSE_COLORS : HOUSE_COLORS)[Math.floor(rand() * (noSnow ? JAMMU_HOUSE_COLORS : HOUSE_COLORS).length)],
           roofColor: (noSnow ? JAMMU_ROOF_COLORS : ROOF_COLORS)[Math.floor(rand() * (noSnow ? JAMMU_ROOF_COLORS : ROOF_COLORS).length)],
-          scale: isShopBlock ? 1.08 + rand() * 0.14 : 0.96 + rand() * 0.26,
+          scale: isShopBlock ? 1.0 + rand() * 0.08 : 0.96 + rand() * 0.22,
           stories,
           isShop: isShopBlock,
           shopKind,
@@ -938,8 +958,9 @@ function generateCityBuildings(): BuildingPlacement[] {
     }
   };
 
-  fillBlock(16, -82, 4, 3, 8.8, 10.6, true);
-  fillBlock(-32, -82, 4, 3, 8.8, 10.6, true);
+  // Expanded 2x2 walk-in shop blocks (each shop ~13m x 11m, generous 5m+ walkways & road clearance!)
+  fillBlock(16, -82, 2, 2, 18.0, 20.0, true);
+  fillBlock(-32, -82, 2, 2, 18.0, 20.0, true);
   // Block (16, 82) reserved for the Srinagar Civic Tower Construction Site!
   fillBlock(-80, -28, 3, 3, 10.5, 11.2, false);
   fillBlock(-32, 82, 4, 3, 8.8, 10.8, false);
@@ -949,15 +970,15 @@ function generateCityBuildings(): BuildingPlacement[] {
   fillBlock(-126, 82, 2, 3, 10.4, 11.2, false);
   fillBlock(130, -82, 2, 3, 10.2, 11.5, false);
   fillBlock(130, 82, 2, 3, 10.2, 11.5, false);
-  fillBlock(-290, -108, 3, 1, 12.0, 12.0, true);
-  fillBlock(320, -124, 3, 1, 13.0, 12.0, true);
+  fillBlock(-290, -108, 3, 1, 16.5, 16.0, true);
+  fillBlock(320, -124, 3, 1, 17.5, 16.0, true);
   fillBlock(0, -860, 4, 2, 16.0, 16.0, false);
   fillBlock(0, 860, 4, 2, 16.0, 16.0, false);
   fillBlock(-910, 38, 3, 2, 16.0, 16.0, false);
   fillBlock(910, 38, 3, 2, 16.0, 16.0, false);
 
-  fillBlock(JAMMU_CITY_X - 40, -125, 4, 2, 13.5, 14.0, true, true);
-  fillBlock(JAMMU_CITY_X + 40, 48, 4, 2, 14.0, 14.0, true, true);
+  fillBlock(JAMMU_CITY_X - 40, -125, 3, 2, 18.0, 20.0, true, true);
+  fillBlock(JAMMU_CITY_X + 40, 48, 3, 2, 18.0, 20.0, true, true);
   fillBlock(JAMMU_CITY_X - 125, 48, 2, 3, 13.0, 14.5, false, true);
   fillBlock(JAMMU_CITY_X - 125, -48, 2, 3, 13.0, 14.5, false, true);
   fillBlock(JAMMU_CITY_X + 125, -48, 2, 3, 13.0, 14.5, false, true);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { IndianStateDef } from '../indiaStates';
 import { WORLD_CONFIG } from '../worldConfig';
+import { modelAssetCache, ClonedHumanResult } from '../rendering/modelAssetCache';
 
 export type TrackFn = <T extends THREE.BufferGeometry | THREE.Material>(x: T) => T;
 
@@ -15,6 +16,18 @@ export interface CrowdPersonRef {
   districtName: string;
   x: number;
   z: number;
+  y: number;
+  vx: number;
+  vz: number;
+  vy: number;
+  mass: number;
+  radius: number;
+  state: 'normal' | 'stagger' | 'airborne' | 'downed' | 'panic';
+  stateTimer: number;
+  fallPitch: number;
+  tumbleYaw: number;
+  panicX: number;
+  panicZ: number;
 }
 
 interface CrowdAgent extends CrowdPersonRef {
@@ -27,15 +40,14 @@ interface CrowdAgent extends CrowdPersonRef {
   hScale: number;
   wScale: number;
   phase: number;
-  hasBag: boolean;
   isTalking: boolean;
-  hasPhone: boolean;
-  hasScarf: boolean;
-  sideOffset: number;
   headYaw: number;
   waveWeight: number;
   reactCooldown: number;
   activeReaction: 'none' | 'look' | 'step' | 'wave';
+  animAccum: number;
+  frameSlot: number;
+  model: ClonedHumanResult;
 }
 
 export interface BuiltCrowdSystem {
@@ -49,6 +61,7 @@ export interface BuiltCrowdSystem {
     timeOfDay?: number,
     playerSpeed?: number,
     getGroundY?: (x: number, z: number) => number,
+    actorCullDistance?: number,
   ) => void;
   dispose: () => void;
 }
@@ -56,7 +69,6 @@ export interface BuiltCrowdSystem {
 const SKIN_TONES = [0xc68642, 0xd9a17a, 0xa86b3f, 0xe0b289, 0x8d5524, 0xf1c27d];
 const HAIR_TONES = [0x111827, 0x1f2937, 0x3b2314, 0x292524, 0x4b5563];
 const PANT_TONES = [0x1e293b, 0x334155, 0x3f3f46, 0x44403c, 0x1e3a5f, 0xf1f5f9];
-const BAG_TONES = [0x92400e, 0x1d4ed8, 0xb91c1c, 0x0f766e, 0xd97706];
 
 const ACTIVITY_ROLES: Record<CrowdActivity, string[]> = {
   walk: ['Commuter', 'Local Citizen', 'Morning Walker', 'Traveler'],
@@ -67,112 +79,20 @@ const ACTIVITY_ROLES: Record<CrowdActivity, string[]> = {
 };
 
 /**
- * High-performance GPU-instanced REAL human crowd!
- * Every single person has torso, swinging legs, shoes, swinging/gesturing arms, hands,
- * head, hair, eyes, nose, moving mouth/lips, and optional bag/satchel.
+ * Real 3D Human Crowd System (Zero Dummy Boxes).
+ * Every person is a real GLB character model cloned via SkeletonUtils.clone
+ * with 100+ diversity across 5 BMI builds, heights, ages, and Indian outfit colors.
  */
 export function buildRealHumanCrowd(
   centerX: number,
   state: IndianStateDef,
-  track: TrackFn,
+  _track: TrackFn,
   count: number,
   scopeId: string,
 ): BuiltCrowdSystem {
   const group = new THREE.Group();
+  group.name = `real_crowd_${scopeId}`;
   const agents: CrowdAgent[] = [];
-
-  // Shared unit geometries translated around their natural anatomical pivots!
-  const torsoGeo = track(new THREE.BoxGeometry(0.38, 0.56, 0.24));
-  const hipGeo = track(new THREE.BoxGeometry(0.36, 0.16, 0.23));
-  const legGeo = track(new THREE.BoxGeometry(0.125, 0.62, 0.135));
-  legGeo.translate(0, -0.31, 0); // pivot at hip!
-  const shoeGeo = track(new THREE.BoxGeometry(0.13, 0.08, 0.21));
-  shoeGeo.translate(0, -0.64, 0.04); // anchored at bottom of leg pivot!
-  const armGeo = track(new THREE.BoxGeometry(0.102, 0.27, 0.102));
-  armGeo.translate(0, -0.135, 0); // upper arm pivot at shoulder!
-  const elbowGeo = track(new THREE.SphereGeometry(0.056, 6, 6));
-  const forearmGeo = track(new THREE.BoxGeometry(0.094, 0.25, 0.094));
-  forearmGeo.translate(0, -0.125, 0); // forearm pivot at elbow!
-  const handGeo = track(new THREE.BoxGeometry(0.072, 0.11, 0.036));
-  handGeo.translate(0, -0.275, 0); // sculpted flat palm + fingers relative to elbow!
-  const bagGeo = track(new THREE.BoxGeometry(0.14, 0.24, 0.22));
-  bagGeo.translate(0, -0.58, 0);
-  const headGeo = track(new THREE.SphereGeometry(0.185, 10, 8));
-  const hairGeo = track(new THREE.SphereGeometry(0.198, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.58));
-  const eyeGeo = track(new THREE.SphereGeometry(0.022, 5, 5));
-  const noseGeo = track(new THREE.BoxGeometry(0.032, 0.06, 0.048));
-  const mouthGeo = track(new THREE.BoxGeometry(0.085, 0.024, 0.024));
-  const phoneGeo = track(new THREE.BoxGeometry(0.07, 0.125, 0.014));
-  const scarfGeo = track(new THREE.BoxGeometry(0.13, 0.34, 0.035));
-  scarfGeo.translate(0, -0.17, 0); // pivot at neck so wind waves tip!
-  const shadowGeo = track(new THREE.PlaneGeometry(0.95, 0.95));
-  shadowGeo.rotateX(-Math.PI / 2);
-
-  // Soft radial ambient occlusion contact shadow texture for grounded human depth
-  const sCanvas = document.createElement('canvas');
-  sCanvas.width = 64;
-  sCanvas.height = 64;
-  const sCtx = sCanvas.getContext('2d')!;
-  const sGrad = sCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  sGrad.addColorStop(0, 'rgba(12, 18, 28, 0.56)');
-  sGrad.addColorStop(0.55, 'rgba(12, 18, 28, 0.24)');
-  sGrad.addColorStop(1, 'rgba(12, 18, 28, 0)');
-  sCtx.fillStyle = sGrad;
-  sCtx.fillRect(0, 0, 64, 64);
-  const shadowTex = new THREE.CanvasTexture(sCanvas);
-  shadowTex.needsUpdate = true;
-
-  const whiteStd = () => track(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 }));
-  const torsoMesh = new THREE.InstancedMesh(torsoGeo, whiteStd(), count);
-  const hipMesh = new THREE.InstancedMesh(hipGeo, whiteStd(), count);
-  const leftLegMesh = new THREE.InstancedMesh(legGeo, whiteStd(), count);
-  const rightLegMesh = new THREE.InstancedMesh(legGeo, whiteStd(), count);
-  const leftShoeMesh = new THREE.InstancedMesh(shoeGeo, track(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 })), count);
-  const rightShoeMesh = new THREE.InstancedMesh(shoeGeo, track(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 })), count);
-  const leftArmMesh = new THREE.InstancedMesh(armGeo, whiteStd(), count);
-  const rightArmMesh = new THREE.InstancedMesh(armGeo, whiteStd(), count);
-  const leftElbowMesh = new THREE.InstancedMesh(elbowGeo, whiteStd(), count);
-  const rightElbowMesh = new THREE.InstancedMesh(elbowGeo, whiteStd(), count);
-  const leftForearmMesh = new THREE.InstancedMesh(forearmGeo, whiteStd(), count);
-  const rightForearmMesh = new THREE.InstancedMesh(forearmGeo, whiteStd(), count);
-  const leftHandMesh = new THREE.InstancedMesh(handGeo, whiteStd(), count);
-  const rightHandMesh = new THREE.InstancedMesh(handGeo, whiteStd(), count);
-  const bagMesh = new THREE.InstancedMesh(bagGeo, whiteStd(), count);
-  const phoneMesh = new THREE.InstancedMesh(
-    phoneGeo,
-    track(new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x60a5fa, emissiveIntensity: 1.35, roughness: 0.2 })),
-    count,
-  );
-  const scarfMesh = new THREE.InstancedMesh(scarfGeo, whiteStd(), count);
-  const headMesh = new THREE.InstancedMesh(headGeo, whiteStd(), count);
-  const hairMesh = new THREE.InstancedMesh(hairGeo, whiteStd(), count);
-  const leftEyeMesh = new THREE.InstancedMesh(eyeGeo, track(new THREE.MeshBasicMaterial({ color: 0x0f172a })), count);
-  const rightEyeMesh = new THREE.InstancedMesh(eyeGeo, track(new THREE.MeshBasicMaterial({ color: 0x0f172a })), count);
-  const noseMesh = new THREE.InstancedMesh(noseGeo, whiteStd(), count);
-  const mouthMesh = new THREE.InstancedMesh(mouthGeo, track(new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.5 })), count);
-  const shadowMesh = new THREE.InstancedMesh(
-    shadowGeo,
-    track(
-      new THREE.MeshBasicMaterial({
-        map: shadowTex,
-        transparent: true,
-        depthWrite: false,
-      }),
-    ),
-    count,
-  );
-  shadowMesh.renderOrder = 1;
-
-  const allMeshes = [
-    torsoMesh, hipMesh, leftLegMesh, rightLegMesh, leftShoeMesh, rightShoeMesh,
-    leftArmMesh, rightArmMesh, leftElbowMesh, rightElbowMesh, leftForearmMesh, rightForearmMesh,
-    leftHandMesh, rightHandMesh, bagMesh, phoneMesh, scarfMesh,
-    headMesh, hairMesh, leftEyeMesh, rightEyeMesh, noseMesh, mouthMesh, shadowMesh,
-  ];
-  for (const m of allMeshes) {
-    m.frustumCulled = false;
-    group.add(m);
-  }
 
   let seed = Math.abs(Math.round(centerX * 7 + state.coatPalette[0] + count)) >>> 0;
   const nextRand = () => {
@@ -180,8 +100,28 @@ export function buildRealHumanCrowd(
     return seed / 4294967296;
   };
 
-  const col = new THREE.Color();
-  const names = state.peopleNames.length > 0 ? state.peopleNames : ['Ramesh', 'Sunita', 'Vikram', 'Ananya'];
+  const names = state.peopleNames.length > 0 ? state.peopleNames : ['Ramesh', 'Sunita', 'Vikram', 'Ananya', 'Rajesh', 'Pooja', 'Deepak'];
+
+  // Soft contact shadow texture for grounded depth under each human's feet
+  const sCanvas = document.createElement('canvas');
+  sCanvas.width = 64;
+  sCanvas.height = 64;
+  const sCtx = sCanvas.getContext('2d')!;
+  const sGrad = sCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  sGrad.addColorStop(0, 'rgba(12, 18, 28, 0.52)');
+  sGrad.addColorStop(0.55, 'rgba(12, 18, 28, 0.22)');
+  sGrad.addColorStop(1, 'rgba(12, 18, 28, 0)');
+  sCtx.fillStyle = sGrad;
+  sCtx.fillRect(0, 0, 64, 64);
+  const shadowTex = new THREE.CanvasTexture(sCanvas);
+  shadowTex.needsUpdate = true;
+  const shadowGeo = new THREE.PlaneGeometry(0.92, 0.92);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    map: shadowTex,
+    transparent: true,
+    depthWrite: false,
+  });
 
   for (let i = 0; i < count; i++) {
     const roll = nextRand();
@@ -200,7 +140,7 @@ export function buildRealHumanCrowd(
     let max = centerX + 180;
 
     if (ring < 0.52) {
-      // Sidewalks & bazaar lanes along the main boulevard (always clear of highway |z| < 11!)
+      // Sidewalks & bazaar lanes along the main boulevard
       px = centerX + (nextRand() - 0.5) * 380;
       pz = (nextRand() < 0.5 ? -1 : 1) * (12.2 + nextRand() * 14);
       axis = 'x';
@@ -234,9 +174,51 @@ export function buildRealHumanCrowd(
 
     const dir = nextRand() < 0.5 ? 1 : -1;
     const isMoving = activity === 'walk' || activity === 'office' || activity === 'school';
-    const speed = isMoving ? 1.15 + nextRand() * 1.1 : 0;
-    const hScale = 0.86 + nextRand() * 0.28;
-    const wScale = 0.82 + nextRand() * 0.44;
+
+    // 5 BMI Builds (Slim, Athletic, Average, Stocky, Heavy)
+    const bmiIndex = i % 5;
+    // Age Groups (Child/Teen, Young Adult, Middle-Aged, Senior)
+    const ageRoll = nextRand();
+    let ageGroup: 'teen' | 'young' | 'middle' | 'senior' = 'young';
+    let baseSpeed = 1.25 + nextRand() * 0.9;
+    let heightScale = 0.92 + nextRand() * 0.18;
+
+    if (ageRoll < 0.12) {
+      ageGroup = 'teen';
+      heightScale = 0.76 + nextRand() * 0.08;
+      baseSpeed *= 1.25; // Teen fast walk
+    } else if (ageRoll > 0.82) {
+      ageGroup = 'senior';
+      heightScale = 0.94;
+      baseSpeed *= 0.72; // Senior gentle pace
+    }
+
+    const speed = isMoving ? baseSpeed : 0;
+    const clothHex = state.coatPalette[i % state.coatPalette.length];
+    const pantHex = PANT_TONES[(i * 3) % PANT_TONES.length];
+
+    // Clone real 3D human model from asset cache (sharing BufferGeometry)
+    const clonedHuman = modelAssetCache.cloneHumanCharacter({
+      seedIndex: i,
+      coatColor: clothHex,
+      pantColor: pantHex,
+      bmiIndex,
+      ageGroup,
+      heightScale,
+    });
+
+    // Add shadow disc to feet
+    const sh = new THREE.Mesh(shadowGeo, shadowMat);
+    sh.position.y = 0.02;
+    clonedHuman.root.add(sh);
+
+    // Keep root scale strictly at 1 so the normalized 1.72m clone is never double-scaled
+    clonedHuman.root.scale.setScalar(1);
+    clonedHuman.root.position.set(px, 0.04, pz);
+    const initialYaw = axis === 'x' ? (dir === 1 ? Math.PI / 2 : -Math.PI / 2) : dir === 1 ? 0 : Math.PI;
+    clonedHuman.root.rotation.y = initialYaw;
+    group.add(clonedHuman.root);
+
     const district = state.districts[i % state.districts.length]?.name || state.capital;
     const rolePool = ACTIVITY_ROLES[activity];
 
@@ -249,326 +231,247 @@ export function buildRealHumanCrowd(
       districtName: district,
       x: px,
       z: pz,
+      y: 0.04,
+      vx: 0,
+      vz: 0,
+      vy: 0,
+      mass: 58 + bmiIndex * 8,
+      radius: 0.44,
+      state: 'normal',
+      stateTimer: 0,
+      fallPitch: 0,
+      tumbleYaw: 0,
+      panicX: px,
+      panicZ: pz,
       axis,
       min,
       max,
       dir,
       speed,
-      yaw: axis === 'x' ? (dir === 1 ? Math.PI / 2 : -Math.PI / 2) : dir === 1 ? 0 : Math.PI,
-      hScale,
-      wScale,
+      yaw: initialYaw,
+      hScale: heightScale,
+      wScale: 1.0,
       phase: nextRand() * Math.PI * 2,
-      hasBag: activity === 'office' || activity === 'school' || nextRand() < 0.22,
       isTalking: activity === 'talk' || activity === 'shopkeeper',
-      hasPhone: activity === 'walk' && nextRand() < 0.24,
-      hasScarf: nextRand() < 0.42,
-      sideOffset: 0,
       headYaw: 0,
       waveWeight: 0,
       reactCooldown: 0,
       activeReaction: 'none',
+      animAccum: 0,
+      frameSlot: i % 3,
+      model: clonedHuman,
     });
-
-    const clothHex = state.coatPalette[i % state.coatPalette.length];
-    const skinHex = SKIN_TONES[i % SKIN_TONES.length];
-    const hairHex = HAIR_TONES[(i * 3) % HAIR_TONES.length];
-    const pantHex = PANT_TONES[(i * 5) % PANT_TONES.length];
-    const bagHex = BAG_TONES[i % BAG_TONES.length];
-    const scarfHex = BAG_TONES[(i * 2 + 1) % BAG_TONES.length];
-
-    col.setHex(clothHex);
-    torsoMesh.setColorAt(i, col);
-    leftArmMesh.setColorAt(i, col);
-    rightArmMesh.setColorAt(i, col);
-    leftElbowMesh.setColorAt(i, col);
-    rightElbowMesh.setColorAt(i, col);
-    leftForearmMesh.setColorAt(i, col);
-    rightForearmMesh.setColorAt(i, col);
-
-    col.setHex(pantHex);
-    hipMesh.setColorAt(i, col);
-    leftLegMesh.setColorAt(i, col);
-    rightLegMesh.setColorAt(i, col);
-
-    col.setHex(skinHex);
-    headMesh.setColorAt(i, col);
-    noseMesh.setColorAt(i, col);
-    leftHandMesh.setColorAt(i, col);
-    rightHandMesh.setColorAt(i, col);
-
-    col.setHex(hairHex);
-    hairMesh.setColorAt(i, col);
-
-    col.setHex(bagHex);
-    bagMesh.setColorAt(i, col);
-    col.setHex(scarfHex);
-    scarfMesh.setColorAt(i, col);
   }
 
-  for (const m of allMeshes) {
-    if (m.instanceColor) m.instanceColor.needsUpdate = true;
-  }
-
-  const rootMat = new THREE.Matrix4();
-  const partMat = new THREE.Matrix4();
-  const pos = new THREE.Vector3();
-  const quat = new THREE.Quaternion();
-  const euler = new THREE.Euler(0, 0, 0, 'YXZ');
-  const scl = new THREE.Vector3();
-
-  const setPart = (
-    mesh: THREE.InstancedMesh,
-    i: number,
-    lx: number,
-    ly: number,
-    lz: number,
-    rx = 0,
-    ry = 0,
-    rz = 0,
-    sx = 1,
-    sy = 1,
-    sz = 1,
-  ) => {
-    pos.set(lx, ly, lz);
-    euler.set(rx, ry, rz);
-    quat.setFromEuler(euler);
-    scl.set(sx, sy, sz);
-    partMat.compose(pos, quat, scl);
-    partMat.premultiply(rootMat);
-    mesh.setMatrixAt(i, partMat);
-  };
-
-  let initialized = false;
-  const writeTransforms = (elapsed: number, activeRatio = 1.0) => {
-    const activeCount = Math.max(4, Math.min(count, Math.round(count * activeRatio)));
-    for (let i = 0; i < count; i++) {
-      if (i >= activeCount) {
-        // Crowd thins naturally during quiet late-night hours
-        for (const m of allMeshes) {
-          pos.set(0, -40, 0);
-          scl.set(0.0001, 0.0001, 0.0001);
-          partMat.compose(pos, quat.identity(), scl);
-          m.setMatrixAt(i, partMat);
-        }
-        continue;
-      }
-      const a = agents[i];
-      const moving = a.speed > 0.05;
-      const walkWave = moving ? Math.sin(a.phase) : 0;
-      const legSwing = moving ? walkWave * 0.58 : 0;
-      const armSwing = moving ? -walkWave * 0.54 : 0;
-      // Foot-placement IK clearance so shoes kiss ground cleanly without sinking
-      const footLift = moving ? Math.max(0, Math.abs(Math.cos(a.phase)) * 0.036) : 0;
-      const gesture = a.isTalking ? Math.sin(elapsed * 4.2 + i) * 0.35 - 0.55 : 0;
-      const bob = moving ? footLift : Math.sin(elapsed * 2.0 + i) * 0.008;
-      const sxOff = a.axis === 'x' ? 0 : a.sideOffset;
-      const szOff = a.axis === 'x' ? a.sideOffset : 0;
-
-      pos.set(a.x + sxOff, 0.02 + bob, a.z + szOff);
-      euler.set(moving ? 0.045 : 0, a.yaw, 0);
-      quat.setFromEuler(euler);
-      scl.set(a.wScale, a.hScale, a.wScale);
-      rootMat.compose(pos, quat, scl);
-
-      // Grounded AO contact shadow disc (stays flat at road/sidewalk level)
-      pos.set(a.x + sxOff, 0.045, a.z + szOff);
-      euler.set(0, 0, 0);
-      quat.setFromEuler(euler);
-      scl.set(a.wScale * 0.96, 1, a.wScale * 0.85);
-      partMat.compose(pos, quat, scl);
-      shadowMesh.setMatrixAt(i, partMat);
-
-      // Core body
-      setPart(hipMesh, i, 0, 0.72, 0);
-      setPart(torsoMesh, i, 0, 1.07, 0);
-
-      // Cloth/scarf wind physics swaying behind neck
-      if (a.hasScarf) {
-        const windFlutter = Math.sin(elapsed * 3.8 + i * 0.9) * 0.14 + (moving ? 0.38 : 0.14);
-        const sideSway = Math.cos(elapsed * 2.7 + i) * 0.12;
-        setPart(scarfMesh, i, 0, 1.36, -0.13, windFlutter, 0, sideSway);
-      } else {
-        setPart(scarfMesh, i, 0, -10, 0, 0, 0, 0, 0.001, 0.001, 0.001);
-      }
-
-      // Legs + shoes (pivoting from hip!)
-      setPart(leftLegMesh, i, -0.11, 0.68, 0, legSwing, 0, 0);
-      setPart(leftShoeMesh, i, -0.11, 0.68, 0, legSwing, 0, 0);
-      setPart(rightLegMesh, i, 0.11, 0.68, 0, -legSwing, 0, 0);
-      setPart(rightShoeMesh, i, 0.11, 0.68, 0, -legSwing, 0, 0);
-
-      // Articulated Arms (Shoulder -> Elbow Joint -> Forearm -> Hand) with natural bend!
-      const isWaving = a.waveWeight > 0.25;
-      const lArmRx = isWaving
-        ? -2.35
-        : a.hasPhone
-          ? -0.45
-          : a.isTalking
-            ? gesture * 0.7
-            : armSwing * 0.85;
-      const lArmRz = isWaving ? Math.sin(elapsed * 10 + i) * 0.28 + 0.35 : 0.08;
-      const lElbowBend = isWaving ? -0.55 : a.hasPhone ? -1.25 : a.isTalking ? -0.95 : moving ? -0.42 - Math.max(0, -armSwing) * 0.45 : -0.24;
-
-      const rArmRx = a.hasBag ? -0.14 : a.isTalking ? -gesture * 0.55 - 0.2 : -armSwing * 0.85;
-      const rElbowBend = a.hasBag ? -0.35 : a.isTalking ? -0.82 : moving ? -0.42 - Math.max(0, armSwing) * 0.45 : -0.24;
-
-      // Upper arms at shoulder pivot
-      setPart(leftArmMesh, i, -0.255, 1.31, 0, lArmRx, 0, lArmRz);
-      setPart(rightArmMesh, i, 0.255, 1.31, 0, rArmRx, 0, -0.08);
-
-      // Compute elbow world position in torso local space
-      const lEx = -0.255 - Math.sin(lArmRz) * 0.27;
-      const lEy = 1.31 - Math.cos(lArmRx) * Math.cos(lArmRz) * 0.27;
-      const lEz = -Math.sin(lArmRx) * 0.27;
-      const rEx = 0.255 + Math.sin(0.08) * 0.27;
-      const rEy = 1.31 - Math.cos(rArmRx) * 0.27;
-      const rEz = -Math.sin(rArmRx) * 0.27;
-
-      setPart(leftElbowMesh, i, lEx, lEy, lEz);
-      setPart(rightElbowMesh, i, rEx, rEy, rEz);
-      setPart(leftForearmMesh, i, lEx, lEy, lEz, lArmRx + lElbowBend, 0, lArmRz * 0.5);
-      setPart(leftHandMesh, i, lEx, lEy, lEz, lArmRx + lElbowBend, 0, lArmRz * 0.5);
-      setPart(rightForearmMesh, i, rEx, rEy, rEz, rArmRx + rElbowBend, 0, -0.04);
-      setPart(rightHandMesh, i, rEx, rEy, rEz, rArmRx + rElbowBend, 0, -0.04);
-
-      // Optional smartphone held in left hand
-      if (a.hasPhone && !isWaving) {
-        setPart(phoneMesh, i, -0.23, 1.07, 0.34, -0.55, 0, 0);
-      } else {
-        setPart(phoneMesh, i, 0, -10, 0, 0, 0, 0, 0.001, 0.001, 0.001);
-      }
-
-      // Optional school/office/market bag
-      if (a.hasBag) {
-        setPart(bagMesh, i, 0.29, 1.29, 0.04, rArmRx, 0, -0.04);
-      } else {
-        setPart(bagMesh, i, 0, -10, 0, 0, 0, 0, 0.001, 0.001, 0.001);
-      }
-
-      // Head, hair & face looking down at phone OR turning toward nearby player/car!
-      const headY = 1.56;
-      const headPitch = a.hasPhone && !isWaving ? 0.34 : 0;
-      const hy = a.headYaw;
-      setPart(headMesh, i, 0, headY, 0, headPitch, hy, 0);
-      setPart(hairMesh, i, 0, headY + 0.02, -0.01, headPitch, hy, 0);
-      const eyeZ = 0.168;
-      const cosH = Math.cos(hy);
-      const sinH = Math.sin(hy);
-      setPart(leftEyeMesh, i, -0.068 * cosH + eyeZ * sinH, headY + 0.032 - headPitch * 0.04, 0.068 * sinH + eyeZ * cosH);
-      setPart(rightEyeMesh, i, 0.068 * cosH + eyeZ * sinH, headY + 0.032 - headPitch * 0.04, -0.068 * sinH + eyeZ * cosH);
-      setPart(noseMesh, i, 0.188 * sinH, headY - 0.008 - headPitch * 0.04, 0.188 * cosH);
-      const talkOpen = a.isTalking ? 0.7 + Math.abs(Math.sin(elapsed * 12.5 + i)) * 1.9 : 1.0;
-      setPart(mouthMesh, i, 0.174 * sinH, headY - 0.072 - headPitch * 0.03, 0.174 * cosH, 0, hy, 0, 1.0, talkOpen, 1.0);
-    }
-    for (const m of allMeshes) {
-      m.instanceMatrix.needsUpdate = true;
-    }
-  };
-
-  writeTransforms(0, 1.0);
-  initialized = true;
+  let crowdFrame = 0;
 
   const update = (
     dt: number,
-    elapsed: number,
+    _elapsed: number,
     playerX: number,
     playerZ: number,
-    timeOfDay = 12,
+    _timeOfDay = 12,
     playerSpeed = 0,
-    _getGroundY?: (x: number, z: number) => number,
+    getGroundY?: (x: number, z: number) => number,
+    actorCullDistance?: number,
   ) => {
-    // Only animate hubs close to the player for smooth 60fps performance
-    const cullDist = WORLD_CONFIG.crowdCullDistance;
-    if (initialized && (Math.abs(playerX - centerX) > cullDist || Math.abs(playerZ) > 360)) {
-      group.visible = Math.abs(playerX - centerX) <= cullDist * 2.2;
+    const npcCull = actorCullDistance ?? 165;
+    // Frustum and distance culling for max performance (maintain 60fps & RAM < 800MB)
+    const cullDist = Math.max(WORLD_CONFIG.crowdCullDistance, npcCull * 1.4);
+    const dxCenter = Math.abs(playerX - centerX);
+    if (dxCenter > cullDist) {
+      group.visible = false;
       return;
     }
     group.visible = true;
 
-    // Realistic time-of-day crowd density curve (quiet 00:00-05:00, busy 08:00-11:00 & 17:00-21:00)
-    let densityRatio = 0.75;
-    if (timeOfDay < 5.0 || timeOfDay >= 23.0) densityRatio = 0.22;
-    else if (timeOfDay < 7.5) densityRatio = 0.22 + ((timeOfDay - 5.0) / 2.5) * 0.65;
-    else if (timeOfDay < 11.5) densityRatio = 0.96;
-    else if (timeOfDay < 16.5) densityRatio = 0.78;
-    else if (timeOfDay < 21.0) densityRatio = 1.0;
-    else densityRatio = 0.55;
+    crowdFrame++;
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
-      if (a.speed > 0.05) {
-        a.phase += dt * (4.4 + a.speed * 1.4);
-        if (a.axis === 'x') {
-          a.x += a.dir * a.speed * dt;
-          if (a.x > a.max) {
-            a.x = a.max;
-            a.dir = -1;
-          } else if (a.x < a.min) {
-            a.x = a.min;
-            a.dir = 1;
+      const distToPlayer = Math.hypot(playerX - a.x, playerZ - a.z);
+
+      // Distance culling & mixer pause beyond Tier 3 actor distance
+      if (distToPlayer > npcCull) {
+        a.model.root.visible = false;
+        continue;
+      }
+      a.model.root.visible = true;
+
+      const groundY = getGroundY ? getGroundY(a.x, a.z) : 0.04;
+
+      // Handle speed-scaled impact knockback states (speed-scaled vehicle physics integration)
+      if (a.state === 'airborne') {
+        a.vy -= 9.81 * dt;
+        const drag = Math.exp(-0.35 * dt);
+        a.vx *= drag;
+        a.vz *= drag;
+        a.x += a.vx * dt;
+        a.z += a.vz * dt;
+        a.y += a.vy * dt;
+        a.fallPitch += (Math.PI * 0.5 - a.fallPitch) * Math.min(1, dt * 6.5);
+        a.tumbleYaw += dt * 5.2;
+        if (a.y <= groundY + 0.14) {
+          a.y = groundY + 0.14;
+          if (Math.abs(a.vy) > 3.1) {
+            a.vy = -a.vy * 0.28;
+          } else {
+            a.vy = 0;
+            const fric = Math.max(0, 1 - dt * 5.4);
+            a.vx *= fric;
+            a.vz *= fric;
+            if (Math.hypot(a.vx, a.vz) < 0.75) {
+              a.state = 'downed';
+              a.stateTimer = 8.5;
+              a.vx = 0;
+              a.vz = 0;
+            }
           }
+        }
+        a.model.root.position.set(a.x, a.y, a.z);
+        a.model.root.rotation.set(a.fallPitch, a.tumbleYaw, 0);
+        continue;
+      }
+
+      if (a.state === 'downed') {
+        a.y = groundY + 0.14;
+        a.fallPitch = Math.PI * 0.5;
+        a.vx = 0;
+        a.vz = 0;
+        a.stateTimer -= dt;
+        if (a.stateTimer <= 0) {
+          a.state = 'normal';
+          a.fallPitch = 0;
+          a.y = groundY;
+        }
+        a.model.root.position.set(a.x, a.y, a.z);
+        a.model.root.rotation.set(a.fallPitch, a.yaw, 0);
+        continue;
+      }
+
+      if (a.state === 'stagger') {
+        a.x += a.vx * dt;
+        a.z += a.vz * dt;
+        const dec = Math.max(0, 1 - dt * 5.5);
+        a.vx *= dec;
+        a.vz *= dec;
+        a.y = groundY;
+        a.stateTimer -= dt;
+        if (a.stateTimer <= 0) {
+          a.state = 'normal';
+        }
+        a.model.root.position.set(a.x, a.y, a.z);
+        a.model.root.rotation.set(0, a.yaw, 0);
+        a.model.update(dt, 0.4, false);
+        continue;
+      }
+
+      if (a.state === 'panic') {
+        const pdx = a.x - a.panicX;
+        const pdz = a.z - a.panicZ;
+        const pd = Math.hypot(pdx, pdz) || 1;
+        const runSpd = Math.max(3.8, a.speed * 2.4);
+        const tvx = (pdx / pd) * runSpd;
+        const tvz = (pdz / pd) * runSpd;
+        const k = Math.min(1, dt * 8);
+        a.vx += (tvx - a.vx) * k;
+        a.vz += (tvz - a.vz) * k;
+        a.x += a.vx * dt;
+        a.z += a.vz * dt;
+        a.y = groundY;
+        a.yaw = Math.atan2(a.vx, a.vz);
+        a.stateTimer -= dt;
+        if (a.stateTimer <= 0) {
+          a.state = 'normal';
+        }
+        a.model.root.position.set(a.x, a.y, a.z);
+        a.model.root.rotation.set(0, a.yaw, 0);
+        a.model.update(dt, runSpd, false);
+        continue;
+      }
+
+      // Normal walking movement & grounding
+      if (a.y > groundY) {
+        a.vy -= 9.81 * dt;
+        a.y = Math.max(groundY, a.y + a.vy * dt);
+      } else {
+        a.y = groundY;
+        a.vy = 0;
+      }
+
+      let desVx = 0;
+      let desVz = 0;
+      if (a.speed > 0.05) {
+        if (a.axis === 'x') {
+          if (a.x > a.max) a.dir = -1;
+          else if (a.x < a.min) a.dir = 1;
+          desVx = a.dir * a.speed;
           a.yaw = a.dir === 1 ? Math.PI / 2 : -Math.PI / 2;
         } else {
-          a.z += a.dir * a.speed * dt;
-          if (a.z > a.max) {
-            a.z = a.max;
-            a.dir = -1;
-          } else if (a.z < a.min) {
-            a.z = a.min;
-            a.dir = 1;
-          }
+          if (a.z > a.max) a.dir = -1;
+          else if (a.z < a.min) a.dir = 1;
+          desVz = a.dir * a.speed;
           a.yaw = a.dir === 1 ? 0 : Math.PI;
         }
       }
 
-      // Smart NPC perception (distance + forward view cone) with cooldowns to prevent jitter
-      if (a.reactCooldown > 0) a.reactCooldown -= dt;
+      const accelK = Math.min(1, dt * 9.0);
+      a.vx += (desVx - a.vx) * accelK;
+      a.vz += (desVz - a.vz) * accelK;
+      a.x += a.vx * dt;
+      a.z += a.vz * dt;
+
+      // Smart NPC perception: head-look tracking toward nearby player
       const dx = playerX - a.x;
       const dz = playerZ - a.z;
-      const dist = Math.hypot(dx, dz);
-      let targetSide = 0;
       let targetHeadYaw = 0;
-      let targetWave = 0;
-      if (dist < 8.5) {
+      if (distToPlayer < 9.5) {
         const angToPlayer = Math.atan2(dx, dz);
         let rel = angToPlayer - a.yaw;
         while (rel > Math.PI) rel -= Math.PI * 2;
         while (rel < -Math.PI) rel += Math.PI * 2;
-        const inViewCone = Math.abs(rel) < Math.PI * 0.65 || dist < 3.4;
-        if (inViewCone) {
-          if (a.reactCooldown <= 0 && a.activeReaction === 'none') {
-            a.activeReaction =
-              dist < 3.8
-                ? 'step'
-                : dist < 5.4 && playerSpeed < 3.6 && i % 3 === 0
-                  ? 'wave'
-                  : 'look';
-            a.reactCooldown = 3.2 + (i % 5) * 0.6;
-          }
-          if (a.activeReaction === 'look' || a.activeReaction === 'wave' || a.activeReaction === 'step') {
-            targetHeadYaw = THREE.MathUtils.clamp(rel, -0.85, 0.85);
-          }
-          if (a.activeReaction === 'step' && dist < 4.8) {
-            targetSide = (dx * (a.axis === 'x' ? 0 : 1) + dz * (a.axis === 'x' ? 1 : 0)) >= 0 ? -0.9 : 0.9;
-          }
-          if (a.activeReaction === 'wave' && dist < 5.8 && playerSpeed < 3.8) {
-            targetWave = 1.0;
-          }
-        } else {
-          a.activeReaction = 'none';
+        if (Math.abs(rel) < Math.PI * 0.65 || distToPlayer < 3.5) {
+          targetHeadYaw = THREE.MathUtils.clamp(rel, -0.85, 0.85);
+        }
+      }
+      a.headYaw = THREE.MathUtils.lerp(a.headYaw, targetHeadYaw, Math.min(1, dt * 6.0));
+
+      // Apply positions & rotations to real 3D model
+      a.model.root.position.set(a.x, a.y, a.z);
+      a.model.root.rotation.set(0, a.yaw, 0);
+
+      // Head-look tracking on the skeleton
+      if (a.model.head && Math.abs(a.headYaw) > 0.01) {
+        a.model.head.rotation.y = a.headYaw;
+      }
+
+      // Throttle AnimationMixer updates proportionally to active Tier 3 distance
+      const curSpeed = Math.hypot(a.vx, a.vz);
+      a.animAccum += dt;
+      const fullAnimDist = Math.min(45, npcCull * 0.35);
+      const midAnimDist = Math.min(110, npcCull * 0.92);
+      if (distToPlayer <= fullAnimDist) {
+        a.model.update(a.animAccum, curSpeed, a.isTalking);
+        a.animAccum = 0;
+      } else if (distToPlayer <= midAnimDist) {
+        const stride = distToPlayer <= (fullAnimDist + midAnimDist) * 0.5 ? 2 : 3;
+        if ((crowdFrame + a.frameSlot) % stride === 0) {
+          a.model.update(a.animAccum, curSpeed, a.isTalking);
+          a.animAccum = 0;
         }
       } else {
-        a.activeReaction = 'none';
+        a.animAccum = 0;
       }
-      a.sideOffset = THREE.MathUtils.lerp(a.sideOffset, targetSide, Math.min(1, dt * 4.5));
-      a.headYaw = THREE.MathUtils.lerp(a.headYaw, targetHeadYaw, Math.min(1, dt * 6.0));
-      a.waveWeight = THREE.MathUtils.lerp(a.waveWeight, targetWave, Math.min(1, dt * 6.0));
     }
-    writeTransforms(elapsed, densityRatio);
   };
 
   const dispose = () => {
     shadowTex.dispose();
+    shadowGeo.dispose();
+    shadowMat.dispose();
+    for (const a of agents) {
+      a.model.mixer.stopAllAction();
+    }
   };
 
   return { group, people: agents, update, dispose };

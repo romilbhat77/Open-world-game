@@ -1,5 +1,15 @@
 import * as THREE from 'three';
 
+let webGpuShaderMode = false;
+
+export function setWebGpuShaderMode(enabled: boolean): void {
+  webGpuShaderMode = enabled;
+}
+
+export function isWebGpuShaderMode(): boolean {
+  return webGpuShaderMode;
+}
+
 export interface ShaderUniformHandles {
   waterMaterials: THREE.ShaderMaterial[];
   snowUniforms: Array<{ value: number }>;
@@ -80,7 +90,8 @@ export function createShaderUniformRegistry(): ShaderUniformHandles {
         carPaintTimeUniforms[i].value = elapsedSec;
       }
       for (let i = 0; i < waterMaterials.length; i++) {
-        const u = waterMaterials[i].uniforms;
+        const u = waterMaterials[i]?.uniforms;
+        if (!u) continue;
         if (u.uTime) u.uTime.value = elapsedSec;
         if (sunDir && u.uSunDir) (u.uSunDir.value as THREE.Vector3).copy(sunDir).normalize();
       }
@@ -102,6 +113,18 @@ export function createWaterShaderMaterial(
     waveScale?: number;
   } = {},
 ): THREE.ShaderMaterial {
+  if (webGpuShaderMode) {
+    // WebGPU-compatible physical water material (no raw GLSL ShaderMaterial)
+    return new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(options.shallowColor ?? 0x1a9ab0).lerp(new THREE.Color(options.deepColor ?? 0x07344d), 0.45),
+      roughness: 0.14,
+      metalness: 0.15,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08,
+      transparent: true,
+      opacity: options.opacity ?? 0.9,
+    }) as unknown as THREE.ShaderMaterial;
+  }
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
@@ -216,6 +239,7 @@ export function applySnowPbrShader(
   material: THREE.MeshStandardMaterial,
   registry: ShaderUniformHandles,
 ): void {
+  if (webGpuShaderMode) return;
   const meltUniform = { value: 1.0 };
   registry.snowUniforms.push(meltUniform);
   material.customProgramCacheKey = () => 'unruled-snow-pbr-v1';
@@ -305,6 +329,7 @@ export function applyWetRoadPbrShader(
   material: THREE.MeshStandardMaterial,
   registry: ShaderUniformHandles,
 ): void {
+  if (webGpuShaderMode) return;
   material.customProgramCacheKey = () => 'unruled-wet-road-pbr-v2';
 
   material.onBeforeCompile = (shader) => {
@@ -409,6 +434,7 @@ export function applyWeatheredWallShader(
   material: THREE.MeshStandardMaterial,
   seedOffset = 0,
 ): void {
+  if (webGpuShaderMode) return;
   material.customProgramCacheKey = () => `unruled-weathered-wall-${Math.round(seedOffset * 10)}`;
   material.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
@@ -476,6 +502,7 @@ export function applyNightWindowShader(
   material: THREE.MeshStandardMaterial,
   registry: ShaderUniformHandles,
 ): void {
+  if (webGpuShaderMode) return;
   material.customProgramCacheKey = () => 'unruled-night-window-v1';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWinTime = registry.nightWindowUniforms.time;
@@ -541,6 +568,7 @@ export function applyCarPaintFlakeShader(
   material: THREE.MeshPhysicalMaterial,
   registry: ShaderUniformHandles,
 ): void {
+  if (webGpuShaderMode) return;
   const timeUniform = { value: 0 };
   registry.carPaintTimeUniforms.push(timeUniform);
   material.customProgramCacheKey = () => 'unruled-carpaint-flake-v1';
@@ -597,6 +625,7 @@ export function applyWindClothShader(
   material: THREE.MeshStandardMaterial,
   registry: ShaderUniformHandles,
 ): void {
+  if (webGpuShaderMode) return;
   material.customProgramCacheKey = () => 'unruled-wind-cloth-v1';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = registry.windUniforms.time;
@@ -636,6 +665,7 @@ export function applyUpwardSnowShader(
   material: THREE.MeshStandardMaterial,
   registry: ShaderUniformHandles,
 ): void {
+  if (webGpuShaderMode) return;
   const snowUniform = { value: 1.0 };
   registry.snowUniforms.push(snowUniform);
   material.customProgramCacheKey = () => 'unruled-upward-snow-v1';
@@ -700,6 +730,17 @@ export function applyUpwardSnowShader(
 export function createPuddleMaterial(
   registry: ShaderUniformHandles,
 ): THREE.ShaderMaterial {
+  if (webGpuShaderMode) {
+    return new THREE.MeshPhysicalMaterial({
+      color: 0x3b6384,
+      roughness: 0.08,
+      metalness: 0.35,
+      clearcoat: 1.0,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    }) as unknown as THREE.ShaderMaterial;
+  }
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: registry.wetRoadUniforms.time,

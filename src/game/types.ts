@@ -101,6 +101,7 @@ export type BuildingKind =
   | 'grocery_store'
   | 'clothing_store'
   | 'electronics_shop'
+  | 'hardware_store'
   | 'barber'
   | 'tailor'
   | 'laundry'
@@ -337,6 +338,7 @@ export interface SaveData {
   upgrades: UpgradeLevels;
   muted: boolean;
   qualityPreset?: QualityPresetId;
+  renderDistance?: number;
 }
 
 export const DEFAULT_SAVE: SaveData = {
@@ -352,6 +354,7 @@ export const DEFAULT_SAVE: SaveData = {
   },
   muted: false,
   qualityPreset: 'medium',
+  renderDistance: 300,
 };
 
 export interface ScorePopup {
@@ -513,6 +516,7 @@ export interface HudSnapshot {
   } | null;
   worldPopulationLabel: string;
   qualityPreset: QualityPresetId;
+  renderDistance: number;
   timeOfDay: number;
   dayNightAuto: boolean;
   showPerfOverlay: boolean;
@@ -544,10 +548,56 @@ export interface HudSnapshot {
   rescueDialogue?: { speaker: string; text: string } | null;
   vehicleSinking?: boolean;
   vehicleDamagePct?: number;
+  wantedLevel?: number;
+  wantedReason?: string | null;
   tollMessages?: Array<{ id: number; title: string; body: string; time: string }>;
   keybinds?: KeybindMap;
   handAction?: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap';
   heldItemName?: string | null;
+  heldItemInfo?: {
+    id: string;
+    name: string;
+    isTool: boolean;
+    paid: boolean;
+    price: number;
+    shopId: string | null;
+    useLabel: string;
+  } | null;
+  nearbyDoorPrompt?: {
+    id: string;
+    label: string;
+    isOpen: boolean;
+  } | null;
+  nearbyItemPrompt?: {
+    id: string;
+    name: string;
+    price: number;
+    isTool: boolean;
+    fromShelf: boolean;
+  } | null;
+  insideShop?: {
+    id: string;
+    name: string;
+    shopKind: string;
+    shopkeeperName: string;
+    nearCounter: boolean;
+  } | null;
+  shopkeeperGreeting?: string | null;
+  shopWarning?: string | null;
+  activeShopMenu?: {
+    shopId: string;
+    shopName: string;
+    shopKind: string;
+    shopkeeperName: string;
+    greeting: string;
+    items: Array<{
+      templateId: string;
+      name: string;
+      price: number;
+      isTool: boolean;
+      description: string;
+    }>;
+  } | null;
   construction?: {
     bricks: number;
     sand: number;
@@ -564,9 +614,64 @@ export interface HudSnapshot {
     completedSites: number;
   } | null;
   gameDay: number;
+  calendarDateLabel: string;
+  clockTimeLabel: string;
   seasonLabel: 'Winter' | 'Spring Thaw' | 'Summer';
   snowMeltPct: number;
   dictationLog: DictationEntry[];
+  tickets: import('./travelTypes').TravelTicket[];
+  activeTicketId: string | null;
+  insideTerminalName?: string | null;
+  boardedTransit?: {
+    mode: import('./travelTypes').TravelMode;
+    phase: 'walk_aisle' | 'waiting_departure' | 'door_closing' | 'departing' | 'cruising' | 'arriving' | 'arrived';
+    seatNumber: string;
+    nearSeatId: string | null;
+    nearSeatIsAssigned: boolean;
+    destStateName: string;
+    destTerminalName: string;
+    progress: number;
+    etaSec: number;
+  } | null;
+  travelActionPrompt?: {
+    kind: 'checkin' | 'board' | 'sit_seat' | 'wrong_seat' | 'wait_lounge' | 'wait_seated' | 'in_transit' | 'disembark';
+    label: string;
+    detail?: string;
+    subLabel?: string;
+    terminalId?: string;
+    ticketId?: string;
+    canWaitClock?: boolean;
+  } | null;
+  currentColonyName: string;
+  nearestAddressLabel: string;
+  gpsWaypoint: GpsWaypoint | null;
+  gpsDistanceM: number;
+  gpsBearingDeg: number;
+}
+
+export type AddressCategory =
+  | 'shop'
+  | 'public'
+  | 'park'
+  | 'zoo'
+  | 'airport'
+  | 'station'
+  | 'bus_stand'
+  | 'hospital'
+  | 'house';
+
+export interface GpsWaypoint {
+  id: string;
+  name: string;
+  buildingNo?: string;
+  fullAddress: string;
+  colony: string;
+  stateId: import('./indiaStates').StateId;
+  stateName: string;
+  category: AddressCategory;
+  subType?: string;
+  x: number;
+  z: number;
 }
 
 export const SAVE_STORAGE_KEY = 'unruled_save_v1';
@@ -598,6 +703,10 @@ export function loadSaveData(): SaveData {
         parsed.qualityPreset === 'ultra'
           ? parsed.qualityPreset
           : 'medium',
+      renderDistance:
+        typeof parsed.renderDistance === 'number' && Number.isFinite(parsed.renderDistance)
+          ? Math.max(120, Math.min(700, Math.round(parsed.renderDistance / 10) * 10))
+          : 300,
     };
   } catch {
     return { ...DEFAULT_SAVE, upgrades: { ...DEFAULT_SAVE.upgrades } };

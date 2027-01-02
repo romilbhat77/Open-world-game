@@ -7,6 +7,7 @@ import {
   KeybindAction,
 } from '../game/keybinds';
 import { HudSnapshot } from '../game/types';
+import { formatDistanceMeters } from '../game/worldAddresses';
 
 interface GameHudProps {
   snap: HudSnapshot;
@@ -27,7 +28,12 @@ interface GameHudProps {
   onResetKeybinds?: () => void;
   onSetHandAction?: (action: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap') => void;
   onDropHeldItem?: () => void;
+  onUseHeldItem?: () => void;
+  onPayCounterItem?: () => void;
   onConstructionAction?: (action: 'pickup' | 'build', pile?: 'bricks' | 'sand' | 'stones') => void;
+  onWaitUntilDeparture?: () => void;
+  onOpenMaps?: () => void;
+  onClearGpsWaypoint?: () => void;
 }
 
 function formatClock(sec: number): string {
@@ -56,7 +62,12 @@ export function GameHud({
   onResetKeybinds,
   onSetHandAction,
   onDropHeldItem,
+  onUseHeldItem,
+  onPayCounterItem: _onPayCounterItem,
   onConstructionAction,
+  onWaitUntilDeparture,
+  onOpenMaps,
+  onClearGpsWaypoint,
 }: GameHudProps) {
   const [selectedQuizChoice, setSelectedQuizChoice] = useState<number | null>(null);
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -118,67 +129,84 @@ export function GameHud({
 
   const canRideTrain = !inside && !snap.trainRiding && snap.playerMode === 'on_foot' && snap.trainNearby;
   const canBoardRide = !inside && !snap.trainRiding && !snap.activeRideName && snap.playerMode === 'on_foot' && Boolean(snap.nearbyRideName);
-  const canEnterBuilding = !inside && !snap.trainRiding && !snap.activeRideName && snap.playerMode === 'on_foot' && Boolean(snap.nearbyBuildingName);
+  const canUseDoor = !inside && !snap.trainRiding && !snap.activeRideName && snap.playerMode === 'on_foot' && Boolean(snap.nearbyDoorPrompt);
+  const canShopCounter =
+    !inside &&
+    !snap.trainRiding &&
+    !snap.activeRideName &&
+    snap.playerMode === 'on_foot' &&
+    !canUseDoor &&
+    Boolean(snap.insideShop?.nearCounter);
   const canEnterVehicle =
     !inside &&
     !snap.trainRiding &&
     !snap.activeRideName &&
     snap.playerMode === 'on_foot' &&
     Boolean(snap.nearbyVehicleName) &&
-    !canEnterBuilding &&
+    !canUseDoor &&
+    !canShopCounter &&
     !canRideTrain &&
     !canBoardRide;
 
+  const activeTicket =
+    snap.tickets?.find((t) => t.id === snap.activeTicketId && t.status !== 'completed') ??
+    snap.tickets?.find((t) => t.status !== 'completed') ??
+    null;
+
+  const canStandOrSitBoarded = Boolean(
+    snap.boardedTransit &&
+      (snap.boardedTransit.phase === 'waiting_departure' ||
+        snap.boardedTransit.phase === 'arrived' ||
+        (snap.boardedTransit.phase === 'walk_aisle' && snap.boardedTransit.nearSeatId)),
+  );
+  const canTravelAction =
+    !canUseDoor &&
+    Boolean(snap.travelActionPrompt) &&
+    (snap.travelActionPrompt!.kind === 'checkin' ||
+      snap.travelActionPrompt!.kind === 'board' ||
+      snap.travelActionPrompt!.kind === 'sit_seat' ||
+      snap.travelActionPrompt!.kind === 'wrong_seat' ||
+      snap.travelActionPrompt!.kind === 'wait_lounge' ||
+      snap.travelActionPrompt!.kind === 'disembark');
+
   const centerPromptLabel = snap.transitionLabel
     ? snap.transitionLabel
-    : snap.playerPosture === 'lying'
-      ? `Wake Up (${snap.sleepPoseLabel || 'Sleeping'})`
-      : snap.playerPosture === 'sitting'
-        ? 'Stand Up'
-        : inside && snap.nearMacLaptop && !snap.computerOpen
-          ? 'Use Apple Mac Laptop'
-          : inside && snap.nearWindowsPc && !snap.computerOpen
-            ? 'Use Windows PC'
-            : inside && snap.nearDressingRoom
-              ? 'Open Dressing Room (Change Clothes)'
-              : inside && snap.nearBookshelf
-                ? 'Browse Books (1,200+ Volumes)'
-                : inside && snap.nearBed
-                  ? 'Lie Down on Bed'
-                  : inside && snap.nearChair
-                    ? 'Sit on Chair / Sofa'
-                    : snap.classroomSeatedGrade !== null
-                      ? 'Stand up from desk'
-                      : snap.classroomNearbyLabel
-                        ? snap.classroomNearbyLabel
-                        : snap.gymActiveExercise
-                          ? `Stop ${snap.gymActiveExercise} (${snap.gymReps} reps)`
-                          : snap.gymNearbyExercise
-                            ? `Start ${snap.gymNearbyExercise}`
-                            : snap.showroomNearbyCar
-                              ? `Test Drive ${snap.showroomNearbyCar}`
-                              : snap.trainRiding
-                                ? `Exit Express Train (${snap.trainToName} · ${formatClock(snap.trainEtaSec)})`
-                                : snap.activeRideName
-                                  ? `Exit ${snap.activeRideName}`
-                                  : inside
-                                    ? `Exit ${snap.insideBuildingName}`
-                                    : canRideTrain
-                                      ? 'Board National Express Train'
-                                      : canBoardRide
-                                        ? `Ride ${snap.nearbyRideName}`
-                                        : canEnterBuilding
-                                          ? `Enter ${snap.nearbyBuildingName}`
-                                          : canEnterVehicle
-                                            ? `Drive ${snap.nearbyVehicleName}`
-                                            : !inside && snap.playerMode === 'on_foot' && snap.construction?.nearPile
-                                              ? `Pick up ${snap.construction.nearPile === 'bricks' ? 'Bricks' : snap.construction.nearPile === 'sand' ? 'Sand' : 'Stones'}`
-                                              : !inside &&
-                                                  snap.playerMode === 'on_foot' &&
-                                                  snap.construction?.nearBuildPad &&
-                                                  snap.construction.nearSiteStage < snap.construction.nearSiteMaxStage
-                                                ? `Build ${snap.construction.nextStageLabel}`
-                                                : null;
+    : snap.boardedTransit && snap.boardedTransit.phase === 'arrived'
+      ? `Stand & Walk Out (${snap.boardedTransit.destTerminalName})`
+      : snap.boardedTransit && snap.boardedTransit.phase === 'waiting_departure'
+        ? `Stand Up From Seat ${snap.boardedTransit.seatNumber}`
+        : canUseDoor && snap.nearbyDoorPrompt
+          ? snap.nearbyDoorPrompt.isOpen
+            ? 'Close Door'
+            : 'Open Door'
+          : canTravelAction && snap.travelActionPrompt
+            ? snap.travelActionPrompt.label
+            : snap.playerPosture === 'lying'
+              ? `Wake Up (${snap.sleepPoseLabel || 'Sleeping'})`
+              : snap.playerPosture === 'sitting'
+                ? 'Stand Up'
+                : canShopCounter && snap.insideShop
+                  ? snap.heldItemInfo && !snap.heldItemInfo.paid
+                    ? `Pay ₹${snap.heldItemInfo.price} for ${snap.heldItemInfo.name}`
+                    : `Talk to ${snap.insideShop.shopkeeperName}`
+                  : snap.trainRiding
+                    ? `Exit Express Train (${snap.trainToName} · ${formatClock(snap.trainEtaSec)})`
+                    : snap.activeRideName
+                      ? `Exit ${snap.activeRideName}`
+                      : canRideTrain
+                        ? 'Board National Express Train'
+                        : canBoardRide
+                          ? `Ride ${snap.nearbyRideName}`
+                          : canEnterVehicle
+                            ? `Drive ${snap.nearbyVehicleName}`
+                            : !inside && snap.playerMode === 'on_foot' && snap.construction?.nearPile
+                              ? `Pick up ${snap.construction.nearPile === 'bricks' ? 'Bricks' : snap.construction.nearPile === 'sand' ? 'Sand' : 'Stones'}`
+                              : !inside &&
+                                  snap.playerMode === 'on_foot' &&
+                                  snap.construction?.nearBuildPad &&
+                                  snap.construction.nearSiteStage < snap.construction.nearSiteMaxStage
+                                ? `Build ${snap.construction.nextStageLabel}`
+                                : null;
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between p-4 sm:p-5">
@@ -252,6 +280,17 @@ export function GameHud({
             <span className="text-[#9fb2c3]">Air ρ</span>
             <span>{snap.activeAirDensityKgM3} kg/m³</span>
           </div>
+          {(() => {
+            const memMb = (performance as unknown as { memory?: { usedJSHeapSize?: number } })?.memory?.usedJSHeapSize;
+            if (!memMb) return null;
+            const mb = Math.round(memMb / (1024 * 1024));
+            return (
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-[#9fb2c3]">Heap</span>
+                <span className={mb < 650 ? 'text-[#4ade80]' : 'text-[#fbbf24]'}>{mb} MB</span>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -362,8 +401,81 @@ export function GameHud({
 
       {/* Top perimeter clusters */}
       <div className="flex items-start justify-between gap-3">
-        {/* Minimal top-left slot: only shown indoors for multi-floor elevator selector */}
-        <div className="min-w-[1px]">
+        {/* Top-left: Persistent Calendar Date, Time, Colony Address & Active GPS Route */}
+        <div className="flex max-w-[275px] flex-col items-start gap-1.5">
+          <div className="rounded-xl border border-[#f4efe6]/16 bg-[#16222c]/92 px-3 py-1.5 text-[#f4efe6] shadow-md">
+            <div className="font-mono text-[11px] font-bold tracking-wide text-[#f2c46d] tabular-nums">
+              {snap.calendarDateLabel}
+            </div>
+            <div className="flex items-center gap-2 font-mono text-[10px] text-[#cbd5e1] tabular-nums">
+              <span>{snap.clockTimeLabel}</span>
+              <span className="text-[#7dd3fc]">· {snap.seasonLabel}</span>
+            </div>
+          </div>
+
+          <div className="pointer-events-auto flex w-full items-center justify-between gap-2 rounded-xl border border-[#f4efe6]/16 bg-[#16222c]/92 px-2.5 py-1.5 text-[#f4efe6] shadow-md">
+            <div className="min-w-0">
+              <div className="truncate text-[11px] font-semibold text-[#e2e8f0]">
+                {snap.currentColonyName || snap.districtLabel}
+              </div>
+              <div className="truncate text-[10px] text-[#94a3b8] tabular-nums">
+                {snap.nearestAddressLabel || `${snap.currentDistrictName}, ${snap.stateName}`}
+              </div>
+            </div>
+            {onOpenMaps && (
+              <button
+                type="button"
+                onClick={onOpenMaps}
+                title="Open Phone GPS Map"
+                className="flex min-h-[34px] shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-[#4ade80]/50 bg-[#0b2318] px-2.5 py-1 text-[11px] font-semibold text-[#86efac] transition-colors hover:bg-[#14532d]"
+              >
+                <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                  <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
+                  <line x1="9" y1="3" x2="9" y2="18" />
+                  <line x1="15" y1="6" x2="15" y2="21" />
+                </svg>
+                <span className="whitespace-nowrap">Maps</span>
+              </button>
+            )}
+          </div>
+
+          {snap.gpsWaypoint && (
+            <div className="pointer-events-auto flex w-full items-center gap-2 rounded-xl border border-[#38bdf8]/55 bg-[#082f49]/95 px-2.5 py-2 text-[#e0f2fe] shadow-lg">
+              <div
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0c4a6e] text-[#38bdf8]"
+                style={{ transform: `rotate(${Math.round(snap.gpsBearingDeg)}deg)` }}
+                aria-hidden="true"
+              >
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
+                  <path d="M12 2L19 20l-7-3.5L5 20 12 2z" />
+                </svg>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="truncate text-[11px] font-semibold text-white">
+                    {snap.gpsWaypoint.name}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] font-bold text-[#38bdf8] tabular-nums">
+                    {formatDistanceMeters(snap.gpsDistanceM)}
+                  </span>
+                </div>
+                <div className="truncate text-[10px] text-[#bae6fd]">
+                  {snap.gpsWaypoint.fullAddress}
+                </div>
+              </div>
+              {onClearGpsWaypoint && (
+                <button
+                  type="button"
+                  onClick={onClearGpsWaypoint}
+                  aria-label="Clear GPS route"
+                  className="shrink-0 cursor-pointer rounded-md border border-[#38bdf8]/35 bg-[#0f172a] px-2 py-1 text-[10px] font-semibold text-[#cbd5e1] hover:bg-[#1e293b] hover:text-white"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          )}
+
           {multiFloor && (
             <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[#f4efe6]/16 bg-[#16222c]/92 px-3 py-2 text-[#f4efe6] shadow-md">
               <span className="font-mono text-xs font-semibold tabular-nums text-[#f2c46d]">
@@ -414,8 +526,22 @@ export function GameHud({
           )}
         </div>
 
-        {/* Top-center: Driver Shout Alert, Flight Status, Booked Ride, Gym Reps, Prayer Ambience or Combo Multiplier */}
+        {/* Top-center: Wanted Pursuit Stars, Driver Shout Alert, Flight Status, Booked Ride, Gym Reps, Prayer Ambience */}
         <div className="flex flex-col items-center gap-1.5">
+          {(snap.wantedLevel ?? 0) > 0 && (
+            <div className="flex items-center gap-2 rounded-xl border-2 border-[#ef4444] bg-[#450a0a]/95 px-3.5 py-1.5 text-xs font-bold tracking-wide text-[#fecaca] shadow-xl">
+              <span className="uppercase text-[#fca5a5]">Police Alert</span>
+              <span className="font-mono text-sm tracking-widest text-[#fde047]">
+                {'★'.repeat(Math.min(5, snap.wantedLevel ?? 0))}
+                <span className="text-[#7f1d1d]">
+                  {'★'.repeat(Math.max(0, 5 - (snap.wantedLevel ?? 0)))}
+                </span>
+              </span>
+              {snap.wantedReason && (
+                <span className="text-[10px] font-semibold text-[#fecdd3]">· {snap.wantedReason}</span>
+              )}
+            </div>
+          )}
           {snap.waterWarning && snap.isSwimming && snap.rescuePhase !== 'blackout' && (
             <div className="max-w-md rounded-xl border-2 border-[#f59e0b] bg-[#451a03]/95 px-4 py-2 text-center text-[#fef3c7] shadow-xl">
               <div className="text-[10px] font-bold uppercase tracking-wide text-[#fbbf24]">
@@ -439,18 +565,50 @@ export function GameHud({
               </div>
             </div>
           )}
-          {snap.flightStatus && (
-            <div className="w-[260px] rounded-xl border border-[#38bdf8]/70 bg-[#082f49]/95 px-3.5 py-2 text-center text-xs font-semibold text-[#e0f2fe] shadow-md">
-              <div className="flex items-center justify-between">
-                <span className="truncate">✈ {snap.flightStatus.fromStateName} → {snap.flightStatus.toStateName}</span>
-                <span className="ml-2 font-mono tabular-nums text-[#fbbf24]">{snap.flightStatus.etaSec}s</span>
+          {snap.insideTerminalName && !snap.boardedTransit && (
+            <div className="rounded-xl border border-[#38bdf8]/45 bg-[#111c26]/92 px-3.5 py-1 text-center text-xs font-semibold text-[#e0f2fe] shadow-md">
+              Inside {snap.insideTerminalName}
+            </div>
+          )}
+          {snap.boardedTransit &&
+            (snap.boardedTransit.phase === 'departing' ||
+              snap.boardedTransit.phase === 'cruising' ||
+              snap.boardedTransit.phase === 'arriving' ||
+              snap.boardedTransit.phase === 'door_closing') && (
+              <div className="w-[280px] rounded-xl border border-[#38bdf8]/70 bg-[#082f49]/95 px-3.5 py-2 text-center text-xs font-semibold text-[#e0f2fe] shadow-md">
+                <div className="flex items-center justify-between">
+                  <span className="truncate">
+                    {snap.boardedTransit.mode === 'flight' ? '✈' : snap.boardedTransit.mode === 'train' ? '🚆' : '🚌'}{' '}
+                    To {snap.boardedTransit.destStateName}
+                  </span>
+                  <span className="ml-2 font-mono tabular-nums text-[#fbbf24]">{snap.boardedTransit.etaSec}s</span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#0f172a]">
+                  <div className="h-full bg-[#38bdf8]" style={{ width: `${Math.round(snap.boardedTransit.progress * 100)}%` }} />
+                </div>
+                <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-[#7dd3fc]">
+                  <span>Seat {snap.boardedTransit.seatNumber}</span>
+                  <span>
+                    {snap.boardedTransit.mode === 'flight' ? `${snap.altitudeM}m · ` : ''}
+                    {snap.speedKmh} km/h
+                  </span>
+                </div>
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#0f172a]">
-                <div className="h-full bg-[#38bdf8]" style={{ width: `${Math.round(snap.flightStatus.progress * 100)}%` }} />
+            )}
+          {activeTicket && !snap.boardedTransit && (
+            <div className="max-w-sm rounded-xl border border-[#38bdf8]/55 bg-[#0f1922]/94 px-3.5 py-1.5 text-center text-[11px] text-[#e2e8f0] shadow-md">
+              <div className="flex items-center justify-center gap-2 font-mono font-bold text-[#7dd3fc] tabular-nums">
+                <span>{activeTicket.pnr}</span>
+                <span>· {activeTicket.gateOrPlatform}</span>
+                <span>· Seat {activeTicket.seatNumber}</span>
+                <span>· {activeTicket.departureTimeLabel}</span>
               </div>
-              <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-[#7dd3fc]">
-                <span>{snap.flightStatus.altitudeM}m alt</span>
-                <span>{snap.flightStatus.speedKmh} km/h</span>
+              <div className="mt-0.5 text-[10px] text-[#fde68a]">
+                {activeTicket.status === 'booked'
+                  ? `Travel to ${activeTicket.originTerminalName} → Check-In Counter [E]`
+                  : activeTicket.status === 'checked_in'
+                    ? `Walk out rear ${activeTicket.gateOrPlatform} → Board & sit in Seat ${activeTicket.seatNumber}`
+                    : `${activeTicket.originTerminalName} → ${activeTicket.destTerminalName}`}
               </div>
             </div>
           )}
@@ -478,9 +636,54 @@ export function GameHud({
               ♪ {snap.prayerLabel} Playing
             </div>
           )}
-          {snap.heldItemName && (
-            <div className="rounded-xl border border-[#fde68a]/45 bg-[#16222c]/92 px-3 py-1 text-center text-xs font-semibold text-[#fef3c7] shadow-md">
-              Holding: {snap.heldItemName}
+          {snap.shopWarning && (
+            <div className="max-w-md rounded-xl border-2 border-[#ef4444] bg-[#450a0a]/95 px-4 py-2 text-center text-xs font-bold text-[#fecaca] shadow-xl">
+              {snap.shopWarning}
+            </div>
+          )}
+          {snap.shopkeeperGreeting && (
+            <div className="max-w-md rounded-xl border border-[#f2c46d]/65 bg-[#13202b]/95 px-4 py-2 text-center shadow-lg">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[#f2c46d]">
+                {snap.insideShop?.name ?? 'Shopkeeper'}
+              </div>
+              <div className="mt-0.5 text-xs font-semibold text-white">
+                {snap.shopkeeperGreeting}
+              </div>
+            </div>
+          )}
+          {snap.insideShop && !snap.shopkeeperGreeting && (
+            <div className="rounded-xl border border-[#38bdf8]/45 bg-[#111c26]/90 px-3.5 py-1 text-center text-xs font-semibold text-[#e0f2fe] shadow-md">
+              Inside {snap.insideShop.name} · Shopkeeper: {snap.insideShop.shopkeeperName}
+            </div>
+          )}
+          {(snap.heldItemInfo || snap.heldItemName) && (
+            <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[#fde68a]/45 bg-[#16222c]/94 px-3 py-1.5 text-xs font-semibold text-[#fef3c7] shadow-md">
+              <span>
+                Holding: {snap.heldItemInfo?.name ?? snap.heldItemName}
+                {snap.heldItemInfo && !snap.heldItemInfo.paid && (
+                  <span className="ml-1.5 rounded bg-[#92400e] px-1.5 py-0.5 font-mono text-[10px] text-[#fde68a]">
+                    Unpaid ₹{snap.heldItemInfo.price}
+                  </span>
+                )}
+              </span>
+              {snap.playerMode === 'on_foot' && snap.heldItemInfo && (
+                <button
+                  type="button"
+                  onClick={() => onUseHeldItem?.()}
+                  className="cursor-pointer rounded-md bg-[#22c55e] px-2 py-0.5 text-[10px] font-bold text-[#052e16] hover:bg-[#4ade80]"
+                >
+                  {snap.heldItemInfo.useLabel} (U)
+                </button>
+              )}
+              {snap.playerMode === 'on_foot' && (
+                <button
+                  type="button"
+                  onClick={() => onDropHeldItem?.()}
+                  className="cursor-pointer rounded-md bg-[#334155] px-2 py-0.5 text-[10px] font-bold text-[#e2e8f0] hover:bg-[#475569]"
+                >
+                  Drop ({formatKeyCode(activeKeybinds.handDrop)})
+                </button>
+              )}
             </div>
           )}
           {snap.construction && (
@@ -890,40 +1093,55 @@ export function GameHud({
             </div>
           )}
           {snap.playerMode === 'vehicle' && !inside && (snap.vehicleDamagePct ?? 0) > 0 && (
-            <div className="rounded-lg border border-[#f59e0b]/60 bg-[#451a03]/92 px-3 py-1 font-mono text-[11px] font-bold tabular-nums text-[#fef3c7] shadow-md">
-              Damage {Math.round(snap.vehicleDamagePct ?? 0)}%
+            <div
+              className={`rounded-lg border px-3 py-1 font-mono text-[11px] font-bold tabular-nums shadow-md ${
+                (snap.vehicleDamagePct ?? 0) >= 82
+                  ? 'border-[#ef4444] bg-[#450a0a]/95 text-[#fecaca]'
+                  : 'border-[#f59e0b]/60 bg-[#451a03]/92 text-[#fef3c7]'
+              }`}
+            >
+              {(snap.vehicleDamagePct ?? 0) >= 99
+                ? 'Engine Stalled (99%)'
+                : (snap.vehicleDamagePct ?? 0) >= 82
+                  ? `Engine Critical ${Math.round(snap.vehicleDamagePct ?? 0)}%`
+                  : `Damage ${Math.round(snap.vehicleDamagePct ?? 0)}%`}
             </div>
           )}
-          {canEnterBuilding && snap.nearbyBuildingMeta && (
-            <div className="flex max-w-md flex-col items-center gap-0.5 rounded-lg border border-[#f4efe6]/18 bg-[#121c24]/92 px-3.5 py-2 text-center shadow-md">
-              <div className="flex flex-wrap items-center justify-center gap-2 text-[10px] font-semibold uppercase tracking-wider">
-                <span className="text-[#94a3b8]">{snap.nearbyBuildingMeta.categoryLabel}</span>
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                    !snap.nearbyBuildingMeta.isOpen
-                      ? 'bg-[#7f1d1d] text-[#fecaca]'
-                      : snap.nearbyBuildingMeta.isBusy
-                        ? 'bg-[#92400e] text-[#fef3c7]'
-                        : 'bg-[#14532d] text-[#bbf7d0]'
-                  }`}
-                >
-                  {snap.nearbyBuildingMeta.statusLabel}
-                </span>
-              </div>
-              <div className="font-mono text-[10px] tabular-nums text-[#e2e8f0]">
-                {snap.nearbyBuildingMeta.openingHours} · {snap.nearbyBuildingMeta.busyTimes}
-              </div>
-              <div className="font-mono text-[9px] text-[#64748b]">
-                {snap.nearbyBuildingMeta.osmTag}
-              </div>
-            </div>
+          {snap.playerMode === 'on_foot' && snap.nearbyItemPrompt && (
+            <button
+              type="button"
+              onClick={() => onSetHandAction?.('pickup')}
+              className="pointer-events-auto flex cursor-pointer items-center gap-2 rounded-lg border border-[#4ade80]/65 bg-[#0f2419]/94 px-3.5 py-1.5 text-xs font-semibold text-[#ecfdf5] shadow-md hover:bg-[#143624]"
+            >
+              <span className="rounded bg-[#4ade80] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#052e16]">
+                {formatKeyCode(activeKeybinds.handPickup)}
+              </span>
+              <span>
+                Pick up {snap.nearbyItemPrompt.name}
+                {snap.nearbyItemPrompt.fromShelf ? ` (₹${snap.nearbyItemPrompt.price})` : ''}
+              </span>
+            </button>
+          )}
+          {(snap.travelActionPrompt?.canWaitClock || snap.boardedTransit?.phase === 'waiting_departure') && (
+            <button
+              type="button"
+              onClick={() => onWaitUntilDeparture?.()}
+              className="pointer-events-auto flex cursor-pointer items-center gap-2 rounded-lg border border-[#38bdf8]/70 bg-[#082f49]/95 px-3.5 py-1.5 text-xs font-semibold text-[#e0f2fe] shadow-md hover:bg-[#0c4a6e]"
+            >
+              <span className="rounded bg-[#38bdf8] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#082f49]">
+                T
+              </span>
+              <span>Wait Until Departure</span>
+            </button>
           )}
           {centerPromptLabel && (
             <button
               type="button"
               onClick={() => {
                 if (snap.transitionLabel) return;
-                if (snap.classroomSeatedGrade !== null) {
+                if (canStandOrSitBoarded || canTravelAction) {
+                  onToggleVehicle();
+                } else if (snap.classroomSeatedGrade !== null) {
                   setSelectedQuizChoice(null);
                   onStandUpClassroom();
                 } else if (snap.classroomNearbyLabel || snap.gymActiveExercise || snap.gymNearbyExercise || snap.showroomNearbyCar) {

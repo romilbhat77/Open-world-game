@@ -7,6 +7,7 @@ import { GamePhone } from './components/GamePhone';
 import { LibraryReaderModal } from './components/LibraryReaderModal';
 import { NpcChatModal } from './components/NpcChatModal';
 import { QualitySettingsModal } from './components/QualitySettingsModal';
+import { ShopMenuModal } from './components/ShopMenuModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
 import { SRINAGAR_STATION_X, RAIL_TRACK_Z } from './game/cityLayout';
@@ -15,11 +16,20 @@ import { WORLD_INDIA_POPULATION_LABEL } from './game/indiaSystemsData';
 import { DEFAULT_KEYBINDS, KeybindMap } from './game/keybinds';
 import { loadOutfit, OutfitConfig, saveOutfit } from './game/outfitState';
 import { SnowplowGameEngine } from './game/engine';
+import {
+  formatCalendarDate,
+  formatClock12h,
+  formatClock24h,
+  loadTravelSave,
+} from './game/travelTypes';
 import { DEFAULT_SAVE, HudSnapshot, loadSaveData, NearbyPersonInfo } from './game/types';
 import { DAY_NIGHT_CONFIG, TOTAL_SIMULATED_POPULATION } from './game/worldConfig';
 
 function createInitialSnapshot(): HudSnapshot {
   const saved = typeof window !== 'undefined' ? loadSaveData() : DEFAULT_SAVE;
+  const travel = typeof window !== 'undefined'
+    ? loadTravelSave()
+    : { gameDay: 1, timeOfDay: DAY_NIGHT_CONFIG.defaultHour, tickets: [], activeTicketId: null };
   return {
     phase: 'title',
     stage: saved.highestStage,
@@ -112,8 +122,9 @@ function createInitialSnapshot(): HudSnapshot {
     trafficAlert: null,
     worldPopulationLabel: WORLD_INDIA_POPULATION_LABEL,
     qualityPreset: saved.qualityPreset ?? 'medium',
-    timeOfDay: DAY_NIGHT_CONFIG.defaultHour,
-    dayNightAuto: false,
+    renderDistance: saved.renderDistance ?? 300,
+    timeOfDay: travel.timeOfDay,
+    dayNightAuto: true,
     showPerfOverlay: false,
     showTexelOverlay: false,
     nearComputer: false,
@@ -127,13 +138,27 @@ function createInitialSnapshot(): HudSnapshot {
     nearBed: false,
     playerPosture: 'standing',
     sleepPoseLabel: '',
-    gameDay: 1,
+    gameDay: travel.gameDay,
+    calendarDateLabel: formatCalendarDate(travel.gameDay),
+    clockTimeLabel: `${formatClock12h(travel.timeOfDay)} (${formatClock24h(travel.timeOfDay)})`,
+    tickets: travel.tickets,
+    activeTicketId: travel.activeTicketId,
+    insideTerminalName: null,
+    boardedTransit: null,
+    travelActionPrompt: null,
     seasonLabel: 'Winter',
     snowMeltPct: 0,
     dictationLog: [],
     activeAirDensityKgM3: 1.05,
     activeGear: 1,
     activeRpm: 850,
+    wantedLevel: 0,
+    wantedReason: null,
+    currentColonyName: 'Sector 1 · Residency Road',
+    nearestAddressLabel: 'Main Boulevard, Sector 1',
+    gpsWaypoint: null,
+    gpsDistanceM: 0,
+    gpsBearingDeg: 0,
     texelStats: {
       estimatedVramMb: 48.0,
       vramBudgetMb: 1024,
@@ -153,6 +178,8 @@ function createInitialSnapshot(): HudSnapshot {
       activeObstacles: 0,
       activeChunks: 0,
       simPopulation: TOTAL_SIMULATED_POPULATION,
+      renderBackend: 'WebGL2',
+      physicsBackend: 'Rapier3D Initializing…',
     },
     minimap: {
       worldSpan: 4096,
@@ -175,6 +202,7 @@ export default function App() {
   const [snap, setSnap] = useState<HudSnapshot>(createInitialSnapshot);
   const [bootError, setBootError] = useState<string | null>(null);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [phoneReq, setPhoneReq] = useState<{ app: 'maps' | 'home'; seq: number } | undefined>(undefined);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dressingOpen, setDressingOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -243,22 +271,29 @@ export default function App() {
     if (!container) return;
 
     let engine: SnowplowGameEngine | null = null;
-    try {
-      engine = new SnowplowGameEngine(container, (next) => {
-        setSnap(next);
+    let cancelled = false;
+    void SnowplowGameEngine.create(container, (next) => {
+      if (!cancelled) setSnap(next);
+    })
+      .then((instance) => {
+        if (cancelled) {
+          instance.dispose();
+          return;
+        }
+        engine = instance;
+        engine.setModalCallbacks({
+          onOpenDressing: () => setDressingOpen(true),
+          onOpenLibrary: (label) => {
+            setLibrarySource(label);
+            setLibraryOpen(true);
+          },
+        });
+        engine.applyOutfit(loadOutfit());
+        engineRef.current = engine;
+      })
+      .catch(() => {
+        if (!cancelled) setBootError('Unable to start the 3D scene on this device.');
       });
-      engine.setModalCallbacks({
-        onOpenDressing: () => setDressingOpen(true),
-        onOpenLibrary: (label) => {
-          setLibrarySource(label);
-          setLibraryOpen(true);
-        },
-      });
-      engine.applyOutfit(loadOutfit());
-      engineRef.current = engine;
-    } catch {
-      setBootError('Unable to start the 3D scene on this device.');
-    }
 
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -280,6 +315,7 @@ export default function App() {
     window.addEventListener('keydown', onKey);
 
     return () => {
+      cancelled = true;
       window.removeEventListener('keydown', onKey);
       engineRef.current = null;
       engine?.dispose();
@@ -292,6 +328,12 @@ export default function App() {
       engineRef.current?.setPhoneOpen(next);
       return next;
     });
+  };
+
+  const openPhoneToMaps = () => {
+    setPhoneReq((prev) => ({ app: 'maps', seq: (prev?.seq ?? 0) + 1 }));
+    setPhoneOpen(true);
+    engineRef.current?.setPhoneOpen(true);
   };
 
   return (
@@ -347,11 +389,17 @@ export default function App() {
             onResetKeybinds={() => engineRef.current?.resetKeybinds()}
             onSetHandAction={(action) => engineRef.current?.setHandAction(action)}
             onDropHeldItem={() => engineRef.current?.dropHeldItem()}
+            onUseHeldItem={() => engineRef.current?.useHeldItem()}
+            onPayCounterItem={() => engineRef.current?.payCounterItem()}
             onConstructionAction={(action, pile) => engineRef.current?.performConstructionAction(action, pile)}
+            onWaitUntilDeparture={() => engineRef.current?.waitUntilDeparture()}
+            onOpenMaps={openPhoneToMaps}
+            onClearGpsWaypoint={() => engineRef.current?.clearGpsWaypoint()}
           />
           <GamePhone
             snap={snap}
             open={phoneOpen}
+            requestedApp={phoneReq}
             homeState={homeState}
             onToggleLike={togglePostLike}
             onAddComment={addPostComment}
@@ -362,6 +410,11 @@ export default function App() {
             onBookVehicle={(kind, dest) => engineRef.current?.bookVehicleViaPhone(kind, dest)}
             onBookSawari={(stateId) => engineRef.current?.bookSawariBus(stateId)}
             onBookFlight={(stateId) => engineRef.current?.bookFlightToState(stateId)}
+            onBookTravelTicket={(opts) => {
+              engineRef.current?.bookTravelTicket(opts);
+            }}
+            onSelectTicket={(ticketId) => engineRef.current?.selectActiveTicket(ticketId)}
+            onCancelTicket={(ticketId) => engineRef.current?.cancelTicket(ticketId)}
             onCapturePhoto={() => engineRef.current?.captureScreenshot() ?? null}
             onBankDeposit={(amt) => engineRef.current?.bankDeposit(amt)}
             onBankWithdraw={(amt, label) => engineRef.current?.bankWithdraw(amt, label)}
@@ -369,6 +422,8 @@ export default function App() {
             onPlaySong={(song) => engineRef.current?.playPhoneSong(song)}
             onToggleSongPause={() => engineRef.current?.togglePhoneSongPause()}
             onToggleFlashlight={() => engineRef.current?.toggleFlashlight()}
+            onSetGpsWaypoint={(wp) => engineRef.current?.setGpsWaypoint(wp)}
+            onClearGpsWaypoint={() => engineRef.current?.clearGpsWaypoint()}
           />
           <ComputerDesktopModal
             open={snap.computerOpen}
@@ -406,10 +461,22 @@ export default function App() {
             open={settingsOpen}
             onClose={() => setSettingsOpen(false)}
             onSetQuality={(preset) => engineRef.current?.setQualityPreset(preset)}
+            onSetRenderDistance={(dist) => engineRef.current?.setRenderDistance(dist)}
             onSetCameraMode={(mode) => engineRef.current?.setCameraMode(mode)}
             onTogglePerfOverlay={() => engineRef.current?.togglePerfOverlay()}
             onToggleTexelOverlay={() => engineRef.current?.toggleTexelOverlay()}
           />
+          {snap.activeShopMenu && (
+            <ShopMenuModal
+              menu={snap.activeShopMenu}
+              coins={snap.coins}
+              bankBalance={snap.bankBalance}
+              heldItemInfo={snap.heldItemInfo ?? null}
+              onBuyItem={(tid) => engineRef.current?.buyShopItem(tid)}
+              onPayCounterItem={() => engineRef.current?.payCounterItem()}
+              onClose={() => engineRef.current?.closeShopMenu()}
+            />
+          )}
         </>
       )}
 
@@ -418,19 +485,35 @@ export default function App() {
           onInput={(mx, my, boost) => engineRef.current?.setTouchControls(mx, my, boost)}
           onToggleVehicle={() => engineRef.current?.toggleEnterExitVehicle()}
           actionLabel={
-            snap.trainRiding || snap.activeRideName || snap.insideBuildingName
+            snap.trainRiding || snap.activeRideName
               ? 'Exit'
-              : snap.trainNearby
-                ? 'Train'
-                : snap.nearbyRideName
-                  ? 'Ride'
-                  : snap.playerMode === 'vehicle'
-                    ? 'Exit'
-                    : snap.nearbyBuildingName
-                      ? 'Enter'
-                      : snap.nearbyVehicleName
-                        ? 'Drive'
-                        : null
+              : snap.nearbyDoorPrompt
+                ? snap.nearbyDoorPrompt.isOpen
+                  ? 'Close Door'
+                  : 'Open Door'
+                : snap.insideShop?.nearCounter
+                  ? 'Shop'
+                  : snap.travelActionPrompt
+                    ? snap.travelActionPrompt.kind === 'checkin'
+                      ? 'Check In'
+                      : snap.travelActionPrompt.kind === 'board'
+                        ? 'Board'
+                        : snap.travelActionPrompt.kind === 'sit_seat'
+                          ? 'Sit'
+                          : snap.travelActionPrompt.kind === 'disembark'
+                            ? 'Exit'
+                            : 'Wait'
+                    : snap.nearbyItemPrompt
+                      ? 'Pick Up'
+                    : snap.trainNearby
+                      ? 'Train'
+                      : snap.nearbyRideName
+                        ? 'Ride'
+                        : snap.playerMode === 'vehicle'
+                          ? 'Exit'
+                          : snap.nearbyVehicleName
+                            ? 'Drive'
+                            : null
           }
         />
       )}

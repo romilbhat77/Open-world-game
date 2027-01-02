@@ -21,6 +21,51 @@ export interface QualityPreset {
   mirrorRefreshHz: number;
   vramBudgetMb: number;
   wetRoadReflection: boolean;
+  defaultRenderDistance: number;
+  shadowFrustumHalf: number;
+}
+
+export const RENDER_DISTANCE_MIN = 120;
+export const RENDER_DISTANCE_MAX = 700;
+export const RENDER_DISTANCE_STEP = 10;
+export const RENDER_DISTANCE_DEFAULT = 300;
+
+export interface RenderDistanceTiers {
+  base: number;
+  tier1TerrainLandmark: number;
+  tier2Building: number;
+  tier3DynamicActor: number;
+  tier4SmallClutter: number;
+  cameraFar: number;
+  fogNear: number;
+  fogFar: number;
+}
+
+export function clampRenderDistance(dist: number): number {
+  if (!Number.isFinite(dist)) return RENDER_DISTANCE_DEFAULT;
+  const snapped = Math.round(dist / RENDER_DISTANCE_STEP) * RENDER_DISTANCE_STEP;
+  return Math.max(RENDER_DISTANCE_MIN, Math.min(RENDER_DISTANCE_MAX, snapped));
+}
+
+export function computeRenderDistanceTiers(baseDistance: number): RenderDistanceTiers {
+  const base = clampRenderDistance(baseDistance);
+  const tier1TerrainLandmark = Math.round(base * 1.35);
+  const tier2Building = Math.round(base * 1.0);
+  const tier3DynamicActor = Math.round(base * 0.55);
+  const tier4SmallClutter = Math.round(base * 0.22);
+  const cameraFar = Math.max(240, Math.round(base * 1.65));
+  const fogNear = Math.round(cameraFar * 0.5);
+  const fogFar = cameraFar;
+  return {
+    base,
+    tier1TerrainLandmark,
+    tier2Building,
+    tier3DynamicActor,
+    tier4SmallClutter,
+    cameraFar,
+    fogNear,
+    fogFar,
+  };
 }
 
 export const WORLD_CONFIG = {
@@ -181,79 +226,88 @@ export const QUALITY_PRESETS: Record<QualityPresetId, QualityPreset> = {
     anisotropy: 2,
     fogScale: 1.2,
     crowdScale: 0.45,
-    farCullDistance: 420,
+    farCullDistance: 150,
     particleScale: 0.45,
-    toneMappingExposure: 0.94,
+    toneMappingExposure: 1.15,
     maxTextureSize: 256,
     targetFps: 30,
     bloomEnabled: false,
     mirrorRefreshHz: 0,
     vramBudgetMb: 512,
     wetRoadReflection: false,
+    defaultRenderDistance: 150,
+    shadowFrustumHalf: 45,
   },
   medium: {
     id: 'medium',
     label: 'Medium',
-    description: 'Balanced 60 FPS target with soft shadows & PBR detail',
-    pixelRatioCap: 1.35,
+    description: 'Balanced 60 FPS default (300m) with soft shadows & PBR detail',
+    pixelRatioCap: 1.25,
     shadowsEnabled: true,
     shadowMapSize: 1024,
     anisotropy: 4,
     fogScale: 0.95,
     crowdScale: 0.72,
-    farCullDistance: 640,
+    farCullDistance: 300,
     particleScale: 0.75,
-    toneMappingExposure: 0.96,
+    toneMappingExposure: 1.15,
     maxTextureSize: 512,
     targetFps: 60,
     bloomEnabled: false,
     mirrorRefreshHz: 4,
     vramBudgetMb: 1024,
     wetRoadReflection: true,
+    defaultRenderDistance: 300,
+    shadowFrustumHalf: 65,
   },
   high: {
     id: 'high',
     label: 'High',
-    description: 'Crisp shadows, HDR lighting, subtle AO, live mirrors & sharper details',
-    pixelRatioCap: 1.75,
+    description: 'Extended 600m vista with crisp shadows, HDR lighting & subtle AO',
+    pixelRatioCap: 1.25,
     shadowsEnabled: true,
-    shadowMapSize: 2048,
+    shadowMapSize: 1024,
     anisotropy: 8,
     fogScale: 0.68,
     crowdScale: 1.0,
-    farCullDistance: 920,
+    farCullDistance: 600,
     particleScale: 1.0,
-    toneMappingExposure: 0.98,
+    toneMappingExposure: 1.15,
     maxTextureSize: 512,
     targetFps: 60,
     bloomEnabled: true,
     mirrorRefreshHz: 10,
     vramBudgetMb: 2048,
     wetRoadReflection: true,
+    defaultRenderDistance: 600,
+    shadowFrustumHalf: 90,
   },
   ultra: {
     id: 'ultra',
     label: 'Ultra',
-    description: 'Max draw distance, 4K shadows, 16× anisotropy, sharp grade & wet reflections',
-    pixelRatioCap: 2.0,
+    description: 'Max 700m draw distance, 1K shadows, 16× anisotropy & wet reflections',
+    pixelRatioCap: 1.25,
     shadowsEnabled: true,
-    shadowMapSize: 4096,
+    shadowMapSize: 1024,
     anisotropy: 16,
     fogScale: 0.54,
     crowdScale: 1.25,
-    farCullDistance: 1200,
+    farCullDistance: 700,
     particleScale: 1.25,
-    toneMappingExposure: 0.98,
+    toneMappingExposure: 1.15,
     maxTextureSize: 1024,
     targetFps: 60,
     bloomEnabled: true,
     mirrorRefreshHz: 15,
     vramBudgetMb: 2048,
     wetRoadReflection: true,
+    defaultRenderDistance: 700,
+    shadowFrustumHalf: 90,
   },
 };
 
 export const QUALITY_PRESET_ORDER: QualityPresetId[] = ['low', 'medium', 'high', 'ultra'];
+export const UI_QUALITY_PRESET_ORDER: QualityPresetId[] = ['low', 'medium', 'high'];
 
 // Physically grounded texel density targets (pixels per meter)
 export const TEXEL_TARGETS = {

@@ -3,10 +3,12 @@ import { BuildingPlacement, CityLayout } from '../cityLayout';
 import { Cc0AssetBundle } from '../rendering/cc0Assets';
 import { applyNightWindowShader, applySnowPbrShader, applyWeatheredWallShader, ShaderUniformHandles } from '../rendering/shaders';
 import { GameTextures } from '../textures';
+import { buildHingedDoorway, createHingedDoorAssets, PhysicalDoorRef } from './hingedDoors';
 
 export interface HeroStreetSystem {
   group: THREE.Group;
   chimneySmokeTips: THREE.Vector3[];
+  physicalDoors: PhysicalDoorRef[];
   update: (dt: number, elapsed: number, nightFactor: number, snowFactor: number) => void;
   applyCc0Maps: (bundle: Cc0AssetBundle) => void;
   dispose: () => void;
@@ -385,6 +387,9 @@ export function buildHeroStreetKit(
   };
   const rand = seeded(20261231);
   const chimneySmokeTips: THREE.Vector3[] = [];
+  const physicalDoors: PhysicalDoorRef[] = [];
+  const doorAssets = createHingedDoorAssets();
+  disposables.push(doorAssets);
 
   // Shared Hero PBR Materials (upgraded dynamically once Poly Haven CC0 textures load!)
   const brickMat = track(
@@ -613,6 +618,7 @@ export function buildHeroStreetKit(
   const tinPalette = [tinGreenMat, tinRustMat, tinSlateMat];
   const heroBuildings = layout.buildings.filter(isHeroStreetBuilding);
   heroBuildings.forEach((b, idx) => {
+    if (b.isShop) return;
     const bg = new THREE.Group();
     const s = b.scale;
     const w = 4.5 * s;
@@ -715,18 +721,31 @@ export function buildHeroStreetKit(
       }
     }
 
-    // Paneled wooden door with fanlight transom & stone steps
+    // Hinged wooden door frame & steps (real hinged door mounted in world space below)
     const doorFrame = new THREE.Mesh(track(new THREE.BoxGeometry(1.48, 2.28, 0.24)), darkWoodMat);
     doorFrame.position.set(0, 1.38, d * 0.5 + 0.04);
-    const doorLeaf = new THREE.Mesh(track(new THREE.BoxGeometry(1.16, 1.92, 0.14)), doorWoodMat);
-    doorLeaf.position.set(0, 1.24, d * 0.5 + 0.09);
     const transom = new THREE.Mesh(track(new THREE.BoxGeometry(1.12, 0.3, 0.12)), winGlassMat);
     transom.position.set(0, 2.34, d * 0.5 + 0.09);
     const step1 = new THREE.Mesh(track(new THREE.BoxGeometry(1.88, 0.22, 0.72)), stoneCurbMat);
     step1.position.set(0, 0.22, d * 0.5 + 0.36);
     const step2 = new THREE.Mesh(track(new THREE.BoxGeometry(2.08, 0.14, 0.98)), stoneCurbMat);
     step2.position.set(0, 0.08, d * 0.5 + 0.52);
-    bg.add(doorFrame, doorLeaf, transom, step1, step2);
+    bg.add(doorFrame, transom, step1, step2);
+
+    const doorOffsetZ = d * 0.5 + 0.14;
+    const doorOut = buildHingedDoorway({
+      id: `hero_bld_${idx}`,
+      label: `${b.name} Door`,
+      worldDoorX: b.x + Math.sin(b.rot) * doorOffsetZ,
+      worldDoorZ: b.z + Math.cos(b.rot) * doorOffsetZ,
+      buildingYaw: b.rot,
+      baseY: 0.26,
+      openingWidth: 1.24,
+      openingHeight: 2.05,
+      style: 'wood',
+    }, doorAssets);
+    group.add(doorOut.group);
+    physicalDoors.push(...doorOut.doors);
 
     // Shop signboard & pitched corrugated awning
     if (b.isShop) {
@@ -1009,5 +1028,5 @@ export function buildHeroStreetKit(
     for (const d of disposables) d.dispose();
   };
 
-  return { group, chimneySmokeTips, update, applyCc0Maps, dispose };
+  return { group, chimneySmokeTips, physicalDoors, update, applyCc0Maps, dispose };
 }

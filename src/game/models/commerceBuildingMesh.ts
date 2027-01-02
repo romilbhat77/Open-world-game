@@ -1,12 +1,7 @@
 import * as THREE from 'three';
-import {
-  COMMERCE_CATEGORY_LABELS,
-  CommerceBuildingSpec,
-  getCommerceBuildingsForState,
-} from '../commerceBuildingsCatalog';
+import type { CommerceBuildingSpec } from '../commerceBuildingsCatalog';
 import type { EnterableBuildingData } from '../cityLayout';
 import type { IndianStateDef } from '../indiaStates';
-import { OCEAN_START_Z } from '../indiaStates';
 import {
   applyNightWindowShader,
   applyUpwardSnowShader,
@@ -14,135 +9,28 @@ import {
   ShaderUniformHandles,
 } from '../rendering/shaders';
 import type { GameTextures } from '../textures';
+import type { OBB } from '../physics/deterministicPhysics';
+import { buildHingedDoorway, PhysicalDoorRef } from './hingedDoors';
 import { buildInstancedStreetStructures } from './streetStructuresInstanced';
+import {
+  buildWalkInShop,
+  createWalkInShopPool,
+  WalkInShopRef,
+} from './walkInShopBuilder';
+
+import { getCommercePlotsForState } from '../statePlotCoords';
+import { getAddressForBuildingKey, getColonyAtPosition } from '../worldAddresses';
+import { buildBuildingAddressPlaque, createAddressSignPool } from './addressSignboards';
+export { getCommercePlotsForState };
 
 export interface BuiltCommerceResult {
   group: THREE.Group;
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  obstacleObbs: OBB[];
   buildings: EnterableBuildingData[];
+  physicalDoors: PhysicalDoorRef[];
+  walkInShops: WalkInShopRef[];
   disposables: Array<{ dispose: () => void }>;
-}
-
-interface PlacementPlot {
-  dx: number;
-  dz: number;
-  yaw: number;
-  worldAbs?: boolean;
-  waterY?: number;
-}
-
-/**
- * Spacious, non-overlapping placement slots across the expanded 1440m state footprint
- * (dx: -700..+700, dz: -680..+505). Keeps >= 20–40m separation from every civic building,
- * highway (|dz|<26), cross avenue (|dx|<24), railway (dz 224..262), and airport runway.
- * Houseboats are strictly placed on real water (Dal Lake in J&K, ocean in coastal states).
- */
-export function getCommercePlotsForState(
-  state: IndianStateDef,
-): Array<{ spec: CommerceBuildingSpec; plot: PlacementPlot }> {
-  const specs = getCommerceBuildingsForState(state.id, state.hasCoast, Boolean(state.hasMetro));
-  const slotMap: Record<string, PlacementPlot> = {
-    // ── Far North Mega-Hubs Row 1 (dz = -630, 270–305m center-to-center spacing between BIG buildings!)
-    shopping_mall: { dx: -560, dz: -630, yaw: 0 }, // 90x60
-    it_park: { dx: -280, dz: -630, yaw: 0 }, // 80x50 (280m from mall)
-    airport_terminal_osm: { dx: 15, dz: -630, yaw: 0 }, // 150x60 (295m from IT park)
-    railway_station_osm: { dx: 320, dz: -630, yaw: 0 }, // 120x30 (305m from airport)
-    bus_station: { dx: 590, dz: -630, yaw: 0 }, // 80x50 (270m from rail)
-
-    // ── Far North Industrial & Events Row 2 (dz = -885, 255m north of Row 1, 250–300m c2c between BIG buildings!)
-    factory: { dx: -560, dz: -885, yaw: 0 }, // 90x60
-    warehouse: { dx: -300, dz: -885, yaw: 0 }, // 60x30 (260m from factory)
-    cold_storage: { dx: -50, dz: -885, yaw: 0 }, // 50x30 (250m from warehouse)
-    exhibition_center: { dx: 225, dz: -885, yaw: 0 }, // 80x60 (275m from cold storage)
-    event_ground: { dx: 525, dz: -885, yaw: 0 }, // 100x80 open land w/ props (300m from exhibition)
-
-    // ── Mid-North Offices, Workshops & Community Strip (dz = -758, clear between Row 1 & Row 2)
-    company_office: { dx: -580, dz: -758, yaw: 0 }, // 30x20
-    coworking_space: { dx: -435, dz: -758, yaw: 0 }, // 20x15
-    newspaper_office: { dx: -285, dz: -758, yaw: 0 }, // 25x15
-    lawyer_office: { dx: -140, dz: -758, yaw: 0 }, // 10x8
-    handicraft_workshop: { dx: 140, dz: -758, yaw: 0 }, // 15x10
-    carpentry_workshop: { dx: 285, dz: -758, yaw: 0 }, // 15x12
-    community_hall: { dx: 435, dz: -758, yaw: 0 }, // 30x20
-    social_care_home: { dx: 580, dz: -758, yaw: 0 }, // 30x20
-
-    // ── Far West Food & Shops Strip (dx: -635, spaced cleanly every 34–42m!)
-    supermarket: { dx: -635, dz: -465, yaw: Math.PI / 2 },
-    restaurant_osm: { dx: -635, dz: -410, yaw: Math.PI / 2 },
-    cafe: { dx: -635, dz: -368, yaw: Math.PI / 2 },
-    food_stall: { dx: -635, dz: -332, yaw: Math.PI / 2 },
-    bakery: { dx: -635, dz: -294, yaw: Math.PI / 2 },
-    grocery_store: { dx: -635, dz: -254, yaw: Math.PI / 2 },
-    greengrocer: { dx: -635, dz: -214, yaw: Math.PI / 2 },
-    clothing_store: { dx: -635, dz: -168, yaw: Math.PI / 2 },
-    electronics_shop: { dx: -635, dz: -116, yaw: Math.PI / 2 },
-    barber: { dx: -635, dz: -70, yaw: Math.PI / 2 },
-    tailor: { dx: -635, dz: 68, yaw: Math.PI / 2 },
-    laundry: { dx: -635, dz: 112, yaw: Math.PI / 2 },
-    car_workshop: { dx: -635, dz: 168, yaw: Math.PI / 2 },
-    guest_house: { dx: -445, dz: 298, yaw: Math.PI },
-
-    // ── Far East Utilities Strip (dx: +635, spaced cleanly >=32m apart!)
-    power_substation: { dx: 635, dz: -455, yaw: -Math.PI / 2 },
-    water_pumping_station: { dx: 635, dz: -390, yaw: -Math.PI / 2 },
-    water_tower: { dx: 635, dz: -325, yaw: -Math.PI / 2 },
-    telephone_exchange: { dx: 635, dz: -260, yaw: -Math.PI / 2 },
-    internet_hub: { dx: 635, dz: -195, yaw: -Math.PI / 2 },
-    mobile_tower: { dx: 635, dz: -135, yaw: -Math.PI / 2 },
-    waste_collection: { dx: 635, dz: -78, yaw: -Math.PI / 2 },
-    recycling_point: { dx: 635, dz: 72, yaw: -Math.PI / 2 },
-    public_toilet: { dx: 635, dz: 118, yaw: -Math.PI / 2 },
-    atm_booth: { dx: 635, dz: 162, yaw: -Math.PI / 2 },
-
-    // ── South Boulevard Big Venues & Transport (dz = 395, 240–280m c2c spacing between BIG buildings!)
-    marketplace: { dx: -565, dz: 395, yaw: Math.PI }, // 60x40
-    wedding_hall: { dx: -285, dz: 395, yaw: Math.PI }, // 50x35 (280m from market)
-    call_center: { dx: -45, dz: 395, yaw: Math.PI }, // 40x25 (240m from wedding hall)
-    metro_station: { dx: 210, dz: 395, yaw: Math.PI }, // Metro-enabled states only! (255m from call center)
-    parking_garage: { dx: 455, dz: 395, yaw: Math.PI }, // 50x30 (245m from metro)
-    hotel_osm: { dx: 635, dz: 395, yaw: Math.PI }, // 40x25
-
-    // ── South Service Pads (dz = 298, clear of rail z=240 & South Blvd z=395)
-    petrol_pump: { dx: -635, dz: 298, yaw: Math.PI },
-    ev_charging: { dx: -565, dz: 298, yaw: Math.PI },
-    taxi_stand: { dx: -505, dz: 298, yaw: Math.PI },
-    helipad: { dx: 595, dz: 300, yaw: 0 },
-
-    // ── Water-only Houseboat
-    houseboat: state.id === 'jk'
-      ? { dx: 76, dz: -34, yaw: 0, worldAbs: true, waterY: -0.18 } // Floating on Dal Lake!
-      : { dx: -165, dz: OCEAN_START_Z + 62, yaw: Math.PI / 2, waterY: -0.18 }, // Floating on Ocean!
-  };
-
-  // J&K keeps all big buildings 240–305m apart on open northern/southern valleys, clear of Dal Lake & Jammu center
-  if (state.id === 'jk') {
-    const jkOverrides: Record<string, PlacementPlot> = {
-      power_substation: { dx: 920, dz: -260, yaw: -Math.PI / 2 },
-      water_pumping_station: { dx: 920, dz: -190, yaw: -Math.PI / 2 },
-      water_tower: { dx: 920, dz: -125, yaw: -Math.PI / 2 },
-      telephone_exchange: { dx: 920, dz: -65, yaw: -Math.PI / 2 },
-      internet_hub: { dx: 920, dz: 90, yaw: -Math.PI / 2 },
-      mobile_tower: { dx: 920, dz: 155, yaw: -Math.PI / 2 },
-      waste_collection: { dx: -920, dz: -260, yaw: Math.PI / 2 },
-      recycling_point: { dx: -920, dz: -195, yaw: Math.PI / 2 },
-      public_toilet: { dx: -920, dz: -135, yaw: Math.PI / 2 },
-      atm_booth: { dx: -920, dz: -80, yaw: Math.PI / 2 },
-      houseboat: { dx: 76, dz: -34, yaw: 0, worldAbs: true, waterY: -0.18 },
-    };
-    return specs.map((spec) => ({
-      spec,
-      plot: jkOverrides[spec.id] ?? slotMap[spec.id] ?? { dx: -740, dz: -360, yaw: 0 },
-    }));
-  }
-
-  return specs.map((spec, idx) => ({
-    spec,
-    plot: slotMap[spec.id] ?? {
-      dx: -540 + (idx % 6) * 180,
-      dz: 425 + Math.floor(idx / 6) * 45,
-      yaw: Math.PI,
-    },
-  }));
 }
 
 function makeSignTexture(title: string, subtitle: string, bgHex: number, accentHex: number): THREE.CanvasTexture {
@@ -176,6 +64,23 @@ function pickHeight(spec: CommerceBuildingSpec, seed: number): number {
   return spec.minHeight + t * (spec.maxHeight - spec.minHeight);
 }
 
+const RETAIL_WALK_IN_SHOP_MAP: Record<string, string> = {
+  supermarket: 'supermarket',
+  restaurant_osm: 'restaurant',
+  cafe: 'cafe',
+  food_stall: 'cafe',
+  bakery: 'bakery',
+  grocery_store: 'grocery_store',
+  greengrocer: 'vegetable_shop',
+  clothing_store: 'clothing_store',
+  electronics_shop: 'electronics_shop',
+  hardware_store: 'hardware_store',
+  barber: 'barber',
+  tailor: 'tailor',
+  laundry: 'laundry',
+  car_workshop: 'mechanic_shop',
+};
+
 export function buildCommerceBuildingsForState(
   centerX: number,
   state: IndianStateDef,
@@ -185,7 +90,13 @@ export function buildCommerceBuildingsForState(
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  const obstacleObbs: OBB[] = [];
   const buildings: EnterableBuildingData[] = [];
+  const physicalDoors: PhysicalDoorRef[] = [];
+  const walkInShops: WalkInShopRef[] = [];
+  const shopPool = createWalkInShopPool(textures);
+  const addrPool = createAddressSignPool();
+  disposables.push(shopPool, addrPool);
   const track = <T extends THREE.BufferGeometry | THREE.Material | THREE.Texture>(x: T): T => {
     disposables.push(x);
     return x;
@@ -260,8 +171,8 @@ export function buildCommerceBuildingsForState(
     return m;
   };
 
-  const addSignboard = (parent: THREE.Group, spec: CommerceBuildingSpec, w: number, h: number, frontZ: number) => {
-    const signTex = track(makeSignTexture(spec.name, spec.openingHours, spec.roofHex, spec.accentHex));
+  const addSignboard = (parent: THREE.Group, spec: CommerceBuildingSpec, w: number, h: number, frontZ: number, addrSubtitle?: string) => {
+    const signTex = track(makeSignTexture(spec.name, addrSubtitle ?? spec.openingHours, spec.roofHex, spec.accentHex));
     const signMat = track(new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.42, emissive: 0x1e293b, emissiveIntensity: 0.2 }));
     const signW = Math.min(w * 0.85, Math.max(3.2, Math.min(13.0, spec.name.length * 0.48)));
     const signH = Math.max(0.95, Math.min(2.2, signW * 0.22));
@@ -282,6 +193,37 @@ export function buildCommerceBuildingsForState(
     const h = Math.max(0.35, pickHeight(spec, i + state.id.charCodeAt(0) * 17));
     const baseY = plot.waterY ?? 0;
 
+    const mappedShopKind = RETAIL_WALK_IN_SHOP_MAP[spec.id];
+    if (mappedShopKind) {
+      const built = buildWalkInShop(
+        {
+          id: `${state.id}_com_${spec.id}`,
+          name: `${spec.name} (${state.capital})`,
+          shopKind: mappedShopKind,
+          x: worldX,
+          z: worldZ,
+          yaw: plot.yaw,
+          width: w,
+          depth: d,
+          height: Math.max(4.4, Math.min(7.4, h)),
+          wallHex: spec.wallHex,
+          roofHex: spec.roofHex,
+          accentHex: spec.accentHex,
+          hasSnow: state.snowFactor > 0.05,
+          spawnShopkeeper: true,
+          seedIndex: i + state.id.charCodeAt(0) * 7,
+        },
+        shopPool,
+        textures,
+        boxes,
+        obstacleObbs,
+      );
+      group.add(built.group);
+      walkInShops.push(built.shopRef);
+      physicalDoors.push(...built.doors);
+      continue;
+    }
+
     const g = new THREE.Group();
     g.position.set(worldX, baseY, worldZ);
     g.rotation.y = plot.yaw;
@@ -289,6 +231,11 @@ export function buildCommerceBuildingsForState(
     const wallMat = getMat(`cwall_${spec.wallHex}`, spec.wallHex, 0.78, 0.04, { map: textures.plasterMap, weathered: true });
     const roofMat = getMat(`croof_${spec.roofHex}`, spec.roofHex, 0.65, 0.1, { upwardSnow: true });
     const accentMat = getMat(`cacc_${spec.accentHex}`, spec.accentHex, 0.44, 0.22);
+
+    const comKey = `${state.id}_com_${spec.id}`;
+    const addrEntry = getAddressForBuildingKey(comKey);
+    const colonyZone = getColonyAtPosition(worldX, worldZ);
+    const signSub = addrEntry ? `${addrEntry.buildingNo} · ${colonyZone.shortName}` : spec.openingHours;
 
     // Custom architectural silhouettes for standout structures
     if (spec.id === 'helipad') {
@@ -405,7 +352,7 @@ export function buildCommerceBuildingsForState(
         addScaled(g, unitCyl, steelMat, 0.35, 10.5, 0.35, fx, 5.25, fz);
         addScaled(g, unitBox, glowMat, 2.2, 0.85, 0.45, fx, 10.4, fz);
       }
-      addSignboard(g, spec, 20, 6.5, d * 0.49 + 0.6);
+      addSignboard(g, spec, 20, 6.5, d * 0.49 + 0.6, signSub);
     } else {
       // Standard detailed composite building (plinth + weathered wall + roof + windows + glass door + canopy + signboard)
       addScaled(g, unitBox, stoneMat, w + 1.0, 0.45, d + 1.0, 0, 0.225, 0);
@@ -417,7 +364,16 @@ export function buildCommerceBuildingsForState(
       }
       addScaled(g, unitBox, glassMat, Math.min(4.8, w * 0.42), Math.min(3.2, h * 0.78), 0.26, 0, Math.min(1.6, h * 0.39) + 0.25, d * 0.5 + 0.08);
       addScaled(g, unitBox, accentMat, Math.min(6.4, w * 0.65), 0.34, 2.2, 0, Math.min(3.6, h * 0.88), d * 0.5 + 1.05);
-      addSignboard(g, spec, w, h, d * 0.5);
+      addSignboard(g, spec, w, h, d * 0.5, signSub);
+      const plaque = buildBuildingAddressPlaque(
+        addrPool,
+        addrEntry?.buildingNo ?? `Plot #${i + 1}`,
+        addrEntry?.colony ?? colonyZone.name,
+        `#${spec.accentHex.toString(16).padStart(6, '0')}`,
+        1.08,
+      );
+      plaque.position.set(Math.min(w * 0.38, 3.0), 2.05, d * 0.5 + 0.08);
+      g.add(plaque);
 
       // Extra recognizable touches per building type
       if (spec.id === 'marketplace') {
@@ -496,28 +452,33 @@ export function buildCommerceBuildingsForState(
       boxes.push({ minX: worldX - hw, maxX: worldX + hw, minZ: worldZ - hd, maxZ: worldZ + hd });
     }
 
-    // Rule: interiorTemplate === 'none' means NO enterable interior!
-    if (spec.interiorTemplate !== 'none' && spec.kind) {
-      const localDoorZ = d * 0.5 + 2.8;
-      const doorX = worldX + Math.sin(plot.yaw) * localDoorZ;
-      const doorZ = worldZ + Math.cos(plot.yaw) * localDoorZ;
-      buildings.push({
-        id: `${state.id}_com_${spec.id}`,
-        name: `${spec.name} (${state.capital})`,
-        kind: spec.kind,
-        doorX,
-        doorZ,
-        doorYaw: plot.yaw,
-        totalFloors: spec.floors,
-        civicId: spec.id,
-        osmTag: spec.osmTag,
-        openingHours: spec.openingHours,
-        busyTimes: spec.busyTimes,
-        entranceDesc: `${COMMERCE_CATEGORY_LABELS[spec.category]} · ${spec.entrance}`,
-        interiorTemplate: spec.interiorTemplate,
-      });
+    // Attach real physical hinged door with 3D handle to non-shop enterable commerce structures (no teleport triggers!)
+    if (
+      spec.interiorTemplate !== 'none' &&
+      spec.kind &&
+      spec.id !== 'helipad' &&
+      spec.id !== 'houseboat' &&
+      spec.id !== 'event_ground'
+    ) {
+      const localDoorZ = d * 0.5 + 0.24;
+      const worldDoorX = worldX + Math.sin(plot.yaw) * localDoorZ;
+      const worldDoorZ = worldZ + Math.cos(plot.yaw) * localDoorZ;
+      const doorOut = buildHingedDoorway({
+        id: `${state.id}_com_door_${spec.id}`,
+        label: `${spec.name} Door`,
+        worldDoorX,
+        worldDoorZ,
+        buildingYaw: plot.yaw,
+        baseY: 0.08,
+        openingWidth: w >= 18 ? 2.6 : 1.55,
+        openingHeight: 2.55,
+        style: 'glass_shop',
+        doubleLeaf: w >= 18,
+      }, shopPool.doorAssets);
+      group.add(doorOut.group);
+      physicalDoors.push(...doorOut.doors);
     }
   }
 
-  return { group, boxes, buildings, disposables };
+  return { group, boxes, obstacleObbs, buildings, physicalDoors, walkInShops, disposables };
 }

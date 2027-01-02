@@ -1,9 +1,5 @@
 import * as THREE from 'three';
-import {
-  CIVIC_CATEGORY_LABELS,
-  CivicBuildingSpec,
-  getCivicBuildingsForState,
-} from '../civicBuildingsCatalog';
+import type { CivicBuildingSpec } from '../civicBuildingsCatalog';
 import type { EnterableBuildingData } from '../cityLayout';
 import type { IndianStateDef } from '../indiaStates';
 import {
@@ -13,144 +9,28 @@ import {
   ShaderUniformHandles,
 } from '../rendering/shaders';
 import type { GameTextures } from '../textures';
+import type { OBB } from '../physics/deterministicPhysics';
+import { buildHingedDoorway, PhysicalDoorRef } from './hingedDoors';
+import {
+  buildWalkInShop,
+  createWalkInShopPool,
+  WalkInShopRef,
+} from './walkInShopBuilder';
 
-export interface CivicPlacementPlot {
-  dx: number;
-  dz: number;
-  yaw: number; // rotation around Y so door faces nearest avenue/open space
-}
+import { getCivicPlotsForState } from '../statePlotCoords';
+import { getAddressForBuildingKey, getColonyAtPosition } from '../worldAddresses';
+import { buildBuildingAddressPlaque, createAddressSignPool } from './addressSignboards';
+export { getCivicPlotsForState };
+export type { CivicPlacementPlot } from '../statePlotCoords';
 
 export interface BuiltCivicDistrictResult {
   group: THREE.Group;
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  obstacleObbs: OBB[];
   buildings: EnterableBuildingData[];
+  physicalDoors: PhysicalDoorRef[];
+  walkInShops: WalkInShopRef[];
   disposables: Array<{ dispose: () => void }>;
-}
-
-/**
- * Deterministic distributed placement map across a state's 1200m × 1000m footprint.
- * Strictly avoids:
- *  - Main highway (|dz| < 26)
- *  - Central cross avenue (|dx| < 24)
- *  - Railway track (dz ∈ [222..262])
- *  - Airport runway (dx ∈ [-320..-60], dz ∈ [110..195])
- *  - Central urban hub & districts (dx ∈ [-220..220], dz ∈ [-280..105])
- *  - Ocean shoreline (oceanStartZ = 540 -> keep every building edge strictly <= 505)
- *
- * Spread widely across 7 distinct sectors so civic buildings are dispersed across
- * the whole state rather than clustered in one corner.
- */
-export function getCivicPlotsForState(stateId: string): Array<{ spec: CivicBuildingSpec; dx: number; dz: number; yaw: number }> {
-  const specs = getCivicBuildingsForState(stateId);
-  const slotMap: Record<string, CivicPlacementPlot> = {
-    // ── SECTOR A: North-West Education & Cultural Quarter (dx -540..-260, dz -480..-280)
-    college_university: { dx: -440, dz: -410, yaw: 0 },
-    museum: { dx: -310, dz: -410, yaw: 0 },
-    library: { dx: -520, dz: -315, yaw: Math.PI / 2 },
-    art_gallery: { dx: -440, dz: -315, yaw: 0 },
-    cultural_center: { dx: -340, dz: -315, yaw: 0 },
-
-    // ── SECTOR B: North-East Sports & Recreation Complex (dx +260..+540, dz -470..-250)
-    stadium: { dx: 440, dz: -405, yaw: 0 }, // 200x150 -> x: 340..540, z: -480..-330
-    indoor_sports_hall: { dx: 295, dz: -335, yaw: 0 },
-    swimming_pool: { dx: 295, dz: -425, yaw: 0 },
-    cricket_pavilion: { dx: 440, dz: -285, yaw: 0 },
-
-    // ── SECTOR C: Far North Civic & Sacred Boulevard (dx -220..+210, dz -465..-310)
-    district_court: { dx: -155, dz: -415, yaw: 0 },
-    government_office: { dx: -45, dz: -415, yaw: 0 },
-    town_hall: { dx: 65, dz: -415, yaw: 0 },
-    municipal_office: { dx: 155, dz: -415, yaw: 0 },
-    buddhist_monastery: { dx: -110, dz: -330, yaw: 0 }, // Ladakh only!
-    gurdwara: { dx: 120, dz: -325, yaw: 0 },
-
-    // ── SECTOR D: West Avenue Health & Community Strip (dx -540..-280, dz -190..-50)
-    hospital: { dx: -455, dz: -115, yaw: 0 }, // 120x80 -> x: -515..-395, z: -155..-75
-    clinic: { dx: -325, dz: -145, yaw: 0 },
-    diagnostic_lab: { dx: -325, dz: -85, yaw: 0 },
-    pharmacy: { dx: -275, dz: -75, yaw: 0 },
-    dispensary: { dx: -275, dz: -120, yaw: 0 },
-    veterinary_clinic: { dx: -535, dz: -215, yaw: 0 },
-    primary_school: { dx: -395, dz: -225, yaw: 0 },
-
-    // ── SECTOR E: East Avenue Services, Schools & Worship (dx +270..+540, dz -200..-45)
-    secondary_school: { dx: 445, dz: -155, yaw: 0 },
-    police_station: { dx: 310, dz: -155, yaw: 0 },
-    fire_station: { dx: 310, dz: -80, yaw: 0 },
-    post_office: { dx: 395, dz: -75, yaw: 0 },
-    bank_branch: { dx: 465, dz: -75, yaw: 0 },
-    coaching_center: { dx: 530, dz: -75, yaw: 0 },
-    kindergarten: { dx: 530, dz: -155, yaw: 0 },
-    gym: { dx: 295, dz: -225, yaw: 0 },
-
-    // ── SECTOR F: South-West Coastal Entertainment & Heritage (dx -520..-330, dz +65..+195)
-    cinema: { dx: -465, dz: 115, yaw: Math.PI },
-    theatre: { dx: -465, dz: 185, yaw: Math.PI },
-    madrasa: { dx: -380, dz: 65, yaw: Math.PI },
-    shrine_dargah: { dx: -535, dz: 115, yaw: Math.PI / 2 },
-
-    // ── SECTOR G: South-East Boulevard & Waterfront Civic Strip (dx +250..+530, dz +65..+190 & +310..+420)
-    mosque: { dx: 315, dz: 115, yaw: Math.PI },
-    hindu_temple: { dx: 430, dz: 115, yaw: Math.PI },
-    church: { dx: 525, dz: 115, yaw: Math.PI },
-
-    // ── Waterfront civic overflow (clear of railway z=240 & ocean z=540)
-  };
-
-  // J&K uses wide outer valleys well clear of Dal Lake, Nigeen, Wular, Manasbal, and Srinagar Airport
-  if (stateId === 'jk') {
-    const jkOverrides: Record<string, CivicPlacementPlot> = {
-      stadium: { dx: 760, dz: -330, yaw: 0 },
-      hospital: { dx: -760, dz: -160, yaw: 0 },
-      college_university: { dx: 740, dz: -120, yaw: 0 },
-      district_court: { dx: -740, dz: 95, yaw: Math.PI },
-      cinema: { dx: 320, dz: -310, yaw: 0 },
-      theatre: { dx: 430, dz: -310, yaw: 0 },
-      museum: { dx: -320, dz: -310, yaw: 0 },
-      primary_school: { dx: 320, dz: -195, yaw: 0 },
-      secondary_school: { dx: 430, dz: -195, yaw: 0 },
-      madrasa: { dx: 225, dz: -185, yaw: 0 },
-      coaching_center: { dx: 310, dz: -95, yaw: 0 },
-      kindergarten: { dx: 390, dz: -95, yaw: 0 },
-      library: { dx: -260, dz: -210, yaw: 0 },
-      government_office: { dx: -380, dz: -90, yaw: 0 },
-      municipal_office: { dx: -470, dz: -90, yaw: 0 },
-      police_station: { dx: -450, dz: -210, yaw: 0 },
-      fire_station: { dx: -560, dz: -210, yaw: 0 },
-      post_office: { dx: -340, dz: 85, yaw: Math.PI },
-      bank_branch: { dx: -250, dz: 85, yaw: Math.PI },
-      town_hall: { dx: -220, dz: -310, yaw: 0 },
-      clinic: { dx: 1380, dz: -135, yaw: 0 },
-      dispensary: { dx: 1450, dz: -135, yaw: 0 },
-      pharmacy: { dx: 1510, dz: -135, yaw: 0 },
-      diagnostic_lab: { dx: 1380, dz: 115, yaw: Math.PI },
-      veterinary_clinic: { dx: 1460, dz: 115, yaw: Math.PI },
-      gym: { dx: 1620, dz: -135, yaw: 0 },
-      indoor_sports_hall: { dx: 1620, dz: -255, yaw: 0 },
-      swimming_pool: { dx: 1480, dz: -255, yaw: 0 },
-      cricket_pavilion: { dx: 1350, dz: -255, yaw: 0 },
-      mosque: { dx: 2240, dz: -145, yaw: 0 },
-      hindu_temple: { dx: 2350, dz: -145, yaw: 0 },
-      gurdwara: { dx: 2240, dz: -265, yaw: 0 },
-      church: { dx: 2360, dz: -265, yaw: 0 },
-      shrine_dargah: { dx: 2240, dz: 115, yaw: Math.PI },
-      art_gallery: { dx: 2350, dz: 115, yaw: Math.PI },
-      cultural_center: { dx: 2140, dz: 125, yaw: Math.PI },
-    };
-    return specs.map((spec) => {
-      const p = jkOverrides[spec.id] ?? slotMap[spec.id] ?? { dx: 600, dz: -380, yaw: 0 };
-      return { spec, dx: p.dx, dz: p.dz, yaw: p.yaw };
-    });
-  }
-
-  return specs.map((spec, idx) => {
-    const p = slotMap[spec.id] ?? {
-      dx: -480 + (idx % 6) * 190,
-      dz: 340 + Math.floor(idx / 6) * 75,
-      yaw: Math.PI,
-    };
-    return { spec, dx: p.dx, dz: p.dz, yaw: p.yaw };
-  });
 }
 
 function makeCivicSignTexture(
@@ -265,7 +145,13 @@ export function buildCivicBuildingsForState(
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  const obstacleObbs: OBB[] = [];
   const buildings: EnterableBuildingData[] = [];
+  const physicalDoors: PhysicalDoorRef[] = [];
+  const walkInShops: WalkInShopRef[] = [];
+  const shopPool = createWalkInShopPool(textures);
+  const addrPool = createAddressSignPool();
+  disposables.push(shopPool, addrPool);
 
   const track = <T extends THREE.BufferGeometry | THREE.Material | THREE.Texture>(x: T): T => {
     disposables.push(x);
@@ -373,8 +259,8 @@ export function buildCivicBuildingsForState(
     addScaled(parent, unitBox, woodMat, 2.8, 0.08, 0.8, x, 0.98, z);
   };
 
-  const addSignboard = (parent: THREE.Group, spec: CivicBuildingSpec, w: number, h: number, d: number, frontZ: number) => {
-    const signTex = track(makeCivicSignTexture(spec.name, spec.openingHours, spec.roofHex, spec.accentHex));
+  const addSignboard = (parent: THREE.Group, spec: CivicBuildingSpec, w: number, h: number, d: number, frontZ: number, addrSubtitle?: string) => {
+    const signTex = track(makeCivicSignTexture(spec.name, addrSubtitle ?? spec.openingHours, spec.roofHex, spec.accentHex));
     const signMat = track(new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.42, emissive: 0x1e293b, emissiveIntensity: 0.22 }));
     const signW = Math.min(w * 0.82, Math.max(4.6, Math.min(13.5, spec.name.length * 0.48)));
     const signH = Math.max(1.25, Math.min(2.4, signW * 0.22));
@@ -402,6 +288,39 @@ export function buildCivicBuildingsForState(
     const d = spec.depth;
     const h = pickHeight(spec, i + state.id.charCodeAt(0) * 13);
 
+    if (spec.id === 'pharmacy') {
+      const built = buildWalkInShop(
+        {
+          id: `${state.id}_civic_pharmacy`,
+          name: `${spec.name} (${state.capital})`,
+          shopKind: 'pharmacy',
+          x: worldX,
+          z: worldZ,
+          yaw,
+          width: w,
+          depth: d,
+          height: Math.max(4.4, h),
+          wallHex: spec.wallHex,
+          roofHex: spec.roofHex,
+          accentHex: spec.accentHex,
+          hasSnow: state.snowFactor > 0.05,
+          spawnShopkeeper: true,
+          seedIndex: i + state.id.charCodeAt(0) * 11,
+        },
+        shopPool,
+        textures,
+        boxes,
+        obstacleObbs,
+      );
+      const rxMat = getMat('rx_green', 0x22c55e, 0.25, 0.0, { emissive: 0x16a34a, emissiveIntensity: 1.4 });
+      addScaled(built.group, unitBox, rxMat, 1.3, 0.38, 0.24, 0, Math.max(4.4, h) + 0.85, d * 0.5 + 0.2);
+      addScaled(built.group, unitBox, rxMat, 0.38, 1.3, 0.24, 0, Math.max(4.4, h) + 0.85, d * 0.5 + 0.2);
+      group.add(built.group);
+      walkInShops.push(built.shopRef);
+      physicalDoors.push(...built.doors);
+      continue;
+    }
+
     const g = new THREE.Group();
     g.position.set(worldX, 0, worldZ);
     g.rotation.y = yaw;
@@ -414,6 +333,18 @@ export function buildCivicBuildingsForState(
       upwardSnow: true,
     });
     const accentMat = getMat(`acc_${spec.accentHex}`, spec.accentHex, 0.44, 0.2);
+
+    const civicKey = `${state.id}_civic_door_${spec.id}`;
+    const addrEntry = getAddressForBuildingKey(civicKey);
+    const colonyZone = getColonyAtPosition(worldX, worldZ);
+    const signSub = addrEntry ? `${addrEntry.buildingNo} · ${colonyZone.shortName}` : spec.openingHours;
+    const plaque = buildBuildingAddressPlaque(
+      addrPool,
+      addrEntry?.buildingNo ?? `Bldg #${i + 1}`,
+      addrEntry?.colony ?? colonyZone.name,
+      `#${spec.accentHex.toString(16).padStart(6, '0')}`,
+      1.15,
+    );
 
     // Special architectural layout for STADIUM (massive open bowl with stands, green pitch & 4 floodlights)
     if (spec.id === 'stadium') {
@@ -445,7 +376,9 @@ export function buildCivicBuildingsForState(
       // Ticket booths beside main entrance
       addScaled(g, unitBox, accentMat, 6, 3.5, 4, -14, 1.75, d * 0.5 + 3);
       addScaled(g, unitBox, accentMat, 6, 3.5, 4, 14, 1.75, d * 0.5 + 3);
-      addSignboard(g, spec, 28, standH * 0.5, d, d * 0.5);
+      addSignboard(g, spec, 28, standH * 0.5, d, d * 0.5, signSub);
+      plaque.position.set(14, 2.5, d * 0.5 + 5.05);
+      g.add(plaque);
     } else {
       // Standard composite building body + plinth + parapet roof + doorway + windows
       addScaled(g, unitBox, stoneMat, w + 1.2, 0.55, d + 1.2, 0, 0.275, 0);
@@ -454,7 +387,9 @@ export function buildCivicBuildingsForState(
       addWindowBands(g, w, d, h, spec.floors);
       addScaled(g, unitBox, glassDoorMat, Math.min(4.2, w * 0.36), Math.min(3.4, h * 0.75), 0.28, 0, Math.min(1.7, h * 0.375) + 0.3, d * 0.5 + 0.08);
       addScaled(g, unitBox, accentMat, Math.min(6.4, w * 0.6), 0.38, 2.4, 0, Math.min(3.9, h * 0.88), d * 0.5 + 1.15);
-      addSignboard(g, spec, w, h, d, d * 0.5);
+      addSignboard(g, spec, w, h, d, d * 0.5, signSub);
+      plaque.position.set(Math.min(w * 0.38, 3.2), 2.1, d * 0.5 + 0.08);
+      g.add(plaque);
 
       // Distinctive entrance & architectural features for EACH of the remaining 36 building types
       switch (spec.id) {
@@ -754,27 +689,27 @@ export function buildCivicBuildingsForState(
       boxes.push({ minX: worldX - hw, maxX: worldX + hw, minZ: worldZ - hd, maxZ: worldZ + hd });
     }
 
-    // Door coordinates rotated to face building's front
-    const localDoorZ = d * 0.5 + 2.8;
-    const doorX = worldX + Math.sin(yaw) * localDoorZ;
-    const doorZ = worldZ + Math.cos(yaw) * localDoorZ;
-
-    buildings.push({
-      id: `${state.id}_civic_${spec.id}`,
-      name: `${spec.name} (${state.capital})`,
-      kind: spec.kind,
-      doorX,
-      doorZ,
-      doorYaw: yaw,
-      totalFloors: spec.floors,
-      civicId: spec.id,
-      osmTag: spec.osmTag,
-      openingHours: spec.openingHours,
-      busyTimes: spec.busyTimes,
-      entranceDesc: `${CIVIC_CATEGORY_LABELS[spec.category]} · ${spec.entrance}`,
-      interiorTemplate: spec.interiorTemplate,
-    });
+    // Attach physical hinged door with 3D handle to civic buildings (no teleport triggers!)
+    if (spec.id !== 'stadium') {
+      const localDoorZ = d * 0.5 + 0.24;
+      const worldDoorX = worldX + Math.sin(yaw) * localDoorZ;
+      const worldDoorZ = worldZ + Math.cos(yaw) * localDoorZ;
+      const doorOut = buildHingedDoorway({
+        id: `${state.id}_civic_door_${spec.id}`,
+        label: `${spec.name} Door`,
+        worldDoorX,
+        worldDoorZ,
+        buildingYaw: yaw,
+        baseY: 0.08,
+        openingWidth: w >= 18 ? 2.5 : 1.55,
+        openingHeight: 2.55,
+        style: spec.category === 'religious_cultural' ? 'wood' : 'glass_shop',
+        doubleLeaf: w >= 18,
+      }, shopPool.doorAssets);
+      group.add(doorOut.group);
+      physicalDoors.push(...doorOut.doors);
+    }
   }
 
-  return { group, boxes, buildings, disposables };
+  return { group, boxes, obstacleObbs, buildings, physicalDoors, walkInShops, disposables };
 }

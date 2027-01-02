@@ -203,6 +203,7 @@ export function buildBuildingInterior(
   > = {
     house: { hw: 12.5, hd: 9.5, h: 5.0, wall: 0xede2d0 },
     shop: { hw: 8.5, hd: 7.0, h: 4.8, wall: 0xe6d3bc },
+    hardware_store: { hw: 11.0, hd: 9.0, h: 5.0, wall: 0xd9cdb8, floorTile: true },
     vegetable_shop: { hw: 8.5, hd: 7.0, h: 4.8, wall: 0xe6f0e4 },
     mechanic_shop: { hw: 11.0, hd: 8.5, h: 5.4, wall: 0xccd2d8, floorTile: true },
     restaurant: { hw: 11.0, hd: 9.0, h: 5.0, wall: 0xf2dfd0 },

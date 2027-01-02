@@ -538,6 +538,8 @@ export function buildStreetDetailsSystem(
         }),
       ),
     );
+    post.userData.lodCategory = 'SmallClutter';
+    board.userData.lodCategory = 'SmallClutter';
     board.position.set(s.x, 2.75, s.z);
     group.add(post, board);
   }
@@ -556,6 +558,7 @@ export function buildStreetDetailsSystem(
     );
     pMesh.position.set(px, 1.85, side * 11.24);
     pMesh.rotation.y = side === 1 ? Math.PI : 0;
+    pMesh.userData.lodCategory = 'SmallClutter';
     group.add(pMesh);
   }
 
@@ -605,6 +608,10 @@ export function buildStreetDetailsSystem(
     sign.position.set(bx, 2.95, bz - side * 0.92);
     const seat = new THREE.Mesh(track(new THREE.BoxGeometry(3.8, 0.12, 0.5)), woodMat);
     seat.position.set(bx, 0.52, bz + side * 0.55);
+    roof.userData.lodCategory = 'Building';
+    back.userData.lodCategory = 'Building';
+    sign.userData.lodCategory = 'SmallClutter';
+    seat.userData.lodCategory = 'SmallClutter';
     group.add(roof, back, sign, seat);
   }
 
@@ -936,6 +943,20 @@ export function buildStreetDetailsSystem(
       exhaustMesh.instanceMatrix.needsUpdate = true;
     }
   };
+
+  const dynamicStreetSet = new Set<THREE.Object3D>([mistMesh, printMesh, exhaustMesh]);
+  group.traverse((obj) => {
+    if (dynamicStreetSet.has(obj)) return;
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = obj as THREE.Mesh;
+      m.castShadow = false;
+      m.frustumCulled = true;
+    }
+    if (obj !== group) {
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+    }
+  });
 
   const dispose = () => {
     for (const d of disposables) d.dispose();

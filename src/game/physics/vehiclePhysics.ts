@@ -194,6 +194,50 @@ export function getVehiclePhysicsSpec(kind: VehicleKind): VehiclePhysicsSpec {
         pacejkaB: 6.8,
         muPeak: 0.98,
       };
+    case 'dump_truck':
+    case 'concrete_mixer':
+      return {
+        ...DEFAULT_SPEC,
+        massKg: 12800,
+        wheelbaseM: 4.2,
+        trackWidthM: 2.15,
+        cgHeightM: 1.32,
+        frontalAreaM2: 5.8,
+        dragCoeff: 0.78,
+        downforceCoeff: 0.02,
+        engineForceN: 34000,
+        brakeForceN: 46000,
+        maxSpeedMs: 24,
+        maxSteerRad: 0.48,
+        steeringRatio: 16.5,
+        suspensionRestLenM: 0.42,
+        springK: 128000,
+        damperC: 16000,
+        pacejkaB: 6.2,
+        muPeak: 0.86,
+      };
+    case 'road_roller':
+    case 'bulldozer':
+      return {
+        ...DEFAULT_SPEC,
+        massKg: 11800,
+        wheelbaseM: 2.75,
+        trackWidthM: 2.1,
+        cgHeightM: 1.12,
+        frontalAreaM2: 4.8,
+        dragCoeff: 0.92,
+        downforceCoeff: 0.01,
+        engineForceN: 32000,
+        brakeForceN: 44000,
+        maxSpeedMs: 15,
+        maxSteerRad: 0.52,
+        steeringRatio: 15.5,
+        suspensionRestLenM: 0.32,
+        springK: 135000,
+        damperC: 17500,
+        pacejkaB: 6.5,
+        muPeak: 1.05,
+      };
     case 'van':
     case 'matador':
     case 'ambulance':
@@ -291,10 +335,15 @@ export function stepVehicleDynamics(
   altitudeM: number,
   surfaceGrip: number,
   dt: number,
-): { forwardSpeed: number; yawDelta: number; steerRad: number } {
+  damageRatio = 0,
+): { forwardSpeed: number; lateralSpeed: number; yawDelta: number; steerRad: number } {
   const spec = getVehiclePhysicsSpec(kind);
   const rho = getAirDensityAtAltitude(altitudeM);
   state.airDensityKgM3 = rho;
+  const dmg = Math.max(0, Math.min(1, damageRatio));
+  const torqueHealth = dmg >= 0.99 ? 0 : 1 - dmg * 0.62;
+  const topSpeedHealth = 1 - dmg * 0.58;
+  const steerHealth = 1 - dmg * 0.32;
 
   const v = state.vzLocal;
   const absV = Math.abs(v);
@@ -306,23 +355,23 @@ export function stepVehicleDynamics(
   const downforceN = 0.5 * rho * spec.downforceCoeff * spec.frontalAreaM2 * speedSq;
   state.dragForceN = dragMag;
 
-  // Longitudinal engine / brake force
-  const boostMult = boosting ? 1.55 : 1.0;
+  // Longitudinal engine / brake force (scaled by mechanical health)
+  const boostMult = boosting && dmg < 0.85 ? 1.55 : 1.0;
   let driveForce = 0;
   const braking = (throttle < -0.05 && v > 0.6) || (throttle > 0.05 && v < -0.6);
   if (Math.abs(throttle) > 0.02) {
     if (braking) {
       driveForce = Math.sign(throttle) * spec.brakeForceN * surfaceGrip;
     } else {
-      driveForce = throttle * spec.engineForceN * boostMult;
+      driveForce = throttle * spec.engineForceN * boostMult * torqueHealth;
     }
   } else {
     // Rolling resistance + gentle engine braking
     driveForce = -v * spec.massKg * 0.65;
   }
 
-  // Clamp top speed gracefully with high-end taper
-  const maxSpd = spec.maxSpeedMs * (boosting ? 1.48 : 1.0);
+  // Clamp top speed gracefully with high-end taper + damage limit
+  const maxSpd = spec.maxSpeedMs * (boosting && dmg < 0.85 ? 1.48 : 1.0) * topSpeedHealth;
   if (v > maxSpd && driveForce > 0) driveForce *= Math.max(0, 1 - (v - maxSpd) / 4);
   if (v < -maxSpd * 0.42 && driveForce < 0) driveForce *= Math.max(0, 1 - (-v - maxSpd * 0.42) / 3);
 
@@ -338,11 +387,14 @@ export function stepVehicleDynamics(
   state.weightFrontN = weightFront;
   state.weightRearN = weightRear;
 
-  // Steering angle with gentle high-speed sensitivity reduction
-  const speedSteerScale = Math.max(0.45, 1.0 - absV / (spec.maxSpeedMs * 1.9));
-  const steerRad = steerInput * spec.maxSteerRad * speedSteerScale;
+  // Steering angle with gentle high-speed sensitivity reduction + damage stiffness
+  const speedSteerScale = Math.max(0.42, 1.0 - absV / (spec.maxSpeedMs * 1.85));
+  const steerRad = steerInput * spec.maxSteerRad * speedSteerScale * steerHealth;
 
-  // Slip angle α + Pacejka Magic Formula lateral tire response
+  // Centrifugal cornering slip + Pacejka Magic Formula lateral tire response (real high-speed drift!)
+  const centrifugalSlide = absV > 8 ? state.yawRate * state.vzLocal * 0.24 : 0;
+  state.vxLocal = Math.max(-14, Math.min(14, state.vxLocal + centrifugalSlide * dt));
+
   const slipAngle = absV > 0.6 ? Math.atan2(state.vxLocal, Math.max(1.2, absV)) - steerRad * 0.72 : 0;
   state.slipAngleRad = slipAngle;
   const fyFront = pacejkaLateralForce(-slipAngle, weightFront, spec, surfaceGrip);
@@ -372,15 +424,17 @@ export function stepVehicleDynamics(
   if (Math.abs(throttle) < 0.02 && Math.abs(state.vzLocal) < 0.14) state.vzLocal = 0;
 
   // Bicycle-model yaw rate blended with Pacejka lateral force damping
+  const gripYawCap = 0.65 + 0.35 * surfaceGrip * latGripScale;
   const targetYawRate =
     absV > 0.25
-      ? (Math.tan(steerRad) * state.vzLocal) / Math.max(1.0, spec.wheelbaseM)
+      ? ((Math.tan(steerRad) * state.vzLocal) / Math.max(1.0, spec.wheelbaseM)) * gripYawCap
       : 0;
   const dampRate = Math.min(1, dt * 9.5);
   state.yawRate += (targetYawRate - state.yawRate) * dampRate;
 
-  // Decay residual lateral slide via Pacejka grip
-  const latGripAlpha = 1 - Math.exp(-(6.5 * surfaceGrip) * dt);
+  // Decay residual lateral skid via Pacejka tire grip (skids linger longer at high speed / wet / snow)
+  const skidDecayRate = Math.max(2.6, 7.2 * surfaceGrip * (1 - Math.min(0.45, absV / 65)));
+  const latGripAlpha = 1 - Math.exp(-skidDecayRate * dt);
   state.vxLocal += (0 - state.vxLocal) * latGripAlpha;
 
   // Per-wheel spring-damper suspension simulation (FL, FR, RL, RR)
@@ -431,11 +485,12 @@ export function stepVehicleDynamics(
 
   // Slow realistic fuel burn & operating temperature
   state.fuelRatio = Math.max(0.08, state.fuelRatio - Math.abs(throttle) * dt * 0.00018);
-  const targetTemp = 88 + Math.min(18, (kmh / 180) * 14 + (boosting ? 5 : 0));
+  const targetTemp = 88 + Math.min(18, (kmh / 180) * 14 + (boosting ? 5 : 0)) + dmg * 22;
   state.tempC += (targetTemp - state.tempC) * Math.min(1, dt * 0.15);
 
   return {
     forwardSpeed: state.vzLocal,
+    lateralSpeed: state.vxLocal,
     yawDelta: state.yawRate * dt,
     steerRad,
   };

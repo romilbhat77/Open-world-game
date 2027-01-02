@@ -138,13 +138,29 @@ export function createPostPipeline(
   const safeW = Math.max(1, width);
   const safeH = Math.max(1, height);
   const pr = renderer.getPixelRatio();
-  const composer = new EffectComposer(renderer);
+  const rtW = Math.max(1, Math.floor(safeW * pr));
+  const rtH = Math.max(1, Math.floor(safeH * pr));
+  const bloomW = Math.max(1, Math.floor(rtW * 0.5));
+  const bloomH = Math.max(1, Math.floor(rtH * 0.5));
+
+  // Explicit HalfFloatType render target with no stencil/MSAA to avoid integrated-GPU stalls
+  const renderTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
+    type: THREE.HalfFloatType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: true,
+    stencilBuffer: false,
+    samples: 0,
+  });
+
+  const composer = new EffectComposer(renderer, renderTarget);
+  composer.setPixelRatio(pr);
+  composer.setSize(safeW, safeH);
   composer.addPass(new RenderPass(scene, camera));
 
-  // High HDR threshold (2.25) ensures ONLY bright headlights/lamps/glints bloom —
-  // never sunlit snow, white domes, plaster walls, or crisp road markings.
+  // Half-resolution HDR bloom pass (threshold 2.25) so only bright lights/glints bloom fast
   const bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(safeW, safeH),
+    new THREE.Vector2(bloomW, bloomH),
     isUltra ? 0.065 : 0.048,
     0.24,
     2.25,
@@ -153,7 +169,7 @@ export function createPostPipeline(
   composer.addPass(bloomPass);
 
   const gradePass = new ShaderPass(CinematicGradeAoShader);
-  gradePass.uniforms.uResolution.value.set(safeW * pr, safeH * pr);
+  gradePass.uniforms.uResolution.value.set(rtW, rtH);
   gradePass.uniforms.uAoEnabled.value = aoEnabled ? 1.0 : 0.0;
   gradePass.uniforms.uAoStrength.value = isUltra ? 0.24 : 0.18;
   gradePass.uniforms.uContrast.value = isUltra ? 1.05 : aoEnabled ? 1.04 : 1.02;
@@ -161,10 +177,10 @@ export function createPostPipeline(
   gradePass.uniforms.uSharpen.value = isUltra ? 0.22 : aoEnabled ? 0.14 : 0.0;
   composer.addPass(gradePass);
 
-  // SMAAPass operates in linear-sRGB — MUST run before OutputPass (which applies ACES tone mapping + sRGB encode once)
+  // SMAAPass runs in linear-sRGB before OutputPass; keep enabled only on Ultra since WebGLRenderer uses antialias: true
   const smaaPass = new SMAAPass();
-  smaaPass.setSize(safeW * pr, safeH * pr);
-  smaaPass.enabled = true;
+  smaaPass.setSize(rtW, rtH);
+  smaaPass.enabled = isUltra;
   composer.addPass(smaaPass);
 
   const outputPass = new OutputPass();
@@ -186,7 +202,7 @@ export function createPostPipeline(
       gradePass.uniforms.uContrast.value = nextUltra ? 1.05 : nextAo ? 1.04 : 1.02;
       gradePass.uniforms.uSaturation.value = nextUltra ? 1.08 : nextAo ? 1.06 : 1.02;
       gradePass.uniforms.uSharpen.value = nextUltra ? 0.22 : nextAo ? 0.14 : 0.0;
-      smaaPass.enabled = nextAo || nextBloom;
+      smaaPass.enabled = nextUltra;
     },
     setSpeedRatio(speed01: number) {
       const clamped = THREE.MathUtils.clamp(speed01, 0, 1);
@@ -197,10 +213,13 @@ export function createPostPipeline(
       const nw = Math.max(1, w);
       const nh = Math.max(1, h);
       const ratio = renderer.getPixelRatio();
+      const targetW = Math.max(1, Math.floor(nw * ratio));
+      const targetH = Math.max(1, Math.floor(nh * ratio));
+      composer.setPixelRatio(ratio);
       composer.setSize(nw, nh);
-      bloomPass.setSize(nw, nh);
-      gradePass.uniforms.uResolution.value.set(nw * ratio, nh * ratio);
-      smaaPass.setSize(nw * ratio, nh * ratio);
+      bloomPass.setSize(Math.max(1, Math.floor(targetW * 0.5)), Math.max(1, Math.floor(targetH * 0.5)));
+      gradePass.uniforms.uResolution.value.set(targetW, targetH);
+      smaaPass.setSize(targetW, targetH);
     },
     render() {
       composer.render();
@@ -210,6 +229,7 @@ export function createPostPipeline(
       smaaPass.dispose();
       outputPass.dispose();
       composer.dispose();
+      renderTarget.dispose();
     },
   };
 }

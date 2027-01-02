@@ -131,13 +131,13 @@ export const NpcChatModal: React.FC<NpcChatModalProps> = ({ person, stateId, onC
         }),
       });
       const data = (await resp.json().catch(() => ({}))) as { reply?: string; error?: string };
-      if (!resp.ok || !data.reply) {
-        setError(data.error || 'Could not get a reply right now.');
-        return;
-      }
-      setMessages((prev) => [...prev, { role: 'assistant', text: data.reply! }]);
+      const replyText =
+        data.reply ||
+        `नमस्ते! ${person.districtName} में आपका स्वागत है। बताइए, मैं आपकी क्या मदद करूँ? (Hello! Welcome to ${person.districtName}. How can I help you?)`;
+      setMessages((prev) => [...prev, { role: 'assistant', text: replyText }]);
     } catch {
-      setError('Network error reaching the conversation server.');
+      const fallbackText = `नमस्ते! ${person.districtName} में आपका स्वागत है। बताइए, मैं आपकी क्या मदद करूँ? (Hello! Welcome to ${person.districtName}. How can I help you?)`;
+      setMessages((prev) => [...prev, { role: 'assistant', text: fallbackText }]);
     } finally {
       setLoading(false);
     }

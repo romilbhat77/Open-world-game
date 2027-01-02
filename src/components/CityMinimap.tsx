@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { getCityLayout, JAMMU_STATION_X, RAIL_TRACK_Z, SRINAGAR_STATION_X } from '../game/cityLayout';
 import { INDIAN_STATES, NATIONAL_RAIL_END_X } from '../game/indiaStates';
-import { MinimapSnapshot } from '../game/types';
+import { GpsWaypoint, MinimapSnapshot } from '../game/types';
 
 interface CityMinimapProps {
   minimap: MinimapSnapshot;
@@ -16,6 +16,7 @@ interface CityMinimapProps {
   speedKmh?: number;
   onFoot?: boolean;
   embedded?: boolean;
+  gpsWaypoint?: GpsWaypoint | null;
 }
 
 const SIZE = 164;
@@ -42,6 +43,7 @@ export function CityMinimap({
   speedKmh = 0,
   onFoot = true,
   embedded = false,
+  gpsWaypoint = null,
 }: CityMinimapProps) {
   const staticCity = useMemo(() => getCityLayout(1), []);
   const [zoom, setZoom] = useState<ZoomMode>('city');
@@ -460,6 +462,29 @@ export function CityMinimap({
               }
               return null;
             })}
+
+            {/* GPS Waypoint Route */}
+            {gpsWaypoint && (
+              <g>
+                <line
+                  x1={px}
+                  y1={py}
+                  x2={toSvgX(gpsWaypoint.x)}
+                  y2={toSvgZ(gpsWaypoint.z)}
+                  stroke="#38bdf8"
+                  strokeWidth={1.6}
+                  strokeDasharray="3 2"
+                />
+                <circle
+                  cx={toSvgX(gpsWaypoint.x)}
+                  cy={toSvgZ(gpsWaypoint.z)}
+                  r={3.8}
+                  fill="none"
+                  stroke="#38bdf8"
+                  strokeWidth={1.4}
+                />
+              </g>
+            )}
 
             {/* Player marker */}
             {minimap.onFoot || minimap.insideBuilding ? (

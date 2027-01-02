@@ -2,8 +2,10 @@ import { VehicleKind } from '../types';
 
 export const FIXED_DT = 1 / 60;
 export const GRAVITY_Y = -9.81;
-export const MAX_FRAME_DT = 0.1;
+export const MAX_FRAME_DT = 0.05;
 export const MAX_SUB_STEPS = 5;
+export const HUMAN_CAPSULE_RADIUS = 0.44;
+export const HUMAN_DEFAULT_MASS = 72;
 
 export interface Vec2 {
   x: number;
@@ -553,6 +555,158 @@ export function resolveCircleVsAabbs(
 }
 
 /**
+ * Exact 2D Circle/Capsule vs Oriented Bounding Box (OBB) resolution.
+ * Transforms circle into the OBB local frame for exact non-clipping along walls/cars.
+ * Normal (nx, nz) points outward from the OBB toward the circle.
+ */
+export function resolveCircleVsObb(
+  cx: number,
+  cz: number,
+  radius: number,
+  obb: OBB,
+): { x: number; z: number; hit: boolean; nx: number; nz: number; depth: number } {
+  const cos = Math.cos(obb.yaw);
+  const sin = Math.sin(obb.yaw);
+  const relX = cx - obb.cx;
+  const relZ = cz - obb.cz;
+  // Local coordinates: right = (cos, -sin), fwd = (sin, cos)
+  const localX = relX * cos - relZ * sin;
+  const localZ = relX * sin + relZ * cos;
+
+  const clampedX = Math.max(-obb.halfW, Math.min(obb.halfW, localX));
+  const clampedZ = Math.max(-obb.halfD, Math.min(obb.halfD, localZ));
+  const dx = localX - clampedX;
+  const dz = localZ - clampedZ;
+  const distSq = dx * dx + dz * dz;
+
+  if (distSq >= radius * radius) {
+    return { x: cx, z: cz, hit: false, nx: 0, nz: 0, depth: 0 };
+  }
+
+  let lnx = 0;
+  let lnz = 0;
+  let depth = 0;
+  if (distSq > 0.000001) {
+    const dist = Math.sqrt(distSq);
+    lnx = dx / dist;
+    lnz = dz / dist;
+    depth = radius - dist;
+  } else {
+    const dRight = obb.halfW - Math.abs(localX);
+    const dFront = obb.halfD - Math.abs(localZ);
+    if (dRight < dFront) {
+      lnx = localX >= 0 ? 1 : -1;
+      depth = dRight + radius;
+    } else {
+      lnz = localZ >= 0 ? 1 : -1;
+      depth = dFront + radius;
+    }
+  }
+
+  // Transform outward normal back to world coordinates
+  const nx = lnx * cos + lnz * sin;
+  const nz = -lnx * sin + lnz * cos;
+  return {
+    x: cx + nx * depth,
+    z: cz + nz * depth,
+    hit: true,
+    nx,
+    nz,
+    depth,
+  };
+}
+
+/**
+ * Resolves two solid human/animal capsule colliders with mass-weighted
+ * separation plus Newtonian restitution impulse exchange.
+ */
+export function resolveCapsulePair(
+  ax: number,
+  az: number,
+  aVx: number,
+  aVz: number,
+  aInvMass: number,
+  aRad: number,
+  bx: number,
+  bz: number,
+  bVx: number,
+  bVz: number,
+  bInvMass: number,
+  bRad: number,
+  restitution = 0.08,
+): {
+  hit: boolean;
+  ax: number;
+  az: number;
+  aVx: number;
+  aVz: number;
+  bx: number;
+  bz: number;
+  bVx: number;
+  bVz: number;
+  nx: number;
+  nz: number;
+  impactSpeed: number;
+} {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const minD = aRad + bRad;
+  const dSq = dx * dx + dz * dz;
+  if (dSq >= minD * minD) {
+    return { hit: false, ax, az, aVx, aVz, bx, bz, bVx, bVz, nx: 0, nz: 0, impactSpeed: 0 };
+  }
+  const invSum = aInvMass + bInvMass;
+  if (invSum <= 0) {
+    return { hit: false, ax, az, aVx, aVz, bx, bz, bVx, bVz, nx: 0, nz: 0, impactSpeed: 0 };
+  }
+  const d = Math.sqrt(dSq);
+  const nx = d > 0.0001 ? dx / d : 1;
+  const nz = d > 0.0001 ? dz / d : 0;
+  const overlap = minD - d + 0.004;
+
+  const nextAx = ax - nx * overlap * (aInvMass / invSum);
+  const nextAz = az - nz * overlap * (aInvMass / invSum);
+  const nextBx = bx + nx * overlap * (bInvMass / invSum);
+  const nextBz = bz + nz * overlap * (bInvMass / invSum);
+
+  const rvx = bVx - aVx;
+  const rvz = bVz - aVz;
+  const velAlongNormal = rvx * nx + rvz * nz;
+  if (velAlongNormal >= 0) {
+    return {
+      hit: true,
+      ax: nextAx,
+      az: nextAz,
+      aVx,
+      aVz,
+      bx: nextBx,
+      bz: nextBz,
+      bVx,
+      bVz,
+      nx,
+      nz,
+      impactSpeed: 0,
+    };
+  }
+
+  const j = (-(1 + restitution) * velAlongNormal) / invSum;
+  return {
+    hit: true,
+    ax: nextAx,
+    az: nextAz,
+    aVx: aVx - j * nx * aInvMass,
+    aVz: aVz - j * nz * aInvMass,
+    bx: nextBx,
+    bz: nextBz,
+    bVx: bVx + j * nx * bInvMass,
+    bVz: bVz + j * nz * bInvMass,
+    nx,
+    nz,
+    impactSpeed: Math.abs(velAlongNormal),
+  };
+}
+
+/**
  * Slab-method 2D ray vs AABB intersection test.
  * Returns normalized distance t in [0, maxDist], or null if no hit.
  */
@@ -637,3 +791,77 @@ export function hasLineOfSight(
   }
   return true;
 }
+
+/**
+ * Lightweight 2D spatial hash grid for O(1) obstacle AABB broadphase lookups.
+ */
+export class ObstacleSpatialGrid {
+  private readonly cellSize: number;
+  private readonly cells = new Map<number, number[]>();
+  private seenStamp = 1;
+  private stamps = new Int32Array(256);
+
+  constructor(cellSize = 24) {
+    this.cellSize = cellSize;
+  }
+
+  private hashCell(cx: number, cz: number): number {
+    // Pack signed 16-bit grid coords cleanly into a single integer key (no string allocation)
+    return ((cx + 32768) << 16) | ((cz + 32768) & 0xffff);
+  }
+
+  public rebuild(boxes: AABB[]): void {
+    this.cells.clear();
+    if (this.stamps.length < boxes.length) {
+      this.stamps = new Int32Array(Math.max(boxes.length, this.stamps.length * 2));
+    }
+    const inv = 1 / this.cellSize;
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      const x0 = Math.floor(b.minX * inv);
+      const x1 = Math.floor(b.maxX * inv);
+      const z0 = Math.floor(b.minZ * inv);
+      const z1 = Math.floor(b.maxZ * inv);
+      for (let cx = x0; cx <= x1; cx++) {
+        for (let cz = z0; cz <= z1; cz++) {
+          const k = this.hashCell(cx, cz);
+          let arr = this.cells.get(k);
+          if (!arr) {
+            arr = [];
+            this.cells.set(k, arr);
+          }
+          arr.push(i);
+        }
+      }
+    }
+  }
+
+  public query(minX: number, maxX: number, minZ: number, maxZ: number, out: number[]): void {
+    out.length = 0;
+    this.seenStamp++;
+    if (this.seenStamp > 0x3fffffff) {
+      this.stamps.fill(0);
+      this.seenStamp = 1;
+    }
+    const stamp = this.seenStamp;
+    const inv = 1 / this.cellSize;
+    const x0 = Math.floor(minX * inv);
+    const x1 = Math.floor(maxX * inv);
+    const z0 = Math.floor(minZ * inv);
+    const z1 = Math.floor(maxZ * inv);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const arr = this.cells.get(this.hashCell(cx, cz));
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          const idx = arr[i];
+          if (this.stamps[idx] !== stamp) {
+            this.stamps[idx] = stamp;
+            out.push(idx);
+          }
+        }
+      }
+    }
+  }
+}
+

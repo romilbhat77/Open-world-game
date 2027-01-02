@@ -19,8 +19,9 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const rootDir = import.meta.dirname ?? __dirname;
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -40,7 +41,10 @@ export default defineConfig(() => {
         'three/addons/csm/CSM.js',
         'three/addons/environments/RoomEnvironment.js',
         'three/addons/loaders/GLTFLoader.js',
+        'three/addons/loaders/DRACOLoader.js',
+        'three/addons/loaders/FBXLoader.js',
         'three/addons/loaders/RGBELoader.js',
+        'three/addons/utils/SkeletonUtils.js',
         'three/addons/postprocessing/EffectComposer.js',
         'three/addons/postprocessing/OutputPass.js',
         'three/addons/postprocessing/RenderPass.js',
@@ -52,7 +56,7 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname ?? __dirname, '.'),
       },
     },
     server: {
