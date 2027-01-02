@@ -243,6 +243,28 @@ export function GameHud({
         ))}
       </div>
 
+      {/* Compact live FPS & Draw Calls corner badge (verify < 300 draw calls) */}
+      {snap.phase === 'playing' && !snap.showPerfOverlay && (
+        <div
+          className="pointer-events-none fixed top-[60px] right-4 z-20 flex items-center gap-2.5 rounded-lg border border-[#38bdf8]/35 bg-[#0d161d]/88 px-2.5 py-1 font-mono text-[10px] tabular-nums text-[#e0f2fe] shadow-md"
+          title="Live FPS and Renderer Draw Calls"
+        >
+          <span>
+            <span className="text-[#9fb2c3]">FPS </span>
+            <span className={`font-bold ${snap.perfStats.fps >= 50 ? 'text-[#4ade80]' : snap.perfStats.fps >= 30 ? 'text-[#fde047]' : 'text-[#fb7185]'}`}>
+              {snap.perfStats.fps}
+            </span>
+          </span>
+          <span className="h-2.5 w-px bg-[#f4efe6]/20" />
+          <span>
+            <span className="text-[#9fb2c3]">Draws </span>
+            <span className={`font-bold ${snap.perfStats.drawCalls < 300 ? 'text-[#4ade80]' : snap.perfStats.drawCalls <= 500 ? 'text-[#fde047]' : 'text-[#fb7185]'}`}>
+              {snap.perfStats.drawCalls}
+            </span>
+          </span>
+        </div>
+      )}
+
       {/* Optional toggleable FPS & frame-time debug overlay (strictly OFF by default) */}
       {snap.showPerfOverlay && (
         <div className="pointer-events-none fixed top-20 right-4 z-30 rounded-xl border border-[#38bdf8]/40 bg-[#0d161d]/92 px-3 py-2 font-mono text-[11px] tabular-nums text-[#e0f2fe] shadow-lg">

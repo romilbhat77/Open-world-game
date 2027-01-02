@@ -1022,10 +1022,11 @@ export class SnowplowGameEngine {
     this.scene.add(this.hemiLight);
 
     const shadowsOn = !this.isSoftwareGl && initialQuality.shadowsEnabled;
-    if (shadowsOn && !this.isWebGpu) {
+    const useCsm = shadowsOn && !this.isWebGpu && (initialQuality.id === 'high' || initialQuality.id === 'ultra');
+    if (useCsm) {
       this.csm = new CSM({
         maxFar: Math.min(180, initialQuality.shadowFrustumHalf * 2.1),
-        cascades: 3,
+        cascades: 2,
         mode: 'practical',
         parent: this.scene,
         shadowMapSize: Math.min(2048, initialQuality.shadowMapSize),
@@ -1320,7 +1321,7 @@ export class SnowplowGameEngine {
           (this.sunOffsetX - this.lastShadowSunX) * (this.sunOffsetX - this.lastShadowSunX) +
           (this.sunOffsetY - this.lastShadowSunY) * (this.sunOffsetY - this.lastShadowSunY) +
           (this.sunOffsetZ - this.lastShadowSunZ) * (this.sunOffsetZ - this.lastShadowSunZ);
-        if (this.shadowUpdateAccum >= 1.25 || movedSq >= 64 || sunShiftSq >= 1.0) {
+        if (this.shadowUpdateAccum >= 2.0 || movedSq >= 256 || sunShiftSq >= 4.0) {
           this.shadowUpdateAccum = 0;
           this.lastShadowFocusX = focusNow.x;
           this.lastShadowFocusZ = focusNow.z;
@@ -1632,7 +1633,8 @@ export class SnowplowGameEngine {
     if (this.sorryCooldown > 0) this.sorryCooldown = Math.max(0, this.sorryCooldown - dt);
     if (this.indiaStatesRefs) {
       const activeSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
-      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, this.renderTiers.tier3DynamicActor);
+      const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, this.renderTiers.tier3DynamicActor);
+      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, npcCull);
       if (this.phase !== 'playing' || Boolean(this.insideBuilding)) {
         if (this.activeAmbientTalk !== null) {
           this.ambientTalk.stop();
@@ -3428,14 +3430,11 @@ export class SnowplowGameEngine {
         v.accidentPauseTimer = Math.max(0, v.accidentPauseTimer - dt);
       }
 
-      // Performance culling: freeze distant off-screen traffic physics far from player
+      // Performance culling: pause and hide far non-pursuit traffic beyond 120 units until player drives near
       const distToPlayer = Math.hypot(v.x - cur.x, v.z - cur.z);
-      if (!isPolicePursuit && distToPlayer > this.renderTiers.tier3DynamicActor) {
+      const trafficCullDist = Math.min(WORLD_CONFIG.trafficActiveRadius, this.renderTiers.tier3DynamicActor);
+      if (!isPolicePursuit && distToPlayer > trafficCullDist) {
         v.root.visible = false;
-        continue;
-      }
-      if (!isPolicePursuit && distToPlayer > WORLD_CONFIG.trafficActiveRadius) {
-        v.root.visible = true;
         continue;
       }
       if (isPolicePursuit && distToPlayer > 280) {
@@ -5435,7 +5434,7 @@ export class SnowplowGameEngine {
       g.position.set(sig.x - 9.2, 0.05, sig.z - 8.2);
       const pole = new THREE.Mesh(poleGeo, poleMat);
       pole.position.y = 2.7;
-      pole.castShadow = true;
+      pole.castShadow = false;
       const box = new THREE.Mesh(housingGeo, housingMat);
       box.position.set(0, 5.1, 0);
       const rMat = new THREE.MeshBasicMaterial({ color: 0x450a0a });
@@ -5857,7 +5856,8 @@ export class SnowplowGameEngine {
     }
     this.indiaStatesRefs = buildIndiaStatesWorld(this.textures, this.shaderRegistry);
     this.scene.add(this.indiaStatesRefs.group);
-    this.indiaStatesRefs.updateStreaming(this.layout.spawn.x, this.layout.spawn.z, 0.016, 0, this.timeOfDay, 0, this.renderTiers.tier3DynamicActor);
+    const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, this.renderTiers.tier3DynamicActor);
+    this.indiaStatesRefs.updateStreaming(this.layout.spawn.x, this.layout.spawn.z, 0.016, 0, this.timeOfDay, 0, npcCull);
 
     // Build 10 active construction sites across Indian states (bricks, sand, stones + 5-stage buildings)
     this.constructionSys = buildConstructionSitesSystem(getConstructionSites(), this.constructionSave.stages);
@@ -7766,7 +7766,8 @@ export class SnowplowGameEngine {
     this.footZ = wz;
 
     // Stream destination chunks proactively along path!
-    this.indiaStatesRefs?.updateStreaming(wx, wz, dt, this.elapsedClock, this.timeOfDay, this.currentSpeedKmh / 3.6, this.renderTiers.tier3DynamicActor);
+    const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, this.renderTiers.tier3DynamicActor);
+    this.indiaStatesRefs?.updateStreaming(wx, wz, dt, this.elapsedClock, this.timeOfDay, this.currentSpeedKmh / 3.6, npcCull);
     this.refreshCombinedObstacles();
 
     this.travelActionPrompt = {

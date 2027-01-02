@@ -301,7 +301,7 @@ export function buildMacroWorldLayer(
   const geoZ = -345;
 
   // Dramatic Landform: Mountain Peaks + Cave Arch + Plateau/Dunes
-  const mtnColor = state.snowFactor > 0.35 ? 0xf1f5f9 : state.id === 'rajasthan' || state.id === 'gujarat' ? 0xd97706 : 0x57534e;
+  const mtnColor = state.snowFactor > 0.35 ? 0xf1f5f9 : 0x57534e;
   const peakMat = track(new THREE.MeshStandardMaterial({ color: mtnColor, roughness: 0.92 }));
   const rockMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.95 }));
   const sandMat = track(new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.96 }));
@@ -329,7 +329,7 @@ export function buildMacroWorldLayer(
   // Rock Cave + Desert Dune / Plateau Terrace
   const caveOuter = new THREE.Mesh(track(new THREE.TorusGeometry(6.8, 2.4, 8, 16, Math.PI)), rockMat);
   caveOuter.position.set(geoBaseX + 38, 0.4, geoZ - 26);
-  const plateau = new THREE.Mesh(track(new THREE.CylinderGeometry(11, 14, 7.5, 8)), state.id === 'rajasthan' || state.id === 'ladakh' ? sandMat : rockMat);
+  const plateau = new THREE.Mesh(track(new THREE.CylinderGeometry(11, 14, 7.5, 8)), rockMat);
   plateau.position.set(geoBaseX + 68, 3.75, geoZ - 26);
   group.add(caveOuter, plateau);
   const caveSign = makeTextPlaque('Natural Cave & Plateau', 'Valley · Plains · Dunes', '#334155', '#f8fafc', '#facc15', 8.5, 1.8, track);

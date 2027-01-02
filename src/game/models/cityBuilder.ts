@@ -6,6 +6,7 @@ import { OBB } from '../physics/deterministicPhysics';
 import { GameTextures } from '../textures';
 import { buildHingedDoorway, PhysicalDoorRef } from './hingedDoors';
 import { isHeroStreetBuilding } from './heroStreetKit';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 import {
   buildWalkInShop,
   createWalkInShopPool,
@@ -2430,6 +2431,16 @@ export function buildKashmirCity(
   dynamicRoots.add(amusementRefs.carousel);
   dynamicRoots.add(amusementRefs.dropCarriage);
   for (const d of physicalDoors) dynamicRoots.add(d.pivot);
+
+  // Merge purely decorative static city meshes by shared material per 160m sector
+  // (interactive doors, vehicles, boats, animals, birds, planes, rides & sports stay untouched!)
+  const mergedCityGeos = mergeStaticByMaterial(group, {
+    sectorSize: 160,
+    skipRoots: dynamicRoots,
+    shadowRadiusThreshold: 1.35,
+    namePrefix: 'city_static',
+  });
+  for (const mg of mergedCityGeos) disposables.push(mg);
 
   const freezeStaticSubtree = (obj: THREE.Object3D, insideDynamic: boolean) => {
     const isDyn = insideDynamic || dynamicRoots.has(obj);

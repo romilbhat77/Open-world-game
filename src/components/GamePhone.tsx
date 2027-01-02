@@ -204,7 +204,7 @@ export function GamePhone({
   );
   const routeTarget = useMemo(() => {
     const q = googleQ.trim().toLowerCase();
-    if (!q) return INDIAN_STATES.find((s) => s.id === 'goa') ?? INDIAN_STATES[0];
+    if (!q) return INDIAN_STATES[0];
     return (
       INDIAN_STATES.find(
         (s) =>
@@ -798,7 +798,7 @@ export function GamePhone({
               <span className="text-xs font-bold text-[#38bdf8]">
                 {t('India Air · Airport Tickets', 'हवाई टिकट बुकिंग')}
               </span>
-              <span className="text-[9px] font-semibold text-[#4ade80]">20 States &amp; UTs</span>
+              <span className="text-[9px] font-semibold text-[#4ade80]">Jammu &amp; Kashmir</span>
             </div>
             <TravelBookingPanel
               initialMode="flight"

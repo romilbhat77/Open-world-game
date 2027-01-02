@@ -83,23 +83,22 @@ export const WORLD_CONFIG = {
   nationalRailStartX: 240,
   // Only stream nearby state hubs + one neighbor buffer on each side
   streamRadius: 2250,
-  // World boundary including J&K + 19 other States/UTs (+20 km each) + coast
+  // World boundary covering Jammu & Kashmir (Srinagar, Gulmarg, Jammu City, Tawi Riverfront)
   worldBounds: {
     minX: -1200,
-    maxX: 3440 + 19 * 1440 + 1200,
+    maxX: 2800,
     minZ: -1180,
     maxZ: 1400,
   },
   // Km scale factor for realistic HUD distance readouts
   worldUnitsPerKm: 12,
-  // Physics / simulation culling distances
-  trafficActiveRadius: 340,
-  npcActiveRadius: 280,
-  crowdCullDistance: 320,
+  // Physics / simulation culling distances (nearby actors stay 100% active)
+  trafficActiveRadius: 120,
+  npcActiveRadius: 120,
+  crowdCullDistance: 120,
 } as const;
 
-export const NATIONAL_RAIL_END_X =
-  WORLD_CONFIG.firstOtherStateX + 18 * WORLD_CONFIG.stateSpacing;
+export const NATIONAL_RAIL_END_X = WORLD_CONFIG.jammuStationX + 260;
 
 // ---------------------------------------------------------------------------
 // Single source of truth for simulated population: EXACTLY 0.44 Billion (440M)
@@ -109,30 +108,11 @@ export const NATIONAL_RAIL_END_X =
 // ---------------------------------------------------------------------------
 export const TOTAL_SIMULATED_POPULATION = 440_000_000;
 export const TOTAL_POPULATION_SHORT = '0.44 Billion';
-export const TOTAL_POPULATION_LABEL = '0.44 Billion Citizens · 20 States & UTs';
+export const TOTAL_POPULATION_LABEL = '0.44 Billion Citizens · Jammu & Kashmir';
 
-// Real-world reference population weights (in millions, northern/central/west/east baseline)
+// Real-world reference population weight (Jammu & Kashmir baseline)
 const REAL_WORLD_POPULATION_WEIGHTS_M: Record<StateId, number> = {
-  up: 237.9,
-  bihar: 130.7,
-  maharashtra: 127.3,
-  wb: 99.6,
-  mp: 87.7,
-  rajasthan: 81.9,
-  gujarat: 72.4,
-  odisha: 46.7,
-  jharkhand: 40.1,
-  punjab: 31.0,
-  chhattisgarh: 30.6,
-  haryana: 30.7,
-  delhi: 21.8,
   jk: 13.7,
-  uttarakhand: 11.8,
-  hp: 7.5,
-  goa: 1.58,
-  chandigarh: 1.24,
-  daman_diu: 0.64,
-  ladakh: 0.30,
 };
 
 function computeExactStatePopulations(): Record<StateId, number> {
@@ -226,7 +206,7 @@ export const QUALITY_PRESETS: Record<QualityPresetId, QualityPreset> = {
     id: 'medium',
     label: 'Medium',
     description: 'Balanced 60 FPS default (300m) with soft shadows & PBR detail',
-    pixelRatioCap: 1.25,
+    pixelRatioCap: 1.0,
     shadowsEnabled: true,
     shadowMapSize: 1024,
     anisotropy: 4,

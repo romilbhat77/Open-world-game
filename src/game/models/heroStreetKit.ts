@@ -4,6 +4,7 @@ import { Cc0AssetBundle } from '../rendering/cc0Assets';
 import { applyNightWindowShader, applySnowPbrShader, applyWeatheredWallShader, ShaderUniformHandles } from '../rendering/shaders';
 import { GameTextures } from '../textures';
 import { buildHingedDoorway, createHingedDoorAssets, PhysicalDoorRef } from './hingedDoors';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 
 export interface HeroStreetSystem {
   group: THREE.Group;
@@ -388,6 +389,7 @@ export function buildHeroStreetKit(
   const rand = seeded(20261231);
   const chimneySmokeTips: THREE.Vector3[] = [];
   const physicalDoors: PhysicalDoorRef[] = [];
+  const heroSkipRoots = new Set<THREE.Object3D>();
   const doorAssets = createHingedDoorAssets();
   disposables.push(doorAssets);
 
@@ -531,6 +533,7 @@ export function buildHeroStreetKit(
   const drainGeo = track(new THREE.BoxGeometry(1.1, 0.08, 0.62));
   const drainSlitGeo = track(new THREE.BoxGeometry(0.1, 0.09, 0.52));
 
+  const drainSlitMat = track(new THREE.MeshBasicMaterial({ color: 0x050709 }));
   for (const side of [-1, 1]) {
     // Raised paved sidewalk
     const sw = new THREE.Mesh(sidewalkGeo, stoneCurbMat);
@@ -544,7 +547,7 @@ export function buildHeroStreetKit(
       const curb = new THREE.Mesh(curbGeo, stoneCurbMat);
       curb.position.set(cx, 0.15, side * 9.52);
       curb.receiveShadow = true;
-      curb.castShadow = true;
+      curb.castShadow = false;
       group.add(curb);
     }
 
@@ -554,7 +557,7 @@ export function buildHeroStreetKit(
       grate.position.set(dx, 0.115, side * 9.02);
       group.add(grate);
       for (let s = -2; s <= 2; s++) {
-        const slit = new THREE.Mesh(drainSlitGeo, new THREE.MeshBasicMaterial({ color: 0x050709 }));
+        const slit = new THREE.Mesh(drainSlitGeo, drainSlitMat);
         slit.position.set(dx + s * 0.18, 0.118, side * 9.02);
         group.add(slit);
       }
@@ -744,6 +747,7 @@ export function buildHeroStreetKit(
       openingHeight: 2.05,
       style: 'wood',
     }, doorAssets);
+    heroSkipRoots.add(doorOut.group);
     group.add(doorOut.group);
     physicalDoors.push(...doorOut.doors);
 
@@ -829,7 +833,7 @@ export function buildHeroStreetKit(
       base.position.y = 0.42;
       const shaft = new THREE.Mesh(track(new THREE.CylinderGeometry(0.085, 0.13, 6.2, 8)), ironMat);
       shaft.position.y = 3.55;
-      shaft.castShadow = true;
+      shaft.castShadow = false;
 
       // Crossarm with ceramic insulators for overhead wires
       const xArm = new THREE.Mesh(track(new THREE.BoxGeometry(0.12, 0.12, 1.35)), ironMat);
@@ -923,7 +927,7 @@ export function buildHeroStreetKit(
       if (isPost) {
         const post = new THREE.Mesh(track(new THREE.BoxGeometry(0.26, 1.15, 0.26)), stoneCurbMat);
         post.position.set(fx, 0.58, run.z);
-        post.castShadow = true;
+        post.castShadow = false;
         group.add(post);
       } else {
         const picket = new THREE.Mesh(track(new THREE.BoxGeometry(0.036, 0.76, 0.036)), ironMat);
@@ -954,7 +958,18 @@ export function buildHeroStreetKit(
     life: 4.0 + (i % 3) * 0.65,
     drift: (rand() - 0.5) * 0.45,
   }));
+  heroSkipRoots.add(smokeMesh);
+  for (const d of physicalDoors) heroSkipRoots.add(d.pivot);
   group.add(smokeMesh);
+
+  // Merge purely decorative static Residency Boulevard meshes by shared material per 80m sector
+  const mergedHeroGeos = mergeStaticByMaterial(group, {
+    sectorSize: 80,
+    skipRoots: heroSkipRoots,
+    shadowRadiusThreshold: 1.25,
+    namePrefix: 'hero_static',
+  });
+  for (const mg of mergedHeroGeos) disposables.push(mg);
 
   const _m = new THREE.Matrix4();
   const _p = new THREE.Vector3();

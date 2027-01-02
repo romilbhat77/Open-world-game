@@ -275,9 +275,9 @@ export function buildRealHumanCrowd(
     getGroundY?: (x: number, z: number) => number,
     actorCullDistance?: number,
   ) => {
-    const npcCull = actorCullDistance ?? 165;
+    const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, actorCullDistance ?? WORLD_CONFIG.npcActiveRadius);
     // Frustum and distance culling for max performance (maintain 60fps & RAM < 800MB)
-    const cullDist = Math.max(WORLD_CONFIG.crowdCullDistance, npcCull * 1.4);
+    const cullDist = npcCull + 230;
     const dxCenter = Math.abs(playerX - centerX);
     if (dxCenter > cullDist) {
       group.visible = false;

@@ -955,7 +955,7 @@ export function buildIndiaStatesWorld(
     chunkMovingUnits.push(...eco.movingUnits);
 
     // Layers 5, 6 & 7: Natural/Geographical Features, State/National Institutions & Civic/Digital/Cultural Systems Plaza!
-    const macro = buildMacroWorldLayer(cx, st, track, textures, st.id === 'delhi', false);
+    const macro = buildMacroWorldLayer(cx, st, track, textures, false, false);
     cg.add(macro.group);
     boxes.push(...macro.boxes);
 

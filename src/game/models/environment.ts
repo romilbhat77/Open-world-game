@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GameTextures } from '../textures';
 import { CabinPlacement, IceZone, LakeZone, LightingMood, PropPlacement, SchoolPlacement } from '../levels';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 
 export interface WorldRefs {
   group: THREE.Group;
@@ -550,7 +551,7 @@ export function buildVillageProps(
 
     const pole = new THREE.Mesh(track(new THREE.CylinderGeometry(0.06, 0.08, 3.2, 8)), postMetalMat);
     pole.position.y = 1.82;
-    pole.castShadow = true;
+    pole.castShadow = false;
     lamp.add(pole);
 
     const lantern = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.24, 0)), lanternGlassMat);
@@ -731,6 +732,17 @@ export function buildVillageProps(
   const valley = new THREE.Mesh(valleyGeo, valleyMat);
   valley.receiveShadow = true;
   group.add(valley);
+
+  const envSkipRoots = new Set<THREE.Object3D>();
+  for (const b of bobbingBoats) envSkipRoots.add(b.group);
+  for (const w of waterMeshes) envSkipRoots.add(w);
+  const mergedEnvGeos = mergeStaticByMaterial(group, {
+    sectorSize: 100,
+    skipRoots: envSkipRoots,
+    shadowRadiusThreshold: 1.25,
+    namePrefix: 'env_static',
+  });
+  for (const mg of mergedEnvGeos) disposables.push(mg);
 
   return {
     group,

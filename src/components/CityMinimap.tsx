@@ -55,8 +55,8 @@ export function CityMinimap({
   let centerX = 0;
   let centerZ = 0;
   if (zoom === 'india') {
-    span = 32000;
-    centerX = 14600;
+    span = 4000;
+    centerX = 800;
     centerZ = 0;
   } else if (zoom === 'valley') {
     span = 2600;
@@ -249,38 +249,36 @@ export function CityMinimap({
                 </g>
               ))}
 
-            {/* Ocean strip & 20 Indian States + UTs markers when zoomed to India */}
+            {/* Jammu & Kashmir corridor markers when zoomed out */}
             {zoom === 'india' && (
               <>
-                <rect x={0} y={SIZE * 0.62} width={SIZE} height={SIZE * 0.38} fill="#0c4a6e" opacity={0.85} />
-                <text x={SIZE * 0.5} y={SIZE * 0.82} textAnchor="middle" fontSize="6.5" fill="#7dd3fc" fontWeight="bold">
-                  INDIAN OCEAN · SHIPS &amp; SUBS
-                </text>
-                {INDIAN_STATES.map((st, idx) => (
+                {INDIAN_STATES.map((st) => (
                   <g key={st.id}>
                     <title>{`${st.name} (${st.kind.toUpperCase()})`}</title>
                     <circle
                       cx={toSvgX(st.centerX)}
-                      cy={toSvgZ(idx % 2 === 0 ? -4200 : 4200)}
-                      r={st.kind === 'ut' ? 2.4 : 3.2}
+                      cy={toSvgZ(0)}
+                      r={3.4}
                       fill={st.mapColor}
                       stroke="#0f172a"
-                      strokeWidth={0.5}
+                      strokeWidth={0.6}
                     />
-                    {idx % 3 === 0 && (
-                      <text
-                        x={toSvgX(st.centerX)}
-                        y={toSvgZ(idx % 2 === 0 ? -4200 : 4200) - 6}
-                        textAnchor="middle"
-                        fontSize="6"
-                        fill="#f8fafc"
-                        fontWeight="bold"
-                      >
-                        {st.name.slice(0, 3).toUpperCase()}
-                      </text>
-                    )}
+                    <text
+                      x={toSvgX(st.centerX)}
+                      y={toSvgZ(0) - 6}
+                      textAnchor="middle"
+                      fontSize="6"
+                      fill="#f8fafc"
+                      fontWeight="bold"
+                    >
+                      SRINAGAR
+                    </text>
                   </g>
                 ))}
+                <circle cx={toSvgX(2000)} cy={toSvgZ(0)} r={3.2} fill="#f59e0b" stroke="#0f172a" strokeWidth={0.6} />
+                <text x={toSvgX(2000)} y={toSvgZ(0) - 6} textAnchor="middle" fontSize="6" fill="#f8fafc" fontWeight="bold">
+                  JAMMU
+                </text>
               </>
             )}
 

@@ -24,78 +24,16 @@ export type CulturalDressStyle =
 
 export type BuildingRoofStyle = 'chhatri_dome' | 'sloped_tile' | 'pagoda_ridge' | 'glass_crown';
 
-export function getRegionalHouseArchetype(state: IndianStateDef): RegionalHouseArchetype {
-  switch (state.id) {
-    case 'jk':
-    case 'ladakh':
-    case 'hp':
-    case 'uttarakhand':
-      return 'himalayan_chalet';
-    case 'rajasthan':
-    case 'gujarat':
-    case 'mp':
-    case 'daman_diu':
-      return 'rajasthan_haveli';
-    case 'punjab':
-    case 'haryana':
-    case 'chandigarh':
-    case 'delhi':
-    case 'up':
-    case 'bihar':
-      return 'punjab_bungalow';
-    case 'jharkhand':
-    case 'chhattisgarh':
-    case 'wb':
-      return 'deccan_courtyard';
-    default:
-      return 'coastal_villa';
-  }
+export function getRegionalHouseArchetype(_state: IndianStateDef): RegionalHouseArchetype {
+  return 'himalayan_chalet';
 }
 
-export function getCulturalDressStyle(state: IndianStateDef): CulturalDressStyle {
-  switch (state.id) {
-    case 'jk':
-      return 'pheran_cap';
-    case 'ladakh':
-    case 'hp':
-    case 'uttarakhand':
-      return 'himalayan_goncha';
-    case 'punjab':
-    case 'haryana':
-      return 'turban_kurta';
-    case 'rajasthan':
-    case 'gujarat':
-    case 'mp':
-    case 'daman_diu':
-      return 'rajasthan_pagri';
-    case 'goa':
-    case 'odisha':
-      return 'mundu_saree';
-    default:
-      return 'urban_ethnic';
-  }
+export function getCulturalDressStyle(_state: IndianStateDef): CulturalDressStyle {
+  return 'pheran_cap';
 }
 
-export function getBuildingRoofStyle(state: IndianStateDef): BuildingRoofStyle {
-  switch (state.id) {
-    case 'rajasthan':
-    case 'gujarat':
-    case 'up':
-    case 'delhi':
-    case 'mp':
-      return 'chhatri_dome';
-    case 'ladakh':
-      return 'pagoda_ridge';
-    case 'jk':
-    case 'hp':
-    case 'uttarakhand':
-    case 'goa':
-    case 'odisha':
-    case 'daman_diu':
-      return 'sloped_tile';
-    default:
-      return 'glass_crown';
-  }
+export function getBuildingRoofStyle(_state: IndianStateDef): BuildingRoofStyle {
+  return 'sloped_tile';
 }
 
 const plaqueTexCache = new Map<string, THREE.CanvasTexture>();

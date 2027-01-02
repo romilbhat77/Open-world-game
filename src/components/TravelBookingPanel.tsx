@@ -56,7 +56,7 @@ export function TravelBookingPanel({
   );
   const [mode, setMode] = useState<TravelMode>(initialMode);
   const [originStateId, setOriginStateId] = useState<StateId>((snap.stateId as StateId) || 'jk');
-  const [destStateId, setDestStateId] = useState<StateId>(snap.stateId === 'maharashtra' ? 'jk' : 'maharashtra');
+  const [destStateId, setDestStateId] = useState<StateId>('jk');
   const [slotIdx, setSlotIdx] = useState<number>(0);
   const [seatNumber, setSeatNumber] = useState<string>(() => getSeatsForMode(initialMode)[0]);
 

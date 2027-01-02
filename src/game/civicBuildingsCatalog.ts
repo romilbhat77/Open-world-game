@@ -922,8 +922,8 @@ export function getCivicSpecById(id: string): CivicBuildingSpec | undefined {
   return SPEC_BY_ID.get(id);
 }
 
-export function getCivicBuildingsForState(stateId: string): CivicBuildingSpec[] {
-  return CIVIC_BUILDING_CATALOG.filter((spec) => !spec.ladakhOnly || stateId === 'ladakh');
+export function getCivicBuildingsForState(_stateId: string): CivicBuildingSpec[] {
+  return CIVIC_BUILDING_CATALOG.filter((spec) => !spec.ladakhOnly);
 }
 
 export function getCivicOpenStatus(

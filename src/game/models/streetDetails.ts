@@ -6,6 +6,7 @@ import {
   createPuddleMaterial,
   ShaderUniformHandles,
 } from '../rendering/shaders';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 
 export interface StreetLifeSystem {
   group: THREE.Group;
@@ -945,6 +946,13 @@ export function buildStreetDetailsSystem(
   };
 
   const dynamicStreetSet = new Set<THREE.Object3D>([mistMesh, printMesh, exhaustMesh]);
+  const mergedStreetGeos = mergeStaticByMaterial(group, {
+    sectorSize: 120,
+    skipRoots: dynamicStreetSet,
+    shadowRadiusThreshold: 1.25,
+    namePrefix: 'street_static',
+  });
+  for (const mg of mergedStreetGeos) disposables.push(mg);
   group.traverse((obj) => {
     if (dynamicStreetSet.has(obj)) return;
     if ((obj as THREE.Mesh).isMesh) {

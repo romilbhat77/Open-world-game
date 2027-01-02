@@ -75,7 +75,7 @@ export const PLAY_STORE_CATALOG: StoreAppEntry[] = [
   { id: 'weather', name: 'Weather Pro', hindiName: 'मौसम प्रो', category: 'Info', sizeMb: '11 MB', rating: '4.6', desc: 'Real live temperatures across 8 Indian cities', bg: '#0284c7', icon: '⛅' },
   { id: 'wiki', name: 'Wikipedia', hindiName: 'विकिपीडिया', category: 'Info', sizeMb: '9 MB', rating: '4.7', desc: 'Live encyclopedia search for places & facts', bg: '#475569', icon: 'W' },
   { id: 'chalo', name: 'Chalo', hindiName: 'चलो कैब', category: 'Travel', sizeMb: '24 MB', rating: '4.4', desc: 'Book local taxi, bus, matador & bike', bg: '#0284c7', icon: '🚕', core: true },
-  { id: 'sawari', name: 'Sawari', hindiName: 'सवारी बस', category: 'Travel', sizeMb: '22 MB', rating: '4.5', desc: 'Big AC interstate bus to all 20 States & UTs', bg: '#d97706', icon: '🚌', core: true },
+  { id: 'sawari', name: 'Sawari', hindiName: 'सवारी बस', category: 'Travel', sizeMb: '22 MB', rating: '4.5', desc: 'Big AC coach across Srinagar, Gulmarg & Jammu', bg: '#d97706', icon: '🚌', core: true },
   { id: 'flights', name: 'Flights', hindiName: 'हवाई जहाज़', category: 'Travel', sizeMb: '28 MB', rating: '4.7', desc: 'Fastest aeroplanes across every Indian hub', bg: '#0ea5e9', icon: '✈', core: true },
   { id: 'ai', name: 'Life AI', hindiName: 'एआई गाइड', category: 'Info', sizeMb: '16 MB', rating: '4.8', desc: 'Real-life advisor for what to do next', bg: '#7c3aed', icon: '✦', core: true },
   { id: 'translator', name: 'Translator', hindiName: 'अनुवादक', category: 'Info', sizeMb: '15 MB', rating: '4.8', desc: 'Translate & speak 15 Indian regional languages', bg: '#0891b2', icon: 'अA', core: true },
