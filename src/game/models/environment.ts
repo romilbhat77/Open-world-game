@@ -521,11 +521,7 @@ export function buildVillageProps(
     kSnow.position.y = 3.82;
     kiosk.add(kSnow);
 
-    const kioskLight = new THREE.PointLight(0xffb55a, 3.2, 14, 1.6);
-    kioskLight.position.set(0, 2.2, 0);
-    kiosk.add(kioskLight);
-    lanternLights.push(kioskLight);
-
+    // Use emissive glow instead of a per-kiosk PointLight to keep WebGL active light count constant
     kiosk.position.set(hasKiosk.x, 0, hasKiosk.z);
     group.add(kiosk);
   }
@@ -567,13 +563,7 @@ export function buildVillageProps(
     pool.position.y = 0.04;
     lamp.add(pool);
 
-    if (i < 4) {
-      const pl = new THREE.PointLight(0xffb55a, mood.lanternIntensity * 1.4, 13, 1.8);
-      pl.position.set(0, 3.2, 0);
-      lamp.add(pl);
-      lanternLights.push(pl);
-    }
-
+    // Keep active light count 100% constant: streetlamps use emissive lantern glass + additive halo pool
     lamp.position.set(lp.x, 0, lp.z);
     group.add(lamp);
   }

@@ -418,7 +418,6 @@ export class WorldItemSystem {
   private readonly scene: THREE.Scene;
   private nextId = 1;
   private heldItem: WorldItemInstance | null = null;
-  private flashlightBeam: THREE.SpotLight | null = null;
   private flashlightBeamOn = false;
 
   constructor(scene: THREE.Scene) {
@@ -437,9 +436,6 @@ export class WorldItemSystem {
   public toggleToolFlashlight(): boolean {
     if (this.heldItem?.templateId !== 'flashlight') return false;
     this.flashlightBeamOn = !this.flashlightBeamOn;
-    if (this.flashlightBeam) {
-      this.flashlightBeam.intensity = this.flashlightBeamOn ? 8.0 : 0;
-    }
     return true;
   }
 
@@ -547,19 +543,8 @@ export class WorldItemSystem {
     this.heldItem = item;
 
     if (item.templateId === 'flashlight') {
-      if (!this.flashlightBeam) {
-        this.flashlightBeam = new THREE.SpotLight(0xfff4d2, 0, 32, Math.PI * 0.22, 0.45, 1.3);
-        const target = new THREE.Object3D();
-        target.position.set(0, 0, 5);
-        this.flashlightBeam.target = target;
-        item.mesh.add(this.flashlightBeam, target);
-      } else {
-        item.mesh.add(this.flashlightBeam, this.flashlightBeam.target);
-      }
-      this.flashlightBeam.position.set(0, 0, 0.23);
-      this.flashlightBeam.target.position.set(0, 0, 5);
+      // Engine keeps a permanent SpotLight in the scene and modulates intensity only
       this.flashlightBeamOn = true;
-      this.flashlightBeam.intensity = 8.0;
     }
   }
 
@@ -577,11 +562,8 @@ export class WorldItemSystem {
     const item = this.heldItem;
     if (!item) return null;
 
-    if (item.templateId === 'flashlight' && this.flashlightBeam) {
+    if (item.templateId === 'flashlight') {
       this.flashlightBeamOn = false;
-      this.flashlightBeam.intensity = 0;
-      this.flashlightBeam.parent?.remove(this.flashlightBeam);
-      this.flashlightBeam.target.parent?.remove(this.flashlightBeam.target);
     }
 
     item.mesh.parent?.remove(item.mesh);

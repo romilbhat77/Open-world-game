@@ -56,7 +56,7 @@ export function computeRenderDistanceTiers(baseDistance: number): RenderDistance
   const tier1TerrainLandmark = Math.round(base * 1.3);
   const tier2Building = base;
   const tier3DynamicActor = Math.round(base * 0.5);
-  const tier4SmallClutter = Math.round(base * 0.22);
+  const tier4SmallClutter = Math.min(50, Math.round(base * 0.22));
   const fogNear = Math.round(base * 0.48);
   const fogFar = base;
   const cameraFar = Math.round(base * 1.15);

@@ -10,7 +10,7 @@ export interface PlowTruckRig {
   bucketSnowMound: THREE.Mesh;
   heatedEdgeMat: THREE.MeshStandardMaterial;
   beaconGroup: THREE.Group;
-  beaconLight: THREE.PointLight;
+  beaconLight?: THREE.PointLight;
   headlightGlowLeft: THREE.Mesh;
   headlightGlowRight: THREE.Mesh;
   exhaustStacksGroup: THREE.Group;
@@ -360,9 +360,7 @@ export function createPlowTruck(textures: GameTextures): PlowTruckRig {
   const beaconDome = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.13, 0.22, 12)), beaconMat);
   beaconDome.position.y = 0.14;
   beaconGroup.add(beaconDome);
-  const beaconLight = new THREE.PointLight(0xffaa38, 1.8, 10, 1.7);
-  beaconLight.position.set(0.18, 0.28, 0.18);
-  beaconGroup.add(beaconLight);
+  // Spinning amber rooftop beacon (emissive dome avoids extra dynamic PointLight shader cost)
   bodyPivot.add(beaconGroup);
 
   // Oversized rear tractor wheels + smaller steerable front wheels (both flush at y = 0!)
@@ -524,7 +522,6 @@ export function createPlowTruck(textures: GameTextures): PlowTruckRig {
     bucketSnowMound,
     heatedEdgeMat,
     beaconGroup,
-    beaconLight,
     headlightGlowLeft,
     headlightGlowRight,
     exhaustStacksGroup,

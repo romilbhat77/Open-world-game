@@ -471,15 +471,13 @@ export function buildHeroStreetKit(
   applySnowPbrShader(snowMat, shaderRegistry);
 
   const winGlassMat = track(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0x5c7c94,
       emissive: 0xffb347,
       emissiveIntensity: 0.38,
-      roughness: 0.12,
-      metalness: 0.1,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      envMapIntensity: 1.25,
+      roughness: 0.16,
+      metalness: 0.15,
+      envMapIntensity: 0.9,
     }),
   );
   applyNightWindowShader(winGlassMat, shaderRegistry);

@@ -129,19 +129,37 @@ let worldBounds = { minX: -1200, maxX: 55000, minZ: -1180, maxZ: 1400 };
 let activeVehicleIdx = -1;
 let playerGrounded = true;
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function safeQuat(qx: number, qy: number, qz: number, qw: number): { x: number; y: number; z: number; w: number } {
+  const x = finiteOr(qx, 0);
+  const y = finiteOr(qy, 0);
+  const z = finiteOr(qz, 0);
+  const w = finiteOr(qw, 1);
+  const len = Math.hypot(x, y, z, w);
+  if (!Number.isFinite(len) || len < 1e-5) {
+    return { x: 0, y: 0, z: 0, w: 1 };
+  }
+  const inv = 1 / len;
+  return { x: x * inv, y: y * inv, z: z * inv, w: w * inv };
+}
+
 function eulerYToQuat(yaw: number, pitch = 0, roll = 0): [number, number, number, number] {
-  const cy = Math.cos(yaw * 0.5);
-  const sy = Math.sin(yaw * 0.5);
-  const cp = Math.cos(pitch * 0.5);
-  const sp = Math.sin(pitch * 0.5);
-  const cr = Math.cos(roll * 0.5);
-  const sr = Math.sin(roll * 0.5);
-  return [
+  const cy = Math.cos(finiteOr(yaw, 0) * 0.5);
+  const sy = Math.sin(finiteOr(yaw, 0) * 0.5);
+  const cp = Math.cos(finiteOr(pitch, 0) * 0.5);
+  const sp = Math.sin(finiteOr(pitch, 0) * 0.5);
+  const cr = Math.cos(finiteOr(roll, 0) * 0.5);
+  const sr = Math.sin(finiteOr(roll, 0) * 0.5);
+  const q = safeQuat(
     sr * cp * cy - cr * sp * sy,
     cr * sp * cy + sr * cp * sy,
     cr * cp * sy - sr * sp * cy,
     cr * cp * cy + sr * sp * sy,
-  ];
+  );
+  return [q.x, q.y, q.z, q.w];
 }
 
 function getRequiredFloatCount(): number {
@@ -246,12 +264,18 @@ function syncVehiclesList(list: WorkerVehicleInit[]): void {
 
   for (let i = 0; i < list.length; i++) {
     const v = list[i];
-    const halfH = Math.max(0.5, v.height * 0.5);
+    const vx = finiteOr(v.x, 0);
+    const vy = Math.max(-50, Math.min(500, finiteOr(v.y, 0)));
+    const vz = finiteOr(v.z, 0);
+    const vyaw = finiteOr(v.yaw, 0);
+    const halfH = Math.max(0.5, finiteOr(v.height, 1.6) * 0.5);
+    const halfW = Math.max(0.35, finiteOr(v.halfW, 1.0));
+    const halfD = Math.max(0.6, finiteOr(v.halfD, 2.2));
     const body = world.createRigidBody(
-      RAPIER.RigidBodyDesc.kinematicVelocityBased().setTranslation(v.x, v.y + halfH, v.z),
+      RAPIER.RigidBodyDesc.kinematicVelocityBased().setTranslation(vx, vy + halfH, vz),
     );
     const col = world.createCollider(
-      RAPIER.ColliderDesc.cuboid(Math.max(0.35, v.halfW), halfH, Math.max(0.6, v.halfD))
+      RAPIER.ColliderDesc.cuboid(halfW, halfH, halfD)
         .setFriction(0.85)
         .setRestitution(0.15),
       body,
@@ -261,13 +285,13 @@ function syncVehiclesList(list: WorkerVehicleInit[]): void {
       kind: v.kind,
       body,
       collider: col,
-      dynamics: createVehicleDynamicsState(v.x, v.z, v.yaw, v.kind),
-      x: v.x,
-      y: v.y,
-      z: v.z,
-      yaw: v.yaw,
+      dynamics: createVehicleDynamicsState(vx, vz, vyaw, v.kind),
+      x: vx,
+      y: vy,
+      z: vz,
+      yaw: vyaw,
       wheelSpin: 0,
-      wheelRadius: Math.max(0.22, v.wheelRadius),
+      wheelRadius: Math.max(0.22, finiteOr(v.wheelRadius, 0.36)),
       halfH,
       throttle: 0,
       steer: 0,
@@ -316,42 +340,48 @@ function fixedStep(): void {
       const out = stepVehicleDynamics(
         v.dynamics,
         v.kind,
-        v.throttle,
-        v.steer,
+        finiteOr(v.throttle, 0),
+        finiteOr(v.steer, 0),
         v.boosting,
-        v.altitudeM,
-        v.surfaceGrip,
+        finiteOr(v.altitudeM, 1585),
+        finiteOr(v.surfaceGrip, 0.92),
         FIXED_DT,
-        v.damageRatio,
+        finiteOr(v.damageRatio, 0),
       );
-      v.yaw += out.yawDelta;
+      const fwdSpd = finiteOr(out.forwardSpeed, 0);
+      const latSpd = finiteOr(out.lateralSpeed, 0);
+      const yawDelta = finiteOr(out.yawDelta, 0);
+      v.yaw = finiteOr(v.yaw + yawDelta, 0);
       const sinY = Math.sin(v.yaw);
       const cosY = Math.cos(v.yaw);
-      const vx = sinY * out.forwardSpeed + cosY * out.lateralSpeed;
-      const vz = cosY * out.forwardSpeed - sinY * out.lateralSpeed;
-      const nx = Math.max(worldBounds.minX + 4, Math.min(worldBounds.maxX - 4, v.x + vx * FIXED_DT));
-      const nz = Math.max(worldBounds.minZ + 4, Math.min(worldBounds.maxZ - 4, v.z + vz * FIXED_DT));
+      const vx = finiteOr(sinY * fwdSpd + cosY * latSpd, 0);
+      const vz = finiteOr(cosY * fwdSpd - sinY * latSpd, 0);
+      const nx = Math.max(worldBounds.minX + 4, Math.min(worldBounds.maxX - 4, finiteOr(v.x + vx * FIXED_DT, v.x)));
+      const nz = Math.max(worldBounds.minZ + 4, Math.min(worldBounds.maxZ - 4, finiteOr(v.z + vz * FIXED_DT, v.z)));
       const resolved = avoidObstacle2D(nx, nz, 1.35);
       if (resolved.hit) {
-        v.dynamics.vzLocal *= 0.45;
+        v.dynamics.vzLocal = finiteOr(v.dynamics.vzLocal * 0.45, 0);
       }
-      v.x = resolved.x;
-      v.z = resolved.z;
+      v.x = finiteOr(resolved.x, 0);
+      v.z = finiteOr(resolved.z, 0);
+      v.y = finiteOr(v.y, 0);
 
-      // Ground height raycast via Rapier3D
-      const ray = new RAPIER.Ray({ x: v.x, y: v.y + v.halfH + 1.5, z: v.z }, { x: 0, y: -1, z: 0 });
+      // Ground height raycast via Rapier3D (strictly finite inputs)
+      const rayY = finiteOr(v.y + v.halfH + 1.5, 2.0);
+      const ray = new RAPIER.Ray({ x: v.x, y: rayY, z: v.z }, { x: 0, y: -1, z: 0 });
       const hit = world.castRay(ray, 6.0, true, undefined, undefined, v.collider);
-      if (hit) {
-        const groundY = v.y + v.halfH + 1.5 - hit.timeOfImpact;
-        v.y += (groundY - v.y) * 0.4;
+      if (hit && Number.isFinite(hit.timeOfImpact)) {
+        const groundY = rayY - hit.timeOfImpact;
+        v.y = Math.max(-20, Math.min(500, finiteOr(v.y + (groundY - v.y) * 0.4, 0)));
       } else {
-        v.y = Math.max(0, v.y - 9.81 * FIXED_DT * FIXED_DT);
+        v.y = Math.max(0, finiteOr(v.y - 9.81 * FIXED_DT * FIXED_DT, 0));
       }
 
-      v.wheelSpin += (out.forwardSpeed / v.wheelRadius) * FIXED_DT;
+      v.wheelSpin = finiteOr(v.wheelSpin + (fwdSpd / Math.max(0.22, v.wheelRadius)) * FIXED_DT, 0);
       const [qx, qy, qz, qw] = eulerYToQuat(v.yaw, v.dynamics.pitchRad, v.dynamics.rollRad);
-      v.body.setNextKinematicTranslation({ x: v.x, y: v.y + v.halfH, z: v.z });
-      v.body.setNextKinematicRotation({ x: qx, y: qy, z: qz, w: qw });
+      const bodyY = finiteOr(v.y + v.halfH, v.halfH);
+      v.body.setNextKinematicTranslation({ x: v.x, y: bodyY, z: v.z });
+      v.body.setNextKinematicRotation(safeQuat(qx, qy, qz, qw));
     }
   }
 
@@ -382,12 +412,17 @@ function fixedStep(): void {
   // 3) Advance Rapier Wasm rigid-body world
   world.step();
 
-  // Ground probe for player capsule
+  // Ground probe for player capsule (strictly finite inputs)
   if (playerBody && playerCollider) {
     const pPos = playerBody.translation();
-    const ray = new RAPIER.Ray({ x: pPos.x, y: pPos.y + 0.5, z: pPos.z }, { x: 0, y: -1, z: 0 });
-    const hit = world.castRay(ray, 2.2, true, undefined, undefined, playerCollider);
-    playerGrounded = hit !== null && hit.timeOfImpact <= 1.55;
+    if (Number.isFinite(pPos.x) && Number.isFinite(pPos.y) && Number.isFinite(pPos.z)) {
+      const ray = new RAPIER.Ray({ x: pPos.x, y: pPos.y + 0.5, z: pPos.z }, { x: 0, y: -1, z: 0 });
+      const hit = world.castRay(ray, 2.2, true, undefined, undefined, playerCollider);
+      playerGrounded = hit !== null && Number.isFinite(hit.timeOfImpact) && hit.timeOfImpact <= 1.55;
+    } else {
+      playerBody.setNextKinematicTranslation({ x: -18, y: 0.9, z: 4.5 });
+      playerGrounded = true;
+    }
   }
 
   stepCount++;
@@ -478,25 +513,33 @@ self.onmessage = (ev: MessageEvent<InboundMessage>) => {
       break;
     case 'stepInput':
       if (playerBody) {
-        playerBody.setNextKinematicTranslation({ x: msg.playerX, y: msg.playerY + 0.86, z: msg.playerZ });
+        const px = finiteOr(msg.playerX, -18);
+        const py = Math.max(-20, Math.min(500, finiteOr(msg.playerY, 0)));
+        const pz = finiteOr(msg.playerZ, 4.5);
+        playerBody.setNextKinematicTranslation({ x: px, y: py + 0.86, z: pz });
       }
       activeVehicleIdx = msg.activeVehicleIndex;
       if (activeVehicleIdx >= 0 && activeVehicleIdx < vehicles.length) {
         const v = vehicles[activeVehicleIdx];
-        v.throttle = msg.throttle;
-        v.steer = msg.steer;
-        v.boosting = msg.boosting;
-        v.altitudeM = msg.altitudeM;
-        v.surfaceGrip = msg.surfaceGrip;
-        v.damageRatio = msg.damageRatio;
-        if (msg.vehicleSyncX !== undefined && msg.vehicleSyncZ !== undefined) {
+        v.throttle = finiteOr(msg.throttle, 0);
+        v.steer = finiteOr(msg.steer, 0);
+        v.boosting = Boolean(msg.boosting);
+        v.altitudeM = finiteOr(msg.altitudeM, 1585);
+        v.surfaceGrip = Math.max(0.1, Math.min(2.0, finiteOr(msg.surfaceGrip, 0.92)));
+        v.damageRatio = Math.max(0, Math.min(1, finiteOr(msg.damageRatio, 0)));
+        if (
+          msg.vehicleSyncX !== undefined &&
+          msg.vehicleSyncZ !== undefined &&
+          Number.isFinite(msg.vehicleSyncX) &&
+          Number.isFinite(msg.vehicleSyncZ)
+        ) {
           // Keep worker drift-corrected against authoritative gameplay events (teleports, ramps, collisions)
           if (Math.hypot(msg.vehicleSyncX - v.x, msg.vehicleSyncZ - v.z) > 3.5) {
             v.x = msg.vehicleSyncX;
-            v.y = msg.vehicleSyncY ?? v.y;
+            v.y = finiteOr(msg.vehicleSyncY ?? v.y, v.y);
             v.z = msg.vehicleSyncZ;
-            v.yaw = msg.vehicleSyncYaw ?? v.yaw;
-            v.dynamics.vzLocal = msg.vehicleSyncSpeed ?? v.dynamics.vzLocal;
+            v.yaw = finiteOr(msg.vehicleSyncYaw ?? v.yaw, v.yaw);
+            v.dynamics.vzLocal = finiteOr(msg.vehicleSyncSpeed ?? v.dynamics.vzLocal, 0);
           }
         }
       }

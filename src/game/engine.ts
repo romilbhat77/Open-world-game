@@ -1767,8 +1767,8 @@ export class SnowplowGameEngine {
       this.innerWatchedAccumMs += chunkElapsed;
       this.updateRescueSequence(dt);
     }
-    // Phone Flashlight spotlight tracking player forward view
-    if (this.flashlightOn && !this.computerOpen) {
+    // Phone / handheld Flashlight spotlight tracking player forward view (modulate intensity only — never toggle visible!)
+    if ((this.flashlightOn || this.worldItemSys.isToolFlashlightOn()) && !this.computerOpen) {
       const fYaw = this.playerMode === 'on_foot' ? this.footYaw : (this.activeVehicle?.yaw ?? 0);
       const fx = Math.sin(fYaw);
       const fz = Math.cos(fYaw);
@@ -6136,7 +6136,10 @@ export class SnowplowGameEngine {
     this.spatialChunks.setRenderDistance(this.renderTiers.tier2Building);
     this.spatialChunks.update(this.layout.spawn.x, this.layout.spawn.z, this.renderTiers.tier4SmallClutter, true);
 
-    // Async time-sliced per-chunk BufferGeometry merging (yields 12ms every ~15ms so Chrome UI never hangs)
+    // Synchronously merge ONLY spawn-area Residency Road chunks so first frame starts < 220 draw calls
+    this.spatialChunks.mergeActiveChunksSync(this.layout.spawn.x, this.layout.spawn.z, skipChunkRoots);
+
+    // Async time-sliced chunk meshing for remaining offscreen chunks (yields 12ms every ~15ms so Chrome UI never hangs)
     const runId = ++this.chunkMergeRunId;
     void this.spatialChunks
       .mergeChunksTimeSliced(
@@ -6560,6 +6563,14 @@ export class SnowplowGameEngine {
     this.popupPendingCoins = 0;
 
     this.attachCsmToSceneObjects();
+    // Pre-compile all active scene shaders BEFORE dismissing title overlay so nothing compiles mid-stride
+    if (!this.isSoftwareGl && !this.isWebGpu) {
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Fallback lazily compiles shaders per frame on unusual drivers
+      }
+    }
     if (startPlaying) this.phase = 'playing';
     this.emitSnapshot();
   }
@@ -10166,15 +10177,31 @@ export class SnowplowGameEngine {
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
+    console.warn('[WebGL] Context lost — pausing render loop until restored.');
     this.contextLost = true;
+    this.keys.clear();
+    this.isDraggingCam = false;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
     this.webglError = 'Graphics context paused — restoring scene.';
     this.emitSnapshot();
   };
 
   private handleContextRestored = (): void => {
+    console.info('[WebGL] Context restored — recompiling shaders and resuming.');
     this.contextLost = false;
     this.webglError = null;
+    this.lastFrameTime = performance.now();
+    this.renderer.shadowMap.needsUpdate = true;
+    if (!this.isSoftwareGl && !this.isWebGpu) {
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // ignore driver quirks
+      }
+    }
     this.emitSnapshot();
+    this.scheduleNextFrame();
   };
 
   public dispose(): void {

@@ -229,6 +229,23 @@ export class SpatialChunkGrid {
   }
 
   /**
+   * Synchronously merges only the visible spawn-area chunks immediately so the first frame
+   * renders with batched draw calls (< 220) before offscreen chunks merge asynchronously.
+   */
+  public mergeActiveChunksSync(playerX: number, playerZ: number, skipRoots: Set<THREE.Object3D>): void {
+    const maxReach = this.activeRadiusMeters + this.chunkSize * 0.5;
+    const maxReachSq = maxReach * maxReach;
+    for (const [key, cell] of this.chunks) {
+      if (cell.merged) continue;
+      const dx = cell.centerX - playerX;
+      const dz = cell.centerZ - playerZ;
+      if (dx * dx + dz * dz <= maxReachSq) {
+        this.mergeSingleChunk(key, cell, skipRoots);
+      }
+    }
+  }
+
+  /**
    * Async time-sliced chunk meshing: merges static decorative geometry inside every
    * 96m x 96m chunk while yielding to the browser every ~15ms so Chrome UI never locks up.
    */

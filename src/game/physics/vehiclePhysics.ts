@@ -60,12 +60,16 @@ export interface VehicleDynamicsState {
 
 const GRAVITY = 9.81;
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
 /**
  * International Standard Atmosphere approximation for barometric air density ρ(altitude).
  * Sea level = 1.225 kg/m³; Srinagar (~1,585 m) ≈ 1.049 kg/m³; Gulmarg (~2,650 m) ≈ 0.94 kg/m³.
  */
 export function getAirDensityAtAltitude(altitudeM: number): number {
-  const h = Math.max(0, Math.min(11000, altitudeM));
+  const h = Math.max(0, Math.min(11000, finiteOr(altitudeM, 0)));
   const tempK = 288.15 - 0.0065 * h;
   return 1.225 * Math.pow(tempK / 288.15, 4.256);
 }
@@ -79,10 +83,14 @@ export function pacejkaLateralForce(
   spec: VehiclePhysicsSpec,
   surfaceGrip = 1.0,
 ): number {
-  const D = Math.max(0, normalLoadN) * spec.muPeak * surfaceGrip;
-  const ba = spec.pacejkaB * slipAngleRad;
+  const safeSlip = finiteOr(slipAngleRad, 0);
+  const safeLoad = Math.max(0, finiteOr(normalLoadN, 0));
+  const safeGrip = Math.max(0.05, Math.min(2.0, finiteOr(surfaceGrip, 1.0)));
+  const D = safeLoad * spec.muPeak * safeGrip;
+  const ba = spec.pacejkaB * safeSlip;
   const inner = ba - spec.pacejkaE * (ba - Math.atan(ba));
-  return D * Math.sin(spec.pacejkaC * Math.atan(inner));
+  const fy = D * Math.sin(spec.pacejkaC * Math.atan(inner));
+  return finiteOr(fy, 0);
 }
 
 const DEFAULT_SPEC: VehiclePhysicsSpec = {
@@ -337,14 +345,21 @@ export function stepVehicleDynamics(
   dt: number,
   damageRatio = 0,
 ): { forwardSpeed: number; lateralSpeed: number; yawDelta: number; steerRad: number } {
+  const safeDt = Math.max(0.0001, Math.min(0.05, finiteOr(dt, 1 / 60)));
+  const safeThrottle = Math.max(-1, Math.min(1, finiteOr(throttle, 0)));
+  const safeSteer = Math.max(-1, Math.min(1, finiteOr(steerInput, 0)));
+  const safeGrip = Math.max(0.1, Math.min(2.0, finiteOr(surfaceGrip, 1.0)));
   const spec = getVehiclePhysicsSpec(kind);
   const rho = getAirDensityAtAltitude(altitudeM);
   state.airDensityKgM3 = rho;
-  const dmg = Math.max(0, Math.min(1, damageRatio));
+  const dmg = Math.max(0, Math.min(1, finiteOr(damageRatio, 0)));
   const torqueHealth = dmg >= 0.99 ? 0 : 1 - dmg * 0.62;
   const topSpeedHealth = 1 - dmg * 0.58;
   const steerHealth = 1 - dmg * 0.32;
 
+  if (!Number.isFinite(state.vzLocal)) state.vzLocal = 0;
+  if (!Number.isFinite(state.vxLocal)) state.vxLocal = 0;
+  if (!Number.isFinite(state.yawRate)) state.yawRate = 0;
   const v = state.vzLocal;
   const absV = Math.abs(v);
   const speedSq = v * v;
@@ -488,11 +503,27 @@ export function stepVehicleDynamics(
   const targetTemp = 88 + Math.min(18, (kmh / 180) * 14 + (boosting ? 5 : 0)) + dmg * 22;
   state.tempC += (targetTemp - state.tempC) * Math.min(1, dt * 0.15);
 
+  // Replace local variables with sanitized versions for the rest of the step
+  dt = safeDt;
+  throttle = safeThrottle;
+  steerInput = safeSteer;
+  surfaceGrip = safeGrip;
+  if (!Number.isFinite(state.vzLocal)) state.vzLocal = 0;
+  if (!Number.isFinite(state.vxLocal)) state.vxLocal = 0;
+  if (!Number.isFinite(state.yawRate)) state.yawRate = 0;
+  if (!Number.isFinite(state.pitchRad)) state.pitchRad = 0;
+  if (!Number.isFinite(state.rollRad)) state.rollRad = 0;
+  if (!Number.isFinite(state.heaveM)) state.heaveM = 0;
+  for (let i = 0; i < 4; i++) {
+    if (!Number.isFinite(state.wheelCompression[i])) state.wheelCompression[i] = 0;
+    if (!Number.isFinite(state.wheelCompressionVel[i])) state.wheelCompressionVel[i] = 0;
+  }
+
   return {
-    forwardSpeed: state.vzLocal,
-    lateralSpeed: state.vxLocal,
-    yawDelta: state.yawRate * dt,
-    steerRad,
+    forwardSpeed: finiteOr(state.vzLocal, 0),
+    lateralSpeed: finiteOr(state.vxLocal, 0),
+    yawDelta: finiteOr(state.yawRate * dt, 0),
+    steerRad: finiteOr(steerRad, 0),
   };
 }
 

@@ -548,6 +548,8 @@ export function buildStreetDetailsSystem(
   // Colorful street posters pinned along utility poles / kiosk walls
   const posterTexA = track(makePosterTexture('#dc2626', '#7f1d1d', 'MUSIC'));
   const posterTexB = track(makePosterTexture('#2563eb', '#1e3a8a', 'FEST'));
+  const posterMatA = track(new THREE.MeshStandardMaterial({ map: posterTexA, roughness: 0.82, side: THREE.DoubleSide }));
+  const posterMatB = track(new THREE.MeshStandardMaterial({ map: posterTexB, roughness: 0.82, side: THREE.DoubleSide }));
   const posterGeo = track(new THREE.PlaneGeometry(0.55, 0.82));
   for (let i = 0; i < poleXCoords.length; i += 2) {
     const px = poleXCoords[i];
@@ -555,7 +557,7 @@ export function buildStreetDetailsSystem(
     const side = i % 4 === 0 ? -1 : 1;
     const pMesh = new THREE.Mesh(
       posterGeo,
-      track(new THREE.MeshStandardMaterial({ map: i % 4 === 0 ? posterTexA : posterTexB, roughness: 0.82, side: THREE.DoubleSide })),
+      i % 4 === 0 ? posterMatA : posterMatB,
     );
     pMesh.position.set(px, 1.85, side * 11.24);
     pMesh.rotation.y = side === 1 ? Math.PI : 0;

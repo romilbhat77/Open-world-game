@@ -157,6 +157,177 @@ class ModelAssetCacheManager {
   >();
 
   private tintedMaterialCache = new Map<string, THREE.Material>();
+  private downscaledTextureCache = new Map<string, THREE.Texture>();
+  private static readonly MAX_GLB_TEX_SIZE = 512;
+
+  private downscaleTextureToMax512(tex: THREE.Texture | null | undefined): THREE.Texture | null {
+    if (!tex) return null;
+    const cached = this.downscaledTextureCache.get(tex.uuid);
+    if (cached) return cached;
+
+    const img = tex.image as (ImageBitmap | HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | undefined);
+    if (!img || typeof document === 'undefined') {
+      tex.anisotropy = 1;
+      return tex;
+    }
+
+    const w = Number((img as { width?: number }).width) || 0;
+    const h = Number((img as { height?: number }).height) || 0;
+    const maxDim = ModelAssetCacheManager.MAX_GLB_TEX_SIZE;
+
+    if (w <= 0 || h <= 0) {
+      tex.anisotropy = 1;
+      return tex;
+    }
+    if (w <= maxDim && h <= maxDim) {
+      tex.anisotropy = 1;
+      this.downscaledTextureCache.set(tex.uuid, tex);
+      return tex;
+    }
+
+    const scale = maxDim / Math.max(w, h);
+    const nw = Math.max(1, Math.round(w * scale));
+    const nh = Math.max(1, Math.round(h * scale));
+
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = nw;
+      canvas.height = nh;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        tex.anisotropy = 1;
+        return tex;
+      }
+      ctx.drawImage(img as CanvasImageSource, 0, 0, nw, nh);
+
+      const small = new THREE.CanvasTexture(canvas);
+      small.colorSpace = tex.colorSpace;
+      small.wrapS = tex.wrapS;
+      small.wrapT = tex.wrapT;
+      small.flipY = tex.flipY;
+      small.repeat.copy(tex.repeat);
+      small.offset.copy(tex.offset);
+      small.center.copy(tex.center);
+      small.rotation = tex.rotation;
+      small.anisotropy = 1;
+      small.generateMipmaps = true;
+      small.minFilter = THREE.LinearMipmapLinearFilter;
+      small.magFilter = THREE.LinearFilter;
+      small.needsUpdate = true;
+
+      this.downscaledTextureCache.set(tex.uuid, small);
+      // Dispose the oversized 2K/4K source texture immediately
+      try {
+        tex.dispose();
+        if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) {
+          img.close();
+        }
+      } catch {
+        // ignore disposal errors on shared browser bitmaps
+      }
+      return small;
+    } catch {
+      tex.anisotropy = 1;
+      return tex;
+    }
+  }
+
+  private downgradeMaterial(rawMat: THREE.Material): THREE.MeshStandardMaterial {
+    const src = rawMat as THREE.MeshPhysicalMaterial;
+    const isPhys = Boolean((rawMat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial);
+    const isStd = Boolean((rawMat as THREE.MeshStandardMaterial).isMeshStandardMaterial);
+
+    const safeMap = this.downscaleTextureToMax512(src.map ?? null);
+    const std = new THREE.MeshStandardMaterial({
+      name: src.name,
+      color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+      map: safeMap,
+      roughness: isStd || isPhys ? (Number.isFinite(src.roughness) ? Math.max(0.35, src.roughness) : 0.7) : 0.7,
+      metalness: isStd || isPhys ? (Number.isFinite(src.metalness) ? Math.min(0.85, src.metalness) : 0.1) : 0.05,
+      transparent: Boolean(src.transparent),
+      opacity: Number.isFinite(src.opacity) ? src.opacity : 1.0,
+      side: src.side ?? THREE.FrontSide,
+      alphaTest: src.alphaTest ?? 0,
+      vertexColors: Boolean(src.vertexColors),
+      envMapIntensity: Math.min(0.9, Number.isFinite(src.envMapIntensity) ? src.envMapIntensity : 0.75),
+      depthWrite: src.depthWrite ?? true,
+    });
+    if (src.emissive && src.emissiveIntensity > 0) {
+      std.emissive.copy(src.emissive);
+      std.emissiveIntensity = Math.min(2.0, src.emissiveIntensity);
+    }
+
+    // Dispose heavy stripped PBR maps (4K normal/ao/roughness/metalness/clearcoat/transmission/sheen)
+    const heavyKeys = [
+      'normalMap',
+      'bumpMap',
+      'displacementMap',
+      'aoMap',
+      'roughnessMap',
+      'metalnessMap',
+      'emissiveMap',
+      'alphaMap',
+      'clearcoatMap',
+      'clearcoatNormalMap',
+      'clearcoatRoughnessMap',
+      'transmissionMap',
+      'thicknessMap',
+      'sheenColorMap',
+      'sheenRoughnessMap',
+      'specularColorMap',
+      'specularIntensityMap',
+      'iridescenceMap',
+      'iridescenceThicknessMap',
+      'anisotropyMap',
+    ] as const;
+    const rec = rawMat as unknown as Record<string, THREE.Texture | null | undefined>;
+    for (let i = 0; i < heavyKeys.length; i++) {
+      const t = rec[heavyKeys[i]];
+      if (t && t !== safeMap && !this.downscaledTextureCache.has(t.uuid)) {
+        try {
+          t.dispose();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    try {
+      rawMat.dispose();
+    } catch {
+      // ignore
+    }
+    return std;
+  }
+
+  private downgradeModelMaterialsAndTextures(root: THREE.Group): void {
+    const replaced = new Map<string, THREE.MeshStandardMaterial>();
+    root.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh) return;
+      const m = obj as THREE.Mesh;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.frustumCulled = true;
+      if (!m.material) return;
+      if (Array.isArray(m.material)) {
+        m.material = m.material.map((mat) => {
+          const hit = replaced.get(mat.uuid);
+          if (hit) return hit;
+          const next = this.downgradeMaterial(mat);
+          replaced.set(mat.uuid, next);
+          return next;
+        });
+      } else {
+        const hit = replaced.get(m.material.uuid);
+        if (hit) {
+          m.material = hit;
+        } else {
+          const next = this.downgradeMaterial(m.material);
+          replaced.set(m.material.uuid, next);
+          m.material = next;
+        }
+      }
+    });
+  }
 
   private sharedFBXClips: THREE.AnimationClip[] = [];
   private fbxLoaded = false;
@@ -414,19 +585,8 @@ class ModelAssetCacheManager {
         root.position.set(0, 0, 0);
         root.updateMatrixWorld(true);
 
-        // Disable shadows on ALL high-poly GLB sub-meshes to prevent shadow-map / shader stalls
-        root.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) {
-            const m = obj as THREE.Mesh;
-            m.castShadow = false;
-            m.receiveShadow = false;
-            m.frustumCulled = true;
-            const mat = m.material as THREE.MeshStandardMaterial;
-            if (mat && 'roughness' in mat) {
-              mat.roughness = Math.max(0.5, mat.roughness);
-            }
-          }
-        });
+        // Downgrade MeshPhysicalMaterial -> lightweight MeshStandardMaterial & downscale 2K/4K textures to <=512px
+        this.downgradeModelMaterialsAndTextures(root);
 
         const clips = [...gltf.animations];
         const proto = { group: root, clips, spec, normScale, normOffset };
@@ -480,25 +640,9 @@ class ModelAssetCacheManager {
         root.position.x -= (shiftedBox.min.x + shiftedBox.max.x) * 0.5;
         root.position.z -= (shiftedBox.min.z + shiftedBox.max.z) * 0.5;
 
-        // PBR Glossy Clearcoat upgrades for cars & street vehicles
-        root.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh) {
-            const m = obj as THREE.Mesh;
-            m.castShadow = false;
-            m.receiveShadow = false;
-            m.frustumCulled = true;
-            if (m.material) {
-              const mats = Array.isArray(m.material) ? m.material : [m.material];
-              for (const mat of mats) {
-                if (spec.physicsClass === 'car') {
-                  if ('metalness' in mat) mat.metalness = Math.max(0.4, (mat.metalness as number) || 0.6);
-                  if ('roughness' in mat) mat.roughness = Math.min(0.28, (mat.roughness as number) || 0.2);
-                  if ('envMapIntensity' in mat) (mat as THREE.MeshStandardMaterial).envMapIntensity = 1.35;
-                }
-              }
-            }
-          }
-        });
+        // Downgrade MeshPhysicalMaterial -> lightweight MeshStandardMaterial & downscale 2K/4K textures to <=512px
+        // BEFORE storing prototype or queueing any swap callback
+        this.downgradeModelMaterialsAndTextures(root);
 
         this.vehiclePrototypes.set(spec.fileName, { group: root, spec });
         return root;
