@@ -805,6 +805,7 @@ export class SnowplowGameEngine {
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private postPipeline: PostPipeline | null = null;
   private cc0Assets: Cc0AssetBundle | null = null;
+  private cachedBarkMaterials: THREE.MeshStandardMaterial[] = [];
   private shaderRegistry: ShaderUniformHandles = createShaderUniformRegistry();
   private lodManager: WorldLodManager = new WorldLodManager();
   private spatialChunks: SpatialChunkGrid = new SpatialChunkGrid(96, 3);
@@ -947,15 +948,13 @@ export class SnowplowGameEngine {
           }
           this.cc0Assets = bundle;
           this.heroStreet?.applyCc0Maps(bundle);
-          if (bundle.barkNor && this.cityRefs) {
-            this.cityRefs.group.traverse((obj) => {
-              const mesh = obj as THREE.Mesh;
-              if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.color.getHex() === 0x4b3628) {
-                mesh.material.normalMap = bundle.barkNor;
-                mesh.material.normalScale.set(1.35, 1.35);
-                mesh.material.needsUpdate = true;
-              }
-            });
+          if (bundle.barkNor && this.cachedBarkMaterials.length > 0) {
+            for (let i = 0; i < this.cachedBarkMaterials.length; i++) {
+              const mat = this.cachedBarkMaterials[i];
+              mat.normalMap = bundle.barkNor;
+              mat.normalScale.set(1.35, 1.35);
+              mat.needsUpdate = true;
+            }
           }
         })
         .catch(() => {});
@@ -2690,14 +2689,16 @@ export class SnowplowGameEngine {
           this.jcbRig.bladePivot.position.y = Math.abs(v.speed) > 0.5 ? 0.014 * Math.sin(this.elapsedClock * 18) : 0;
 
           this.smokeSpawnTimer += dt * (this.isBoosting ? 20 : 6 + Math.abs(v.speed) * 0.7);
-          let smokeGuard = 0;
-          while (this.smokeSpawnTimer >= 1 && smokeGuard++ < 200) {
+          let spawned = 0;
+          while (this.smokeSpawnTimer >= 1 && spawned < 3) {
             this.smokeSpawnTimer -= 1;
+            spawned++;
             for (const tip of this.jcbRig.exhaustTipsLocal) {
               _vec3A.copy(tip).applyAxisAngle(_vec3C.set(0, 1, 0), v.yaw);
               this.spawnSmoke(v.x + _vec3A.x, _vec3A.y, v.z + _vec3A.z, this.isBoosting ? 0.52 : 0.3, 1.15);
             }
           }
+          this.smokeSpawnTimer = Math.min(this.smokeSpawnTimer, 1);
         }
 
         // Keep tires on ground OR sink smoothly beneath water surface when in lake/ocean!
@@ -3546,13 +3547,7 @@ export class SnowplowGameEngine {
         const pdz = cur.z - v.z;
         const targetYaw = Math.atan2(pdx, pdz);
         let diff = targetYaw - v.yaw;
-        if (Number.isFinite(diff)) {
-          let guard = 0;
-          while (diff > Math.PI && guard++ < 200) diff -= Math.PI * 2;
-          while (diff < -Math.PI && guard++ < 200) diff += Math.PI * 2;
-        } else {
-          diff = 0;
-        }
+        diff = Number.isFinite(diff) ? Math.atan2(Math.sin(diff), Math.cos(diff)) : 0;
         steerInput = THREE.MathUtils.clamp(diff * 1.45, -1, 1);
         if (distToPlayer < v.radius + 3.8 && Math.abs(this.currentSpeedKmh) < 12) {
           blocked = true;
@@ -3656,13 +3651,7 @@ export class SnowplowGameEngine {
           ? ((v.routeDir ?? 1) === 1 ? Math.PI / 2 : -Math.PI / 2)
           : ((v.routeDir ?? 1) === 1 ? 0 : Math.PI);
         let yawDiff = desiredYaw - v.yaw;
-        if (Number.isFinite(yawDiff)) {
-          let guard = 0;
-          while (yawDiff > Math.PI && guard++ < 200) yawDiff -= Math.PI * 2;
-          while (yawDiff < -Math.PI && guard++ < 200) yawDiff += Math.PI * 2;
-        } else {
-          yawDiff = 0;
-        }
+        yawDiff = Number.isFinite(yawDiff) ? Math.atan2(Math.sin(yawDiff), Math.cos(yawDiff)) : 0;
         steerInput = THREE.MathUtils.clamp(yawDiff * 1.4 + laneShift * 0.28, -1, 1);
       }
 
@@ -5873,6 +5862,7 @@ export class SnowplowGameEngine {
     let patchedWater = false;
     this.lodManager.clear();
     const upgradedMats = new WeakSet<THREE.Material>();
+    this.cachedBarkMaterials.length = 0;
     this.cityRefs.group.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh && mesh.material instanceof THREE.MeshPhysicalMaterial) {
@@ -5884,6 +5874,14 @@ export class SnowplowGameEngine {
         }
       } else if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial && !upgradedMats.has(mesh.material)) {
         upgradedMats.add(mesh.material);
+        if (mesh.material.color.getHex() === 0x4b3628) {
+          this.cachedBarkMaterials.push(mesh.material);
+          if (this.cc0Assets?.barkNor) {
+            mesh.material.normalMap = this.cc0Assets.barkNor;
+            mesh.material.normalScale.set(1.35, 1.35);
+            mesh.material.needsUpdate = true;
+          }
+        }
         if (mesh.material.emissive?.getHex() === 0xffb347) {
           applyNightWindowShader(mesh.material, this.shaderRegistry);
         } else if (mesh.material.map === this.textures.plasterMap || mesh.material.map === this.textures.timberMap) {
@@ -5899,26 +5897,34 @@ export class SnowplowGameEngine {
       cityWaterShader.dispose();
     }
     this.scene.add(this.cityRefs.group);
-    // Register discrete city buildings/landmarks with tiered LOD manager (skip world-spanning terrain & InstancedMeshes)
-    const lodBox = new THREE.Box3();
-    const lodCenter = new THREE.Vector3();
+    // Register discrete city buildings/landmarks with fast position/geometry-sphere checks (no recursive Box3.setFromObject!)
     const lodSize = new THREE.Vector3();
     for (const child of this.cityRefs.group.children) {
       if (child.userData.noLodCull || (child as THREE.InstancedMesh).isInstancedMesh) continue;
-      lodBox.setFromObject(child);
-      if (lodBox.isEmpty()) continue;
-      lodBox.getSize(lodSize);
-      if (lodSize.x > 320 || lodSize.z > 320) continue;
-      lodBox.getCenter(lodCenter);
-      const radius = Math.max(4, Math.hypot(lodSize.x, lodSize.y, lodSize.z) * 0.5);
+      let radius = 12;
+      let maxSpan = 16;
+      const asMesh = child as THREE.Mesh;
+      if (asMesh.isMesh && asMesh.geometry) {
+        if (!asMesh.geometry.boundingSphere) asMesh.geometry.computeBoundingSphere();
+        if (asMesh.geometry.boundingSphere) {
+          const maxScale = Math.max(Math.abs(child.scale.x), Math.abs(child.scale.y), Math.abs(child.scale.z));
+          radius = Math.max(4, asMesh.geometry.boundingSphere.radius * maxScale);
+          maxSpan = radius * 2;
+        }
+      } else if (child.userData.width || child.userData.depth) {
+        lodSize.set(Number(child.userData.width ?? 16), Number(child.userData.height ?? 12), Number(child.userData.depth ?? 16));
+        maxSpan = Math.max(lodSize.x, lodSize.y, lodSize.z);
+        radius = Math.max(4, lodSize.length() * 0.5);
+      }
+      if (maxSpan > 320) continue;
       const category: LodTierCategory =
         (child.userData.lodCategory as LodTierCategory | undefined) ??
-        (Math.max(lodSize.x, lodSize.y, lodSize.z) >= 42 ? 'TerrainLandmark' : 'Building');
+        (maxSpan >= 42 ? 'TerrainLandmark' : 'Building');
       this.lodManager.register({
         object: child,
-        x: lodCenter.x,
-        y: lodCenter.y,
-        z: lodCenter.z,
+        x: child.position.x,
+        y: child.position.y,
+        z: child.position.z,
         radius,
         highDist: 160,
         midDist: 260,
@@ -5929,20 +5935,25 @@ export class SnowplowGameEngine {
     // Street life details: road wear decals, balconies, wind-swaying laundry, AC units, drainpipes, cables, signs, bus stops, bikes, light pools, puddles, footprints, mist & exhaust!
     this.streetDetails = buildStreetDetailsSystem(this.layout, this.shaderRegistry);
     this.scene.add(this.streetDetails.group);
-    // Register discrete tagged street clutter/shelters (never cull origin-less FX InstancedMeshes like footprints/mist/exhaust)
+    // Register discrete tagged street clutter/shelters using fast child.position / sphere checks
     for (const child of this.streetDetails.group.children) {
       const cat = child.userData.lodCategory as LodTierCategory | undefined;
       if (!cat || (child as THREE.InstancedMesh).isInstancedMesh) continue;
-      lodBox.setFromObject(child);
-      if (lodBox.isEmpty()) continue;
-      lodBox.getCenter(lodCenter);
-      lodBox.getSize(lodSize);
+      let radius = 4;
+      const asMesh = child as THREE.Mesh;
+      if (asMesh.isMesh && asMesh.geometry) {
+        if (!asMesh.geometry.boundingSphere) asMesh.geometry.computeBoundingSphere();
+        if (asMesh.geometry.boundingSphere) {
+          const maxScale = Math.max(Math.abs(child.scale.x), Math.abs(child.scale.y), Math.abs(child.scale.z));
+          radius = Math.max(2, asMesh.geometry.boundingSphere.radius * maxScale);
+        }
+      }
       this.lodManager.register({
         object: child,
-        x: lodCenter.x,
-        y: lodCenter.y,
-        z: lodCenter.z,
-        radius: Math.max(2, Math.hypot(lodSize.x, lodSize.y, lodSize.z) * 0.5),
+        x: child.position.x,
+        y: child.position.y,
+        z: child.position.z,
+        radius,
         highDist: 35,
         midDist: 55,
         cullDist: 66,

@@ -228,8 +228,10 @@ export function findPathAStar(
 
   const path: Vec2[] = [];
   let cursor: number | undefined = bestNode.key;
-  let guard = 0;
-  while (cursor !== undefined && cursor !== startKey && guard++ < 200) {
+  let pathSteps = 0;
+  const visited = new Set<number>();
+  while (cursor !== undefined && cursor !== startKey && pathSteps++ < 512 && !visited.has(cursor)) {
+    visited.add(cursor);
     const gz = Math.floor(cursor / cols);
     const gx = cursor % cols;
     path.push({ x: toWx(gx), z: toWz(gz) });

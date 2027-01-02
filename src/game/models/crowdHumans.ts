@@ -455,13 +455,7 @@ export function buildRealHumanCrowd(
       if (distToPlayer < 9.5) {
         const angToPlayer = Math.atan2(dx, dz);
         let rel = angToPlayer - a.yaw;
-        if (Number.isFinite(rel)) {
-          let guard = 0;
-          while (rel > Math.PI && guard++ < 200) rel -= Math.PI * 2;
-          while (rel < -Math.PI && guard++ < 200) rel += Math.PI * 2;
-        } else {
-          rel = 0;
-        }
+        rel = Number.isFinite(rel) ? Math.atan2(Math.sin(rel), Math.cos(rel)) : 0;
         if (Math.abs(rel) < Math.PI * 0.65 || distToPlayer < 3.5) {
           targetHeadYaw = THREE.MathUtils.clamp(rel, -0.85, 0.85);
         }

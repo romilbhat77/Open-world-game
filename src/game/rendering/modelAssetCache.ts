@@ -136,8 +136,25 @@ class ModelAssetCacheManager {
   private vehiclePrototypes = new Map<string, { group: THREE.Group; spec: VehicleAssetSpec }>();
   private vehiclePromises = new Map<string, Promise<THREE.Group>>();
 
-  private humanPrototypes = new Map<string, { group: THREE.Group; clips: THREE.AnimationClip[]; spec: HumanModelAssetSpec }>();
-  private humanPromises = new Map<string, Promise<{ group: THREE.Group; clips: THREE.AnimationClip[] }>>();
+  private humanPrototypes = new Map<
+    string,
+    {
+      group: THREE.Group;
+      clips: THREE.AnimationClip[];
+      spec: HumanModelAssetSpec;
+      normScale: number;
+      normOffset: THREE.Vector3;
+    }
+  >();
+  private humanPromises = new Map<
+    string,
+    Promise<{
+      group: THREE.Group;
+      clips: THREE.AnimationClip[];
+      normScale: number;
+      normOffset: THREE.Vector3;
+    }>
+  >();
 
   private tintedMaterialCache = new Map<string, THREE.Material>();
 
@@ -340,7 +357,7 @@ class ModelAssetCacheManager {
   public loadHumanModel(
     spec: HumanModelAssetSpec,
     allowFallback = true,
-  ): Promise<{ group: THREE.Group; clips: THREE.AnimationClip[] }> {
+  ): Promise<{ group: THREE.Group; clips: THREE.AnimationClip[]; normScale: number; normOffset: THREE.Vector3 }> {
     const cached = this.humanPrototypes.get(spec.id);
     if (cached) return Promise.resolve(cached);
 
@@ -354,8 +371,26 @@ class ModelAssetCacheManager {
         const root = gltf.scene;
         root.name = `human_proto_${spec.id}`;
 
-        // Leave prototype in raw unscaled space so cloneHumanCharacter measures
-        // exact unscaled height after SkeletonUtils.clone and never double-scales.
+        // Compute Box3 ONCE on the loaded prototype (normalize to 1.72m tall, feet flush at y = 0, centered X/Z)
+        root.scale.setScalar(1);
+        root.position.set(0, 0, 0);
+        root.updateMatrixWorld(true);
+        const rawBox = new THREE.Box3().setFromObject(root);
+        const rawHeight = rawBox.max.y - rawBox.min.y;
+        const normScale = Number.isFinite(rawHeight) && rawHeight > 0.001 ? 1.72 / rawHeight : 1;
+
+        root.scale.setScalar(normScale);
+        root.updateMatrixWorld(true);
+        const scaledBox = new THREE.Box3().setFromObject(root);
+        const normOffset = new THREE.Vector3(0, 0, 0);
+        if (Number.isFinite(scaledBox.min.y) && Number.isFinite(scaledBox.max.y)) {
+          normOffset.set(
+            -(scaledBox.min.x + scaledBox.max.x) * 0.5,
+            -scaledBox.min.y,
+            -(scaledBox.min.z + scaledBox.max.z) * 0.5,
+          );
+        }
+        // Reset prototype transform so clones apply cached normScale/normOffset cleanly without double-scaling
         root.scale.setScalar(1);
         root.position.set(0, 0, 0);
         root.updateMatrixWorld(true);
@@ -375,7 +410,7 @@ class ModelAssetCacheManager {
         });
 
         const clips = [...gltf.animations];
-        const proto = { group: root, clips, spec };
+        const proto = { group: root, clips, spec, normScale, normOffset };
         this.humanPrototypes.set(spec.id, proto);
         return proto;
       })
@@ -563,22 +598,11 @@ class ModelAssetCacheManager {
     });
 
     const populateModel = (protoGroup: THREE.Group) => {
-      // Shared geometry clone for low RAM (<800 MB)
+      // Shared geometry clone using pre-normalized prototype transform (zero Box3.setFromObject per spawn!)
       const clone = protoGroup.clone(true);
       clone.position.copy(protoGroup.position);
       clone.scale.copy(protoGroup.scale);
       bodyPivot.add(clone);
-
-      // Guard against oversized vehicle scale
-      clone.updateMatrixWorld(true);
-      const vBox = new THREE.Box3().setFromObject(clone);
-      vBox.getSize(_tmpVec3);
-      const vMax = Math.max(_tmpVec3.x, _tmpVec3.z);
-      if (vMax > spec.targetLength * 1.6 || vMax < spec.targetLength * 0.4) {
-        const vRatio = spec.targetLength / Math.max(0.1, vMax);
-        clone.scale.multiplyScalar(vRatio);
-        clone.updateMatrixWorld(true);
-      }
 
       const steerMeshes: THREE.Mesh[] = [];
 
@@ -772,37 +796,26 @@ class ModelAssetCacheManager {
       update,
     };
 
-    const attachModel = (protoGroup: THREE.Group, clips: THREE.AnimationClip[]) => {
+    const attachModel = (
+      protoGroup: THREE.Group,
+      clips: THREE.AnimationClip[],
+      normScale: number,
+      normOffset: THREE.Vector3,
+    ) => {
       let clone: THREE.Group;
       try {
-        // Use SkeletonUtils.clone to share BufferGeometry across 100+ crowd humans (RAM <800 MB!)
+        // Use SkeletonUtils.clone to share BufferGeometry across crowd humans
         clone = SkeletonUtils.clone(protoGroup) as THREE.Group;
       } catch (err) {
         console.warn('[ModelAssetCache] SkeletonUtils.clone failed, using clone(true):', err);
         clone = protoGroup.clone(true);
       }
 
-      // 1. Measure raw unscaled bounding box after cloning
-      clone.scale.setScalar(1);
-      clone.position.set(0, 0, 0);
+      // Apply cached prototype normalization (1.72m height, feet flush at y = 0, centered X/Z)
+      // with zero recursive Box3.setFromObject calls per spawned NPC
+      clone.scale.setScalar(normScale);
+      clone.position.copy(normOffset);
       clone.updateMatrixWorld(true);
-      const rawBox = new THREE.Box3().setFromObject(clone);
-      const rawHeight = rawBox.max.y - rawBox.min.y;
-
-      // 2. Normalize uniformly to realistic human height (1.72m) without double-scaling
-      const targetHeight = 1.72;
-      const scale = Number.isFinite(rawHeight) && rawHeight > 0.001 ? targetHeight / rawHeight : 1;
-      clone.scale.setScalar(scale);
-      clone.updateMatrixWorld(true);
-
-      // 3. Recompute bounding box after scaling & snap feet flush to ground (y = 0), centered X/Z
-      const scaledBox = new THREE.Box3().setFromObject(clone);
-      if (Number.isFinite(scaledBox.min.y) && Number.isFinite(scaledBox.max.y)) {
-        clone.position.y -= scaledBox.min.y;
-        clone.position.x -= (scaledBox.min.x + scaledBox.max.x) * 0.5;
-        clone.position.z -= (scaledBox.min.z + scaledBox.max.z) * 0.5;
-        clone.updateMatrixWorld(true);
-      }
 
       // Guarantee parent root scale stays 1 so clone.scale is never multiplied twice
       root.scale.setScalar(1);
@@ -903,11 +916,11 @@ class ModelAssetCacheManager {
 
     const cached = this.humanPrototypes.get(chosenSpec.id);
     if (cached) {
-      attachModel(cached.group, cached.clips);
+      attachModel(cached.group, cached.clips, cached.normScale, cached.normOffset);
     } else {
       void this.loadHumanModel(chosenSpec)
         .then((proto) => {
-          attachModel(proto.group, proto.clips);
+          attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset);
         })
         .catch(() => {});
     }
