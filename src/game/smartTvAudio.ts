@@ -156,6 +156,12 @@ export class SmartTvAudioEngine {
         this.playTone(notes[(step + seed) % notes.length], 0.42, 'sine', 0.18);
         break;
       }
+      case 'Spiritual': {
+        const rag = [261.6, 293.6, 329.6, 392.0, 440.0, 523.2];
+        if (step % 4 === 0) this.playTone(130.8, 1.1, 'sine', 0.22);
+        this.playTone(rag[(step + seed) % rag.length], 0.65, 'sine', 0.18);
+        break;
+      }
       case 'Movies':
       default: {
         const bass = [110.0, 130.8, 146.8, 123.5];

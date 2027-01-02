@@ -540,13 +540,17 @@ export interface HudSnapshot {
   nearTv?: boolean;
   nearHorse?: boolean;
   ridingHorse?: boolean;
+  ridingHorseLabel?: string;
   nearGardenCar?: boolean;
+  nearMainGate?: boolean;
+  mainGateOpen?: boolean;
   smartTv?: {
     open: boolean;
     poweredOn: boolean;
     channelId: number;
     volume: number;
     muted: boolean;
+    activePackId?: string;
   };
   playerPosture: PlayerPosture;
   sleepPoseLabel: string;

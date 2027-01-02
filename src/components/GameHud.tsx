@@ -186,20 +186,32 @@ export function GameHud({
               : snap.playerPosture === 'sitting'
                 ? 'Stand Up'
                 : snap.ridingHorse
-                  ? 'Dismount Estate Horse'
-                  : inside && snap.nearHorse
-                    ? 'Ride Estate Horse'
-                    : inside && snap.nearGardenCar
-                      ? 'Drive Ferrari F8 to City'
-                      : inside && snap.nearRemote && !snap.holdingRemote
-                        ? 'Pick Up TV Remote'
-                        : inside && snap.nearTv
-                          ? 'Control Smart TV'
-                          : inside && snap.nearBed
-                            ? 'Lie Down / Rest'
-                            : inside && snap.nearChair
-                              ? 'Sit on Sofa'
-                              : canShopCounter && snap.insideShop
+                  ? `Dismount ${snap.ridingHorseLabel || 'Estate Horse'}`
+                  : snap.nearMainGate
+                    ? snap.mainGateOpen
+                      ? 'Close Estate Main Gate'
+                      : 'Open Estate Main Gate'
+                    : snap.nearHorse
+                      ? 'Ride Estate Horse'
+                      : snap.nearWindowsPc
+                        ? 'Use Windows 11 PC'
+                        : snap.nearMacLaptop
+                          ? 'Use MacBook Pro'
+                          : snap.nearBookshelf
+                            ? 'Read / Write Books (Library)'
+                            : snap.nearDressingRoom
+                              ? 'Change Outfit / Wardrobe'
+                              : snap.nearRemote && !snap.holdingRemote
+                                ? 'Pick Up Airtel DTH Remote'
+                                : snap.nearTv
+                                  ? 'Control Airtel Digital TV'
+                                  : snap.nearBed
+                                    ? 'Lie Down / Rest'
+                                    : snap.nearChair
+                                      ? 'Sit on Sofa'
+                                      : inside && snap.nearGardenCar
+                                        ? 'Drive Ferrari F8 to City'
+                                        : canShopCounter && snap.insideShop
                   ? snap.heldItemInfo && !snap.heldItemInfo.paid
                     ? `Pay ₹${snap.heldItemInfo.price} for ${snap.heldItemInfo.name}`
                     : `Talk to ${snap.insideShop.shopkeeperName}`

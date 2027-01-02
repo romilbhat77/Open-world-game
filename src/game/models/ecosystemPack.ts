@@ -7,6 +7,7 @@ import {
 import { IndianStateDef } from '../indiaStates';
 import { colorOf, makeStandardMat } from '../materialHelper';
 import { GameTextures } from '../textures';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 import { makeCulturalPersonMesh, makeTextPlaque, TrackFn } from './monumentsAndCulture';
 
 export interface MovingMicroUnit {
@@ -25,6 +26,35 @@ export interface BuiltEcosystemLayer {
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   dialoguePairs: AmbientDialoguePair[];
   movingUnits: MovingMicroUnit[];
+}
+
+type EcoMatPool = Map<string, THREE.MeshStandardMaterial>;
+
+function getEcoMat(
+  pool: EcoMatPool,
+  track: TrackFn,
+  color: THREE.ColorRepresentation,
+  roughness = 0.72,
+  metalness = 0.05,
+  map?: THREE.Texture,
+  emissive = 0,
+  emissiveIntensity = 0,
+): THREE.MeshStandardMaterial {
+  const key = `${String(color)}_${Math.round(roughness * 100)}_${Math.round(metalness * 100)}_${map ? map.uuid : ''}_${emissive}_${Math.round(emissiveIntensity * 100)}`;
+  let mat = pool.get(key);
+  if (!mat) {
+    mat = track(
+      makeStandardMat({
+        color,
+        roughness,
+        metalness,
+        ...(map ? { map } : {}),
+        ...(emissive ? { emissive, emissiveIntensity } : {}),
+      }),
+    );
+    pool.set(key, mat);
+  }
+  return mat;
 }
 
 function addCollider(
@@ -48,18 +78,20 @@ function makeMicroStall(
   kind: 'cart' | 'kiosk' | 'shop',
   track: TrackFn,
   textures: GameTextures,
+  pool: EcoMatPool,
 ): THREE.Group {
   const g = new THREE.Group();
-  const bodyMat = track(
-    makeStandardMat(
-      kind === 'shop'
-        ? { color: colorOf(bodyHex, 0xd6d3d1), map: textures.plasterMap, roughness: 0.72 }
-        : { color: colorOf(bodyHex, 0xd6d3d1), roughness: 0.72 },
-    ),
+  const bodyMat = getEcoMat(
+    pool,
+    track,
+    colorOf(bodyHex, 0xd6d3d1),
+    0.72,
+    0.04,
+    kind === 'shop' ? textures.plasterMap : undefined,
   );
-  const awnMat = track(makeStandardMat({ color: colorOf(awningHex, 0xa83b32), roughness: 0.48 }));
-  const woodMat = track(makeStandardMat({ color: 0x78350f, roughness: 0.88 }));
-  const darkMat = track(makeStandardMat({ color: 0x1e293b, roughness: 0.6 }));
+  const awnMat = getEcoMat(pool, track, colorOf(awningHex, 0xa83b32), 0.48);
+  const woodMat = getEcoMat(pool, track, 0x78350f, 0.88);
+  const darkMat = getEcoMat(pool, track, 0x1e293b, 0.6);
 
   if (kind === 'cart') {
     const base = new THREE.Mesh(track(new THREE.BoxGeometry(w, 0.9, d)), woodMat);
@@ -79,7 +111,7 @@ function makeMicroStall(
     for (let i = 0; i < 4; i++) {
       const pile = new THREE.Mesh(
         track(new THREE.SphereGeometry(0.32, 8, 6)),
-        track(new THREE.MeshStandardMaterial({ color: colors[i], roughness: 0.65 })),
+        getEcoMat(pool, track, colors[i], 0.65),
       );
       pile.scale.set(1.2, 0.7, 1.1);
       pile.position.set(-w * 0.33 + i * (w * 0.22), 1.62, 0);
@@ -106,7 +138,7 @@ function makeMicroStall(
     awning.position.set(0, h * 0.68, d * 0.5 + 0.55);
     const counter = new THREE.Mesh(track(new THREE.BoxGeometry(w * 0.72, 1.1, 0.5)), woodMat);
     counter.position.set(0, 0.55, d * 0.5 + 0.2);
-    const open = new THREE.Mesh(track(new THREE.BoxGeometry(w * 0.7, h * 0.48, 0.16)), track(new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: awningHex, emissiveIntensity: 0.22 })));
+    const open = new THREE.Mesh(track(new THREE.BoxGeometry(w * 0.7, h * 0.48, 0.16)), getEcoMat(pool, track, 0xfef3c7, 0.6, 0.05, undefined, awningHex, 0.22));
     open.position.set(0, h * 0.44, d * 0.5 + 0.06);
     g.add(body, roof, awning, counter, open);
   }
@@ -129,16 +161,17 @@ function makeLabeledInstitution(
   extras: 'generic' | 'fire' | 'police' | 'hospital' | 'court' | 'school' | 'petrol' | 'ev' | 'water_tank' | 'water_plant' | 'substation' | 'tower' | 'stadium' | 'cinema' | 'mall' | 'farm' | 'orchard' | 'dairy' | 'poultry' | 'fishery' | 'mine' | 'quarry' | 'logging' | 'kiln' | 'factory' | 'warehouse' | 'stock_exchange' | 'park' | 'playground' | 'shrine' | 'bus_depot' | 'auto_stand' | 'metro',
   track: TrackFn,
   textures: GameTextures,
+  pool: EcoMatPool,
 ): THREE.Group {
   const g = new THREE.Group();
-  const wallMat = track(new THREE.MeshStandardMaterial({ color: wallHex, map: textures.plasterMap, roughness: 0.78 }));
-  const accMat = track(new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.36, metalness: 0.28 }));
-  const roofMat = track(new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.65 }));
-  const darkMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55 }));
-  const whiteMat = track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 }));
-  const waterMat = track(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.16, metalness: 0.42 }));
-  const metalMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.28, metalness: 0.78 }));
-  const grassMat = track(new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.92 }));
+  const wallMat = getEcoMat(pool, track, wallHex, 0.78, 0.04, textures.plasterMap);
+  const accMat = getEcoMat(pool, track, accentHex, 0.36, 0.28);
+  const roofMat = getEcoMat(pool, track, roofHex, 0.65);
+  const darkMat = getEcoMat(pool, track, 0x1e293b, 0.55);
+  const whiteMat = getEcoMat(pool, track, 0xf8fafc, 0.45);
+  const waterMat = getEcoMat(pool, track, 0x0284c7, 0.16, 0.42);
+  const metalMat = getEcoMat(pool, track, 0x94a3b8, 0.28, 0.78);
+  const grassMat = getEcoMat(pool, track, 0x22c55e, 0.92);
 
   let signY = h + 1.4;
 
@@ -482,6 +515,7 @@ export function buildEverydayWorldLayer(
   const dialoguePairs: AmbientDialoguePair[] = [];
   const movingUnits: MovingMicroUnit[] = [];
   const activeHubName = hubLabel || state.capital;
+  const matPool: EcoMatPool = new Map();
 
   const addTalkPair = (x: number, z: number, topic: DialogueTopic, seed: number) => {
     const pA = makeCulturalPersonMesh(state, seed, track);
@@ -543,7 +577,7 @@ export function buildEverydayWorldLayer(
     const sx = microStartX + i * 14.5;
     // Skip exact center avenue crossing in streamed states
     const finalX = !isJammuKashmirHub && Math.abs(sx - centerX) < 10 ? sx + 12 : sx;
-    const stall = makeMicroStall(sp.name, sp.sub, sp.body, sp.awn, sp.w, sp.d, sp.h, sp.kind, track, textures);
+    const stall = makeMicroStall(sp.name, sp.sub, sp.body, sp.awn, sp.w, sp.d, sp.h, sp.kind, track, textures, matPool);
     stall.position.set(finalX, 0, microBaseZ);
     stall.rotation.y = Math.PI;
     group.add(stall);
@@ -554,11 +588,14 @@ export function buildEverydayWorldLayer(
   });
 
   // Street Furniture & Signage: streetlights, traffic signals, speed breakers, zebra crossings, km milestones, street boards, bus stop shelters, benches, dustbins, drains & manholes!
-  const darkMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5 }));
-  const whiteMat = track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 }));
-  const yellowMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 }));
-  const greenBinMat = track(new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.55 }));
-  const blueBinMat = track(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.55 }));
+  const darkMat = getEcoMat(matPool, track, 0x1e293b, 0.5);
+  const whiteMat = getEcoMat(matPool, track, 0xf8fafc, 0.6);
+  const yellowMat = getEcoMat(matPool, track, 0xfacc15, 0.5);
+  const greenBinMat = getEcoMat(matPool, track, 0x16a34a, 0.55);
+  const blueBinMat = getEcoMat(matPool, track, 0x0284c7, 0.55);
+  const lampMat = getEcoMat(matPool, track, 0xfef08a, 0.5, 0.05, undefined, 0xfde047, 0.85);
+  const woodBenchMat = getEcoMat(matPool, track, 0x78350f, 0.85);
+  const drainMat = getEcoMat(matPool, track, 0x475569, 0.9);
 
   for (let i = -3; i <= 3; i++) {
     const fx = centerX + i * 22;
@@ -568,7 +605,7 @@ export function buildEverydayWorldLayer(
     pole.position.set(fx, 3.6, -10.5);
     const arm = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.14, 1.8)), darkMat);
     arm.position.set(fx, 7.1, -9.7);
-    const lamp = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 0.18, 0.35)), track(new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfde047, emissiveIntensity: 0.85 })));
+    const lamp = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 0.18, 0.35)), lampMat);
     lamp.position.set(fx, 7.0, -8.9);
     group.add(pole, arm, lamp);
 
@@ -581,15 +618,15 @@ export function buildEverydayWorldLayer(
 
     // Public Bench
     if (i % 2 === 0) {
-      const seat = new THREE.Mesh(track(new THREE.BoxGeometry(2.1, 0.16, 0.65)), track(new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 })));
+      const seat = new THREE.Mesh(track(new THREE.BoxGeometry(2.1, 0.16, 0.65)), woodBenchMat);
       seat.position.set(fx - 2.2, 0.55, 10.8);
-      const back = new THREE.Mesh(track(new THREE.BoxGeometry(2.1, 0.55, 0.14)), track(new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 })));
+      const back = new THREE.Mesh(track(new THREE.BoxGeometry(2.1, 0.55, 0.14)), woodBenchMat);
       back.position.set(fx - 2.2, 0.9, 11.1);
       group.add(seat, back);
     }
 
     // Covered Drain Grate & Round Iron Manhole
-    const drain = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 0.08, 0.6)), track(new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.9 })));
+    const drain = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 0.08, 0.6)), drainMat);
     drain.position.set(fx + 6.5, 0.06, 9.2);
     const manhole = new THREE.Mesh(track(new THREE.CylinderGeometry(0.55, 0.55, 0.08, 12)), darkMat);
     manhole.position.set(fx + 9.2, 0.11, 3.2);
@@ -597,16 +634,19 @@ export function buildEverydayWorldLayer(
   }
 
   // Traffic Signals (Red/Yellow/Green) + Zebra Crossings + Speed Breakers + Milestone Marker + Street Name Board + Bus Stop Shelter
+  const sigRedMat = getEcoMat(matPool, track, 0xef4444, 0.5, 0.05, undefined, 0xef4444, 0.9);
+  const sigYelMat = getEcoMat(matPool, track, 0xfacc15, 0.5, 0.05, undefined, 0xfacc15, 0.8);
+  const sigGrnMat = getEcoMat(matPool, track, 0x22c55e, 0.5, 0.05, undefined, 0x22c55e, 0.9);
   for (const sx of [centerX - 18, centerX + 18]) {
     const tPole = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.18, 6.2, 8)), darkMat);
     tPole.position.set(sx, 3.1, 9.8);
     const box = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 1.8, 0.5)), darkMat);
     box.position.set(sx, 5.8, 9.8);
-    const red = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 8)), track(new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xef4444, emissiveIntensity: 0.9 })));
+    const red = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 8)), sigRedMat);
     red.position.set(sx, 6.3, 9.52);
-    const yel = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 8)), track(new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0xfacc15, emissiveIntensity: 0.8 })));
+    const yel = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 8)), sigYelMat);
     yel.position.set(sx, 5.8, 9.52);
-    const grn = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 8)), track(new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 0.9 })));
+    const grn = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 8)), sigGrnMat);
     grn.position.set(sx, 5.3, 9.52);
     group.add(tPole, box, red, yel, grn);
 
@@ -693,7 +733,7 @@ export function buildEverydayWorldLayer(
     { name: 'Local Gurudwara', sub: 'Sahib · Langar', x: centerX + hubOffsetX + 74, z: 22, w: 9, d: 8, h: 5.5, wall: 0xf8fafc, acc: 0xfacc15, roof: 0xd97706, extra: 'shrine' },
   ];
   parkHubs.forEach((b, i) => {
-    const m = makeLabeledInstitution(b.name, b.sub, b.w, b.d, b.h, b.wall, b.acc, b.roof, b.extra, track, textures);
+    const m = makeLabeledInstitution(b.name, b.sub, b.w, b.d, b.h, b.wall, b.acc, b.roof, b.extra, track, textures, matPool);
     m.position.set(b.x, 0, b.z);
     group.add(m);
     addCollider(boxes, b.x, b.z, b.w * 0.5, b.d * 0.5);
@@ -720,7 +760,7 @@ export function buildEverydayWorldLayer(
   ];
   localItems.forEach((it, idx) => {
     const x = localStartX + idx * 14.5;
-    const m = makeLabeledInstitution(it.name, it.sub, it.w, 8.0, it.h, it.wall, it.acc, it.roof, it.extra, track, textures);
+    const m = makeLabeledInstitution(it.name, it.sub, it.w, 8.0, it.h, it.wall, it.acc, it.roof, it.extra, track, textures, matPool);
     m.position.set(x, 0, localZ);
     group.add(m);
     addCollider(boxes, x, localZ, it.w * 0.5, 4.0);
@@ -749,7 +789,7 @@ export function buildEverydayWorldLayer(
   ];
   commerceItems.forEach((it, idx) => {
     const x = localStartX + idx * 14.5;
-    const m = makeLabeledInstitution(it.name, it.sub, 9.5, 7.6, 5.8, it.wall, it.acc, 0x334155, 'generic', track, textures);
+    const m = makeLabeledInstitution(it.name, it.sub, 9.5, 7.6, 5.8, it.wall, it.acc, 0x334155, 'generic', track, textures, matPool);
     m.position.set(x, 0, commZ);
     group.add(m);
     addCollider(boxes, x, commZ, 4.8, 3.8);
@@ -776,7 +816,7 @@ export function buildEverydayWorldLayer(
     .filter((it) => !it.metroOnly || state.hasMetro)
     .forEach((it, idx) => {
       const x = localStartX + idx * 16.5;
-      const m = makeLabeledInstitution(it.name, it.sub, it.w, it.d, it.h, it.wall, it.acc, it.roof, it.extra, track, textures);
+      const m = makeLabeledInstitution(it.name, it.sub, it.w, it.d, it.h, it.wall, it.acc, it.roof, it.extra, track, textures, matPool);
       m.position.set(x, 0, infraZ);
       group.add(m);
       addCollider(boxes, x, infraZ, it.w * 0.45, it.d * 0.45);
@@ -796,7 +836,7 @@ export function buildEverydayWorldLayer(
   ];
   distItems.forEach((it, idx) => {
     const x = localStartX + idx * 20;
-    const m = makeLabeledInstitution(it.name, it.sub, it.w, it.d, it.h, it.wall, it.acc, it.roof, it.extra, track, textures);
+    const m = makeLabeledInstitution(it.name, it.sub, it.w, it.d, it.h, it.wall, it.acc, it.roof, it.extra, track, textures, matPool);
     m.position.set(x, 0, distZ);
     group.add(m);
     addCollider(boxes, x, distZ, it.w * 0.45, it.d * 0.45);
@@ -821,7 +861,7 @@ export function buildEverydayWorldLayer(
   ];
   primaryItems.forEach((it, idx) => {
     const x = ecoBaseX + idx * 17.5;
-    const m = makeLabeledInstitution(it.name, it.sub, 12.5, 9.5, 5.2, it.wall, it.acc, 0x334155, it.extra, track, textures);
+    const m = makeLabeledInstitution(it.name, it.sub, 12.5, 9.5, 5.2, it.wall, it.acc, 0x334155, it.extra, track, textures, matPool);
     m.position.set(x, 0, primaryZ);
     group.add(m);
     addCollider(boxes, x, primaryZ, 5.8, 4.4);
@@ -839,7 +879,7 @@ export function buildEverydayWorldLayer(
   ];
   secondaryItems.forEach((it, idx) => {
     const x = ecoBaseX + idx * 20;
-    const m = makeLabeledInstitution(it.name, it.sub, 14, 10, 7.2, it.wall, it.acc, 0x1e293b, it.extra, track, textures);
+    const m = makeLabeledInstitution(it.name, it.sub, 14, 10, 7.2, it.wall, it.acc, 0x1e293b, it.extra, track, textures, matPool);
     m.position.set(x, 0, secondaryZ);
     group.add(m);
     addCollider(boxes, x, secondaryZ, 6.8, 4.8);
@@ -858,12 +898,25 @@ export function buildEverydayWorldLayer(
   ];
   tertiaryItems.forEach((it, idx) => {
     const x = ecoBaseX + idx * 19;
-    const m = makeLabeledInstitution(it.name, it.sub, 13.5, 10, it.h, it.wall, it.acc, 0x0f172a, it.extra, track, textures);
+    const m = makeLabeledInstitution(it.name, it.sub, 13.5, 10, it.h, it.wall, it.acc, 0x0f172a, it.extra, track, textures, matPool);
     m.position.set(x, 0, tertiaryZ);
     group.add(m);
     addCollider(boxes, x, tertiaryZ, 6.6, 4.8);
   });
   addTalkPair(ecoBaseX + 52, tertiaryZ + 8.2, 'office', 102);
+
+  const skipEveryday = new Set<THREE.Object3D>();
+  for (const u of movingUnits) {
+    u.group.userData.noMerge = true;
+    skipEveryday.add(u.group);
+  }
+  const mergedGeos = mergeStaticByMaterial(group, {
+    sectorSize: 160,
+    skipRoots: skipEveryday,
+    shadowRadiusThreshold: 999,
+    namePrefix: `eco_${scopeId}`,
+  });
+  for (const geo of mergedGeos) track(geo);
 
   return { group, boxes, dialoguePairs, movingUnits };
 }
@@ -888,13 +941,14 @@ export function buildDistrictPlaceLayer(
   const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   const dialoguePairs: AmbientDialoguePair[] = [];
   const movingUnits: MovingMicroUnit[] = [];
+  const matPool: EcoMatPool = new Map();
 
-  const darkMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.52 }));
-  const whiteMat = track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 }));
-  const yellowMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 }));
-  const greenBinMat = track(new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.55 }));
-  const blueBinMat = track(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.55 }));
-  const woodMat = track(new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.85 }));
+  const darkMat = getEcoMat(matPool, track, 0x1e293b, 0.52);
+  const whiteMat = getEcoMat(matPool, track, 0xf8fafc, 0.6);
+  const yellowMat = getEcoMat(matPool, track, 0xfacc15, 0.5);
+  const greenBinMat = getEcoMat(matPool, track, 0x16a34a, 0.55);
+  const blueBinMat = getEcoMat(matPool, track, 0x0284c7, 0.55);
+  const woodMat = getEcoMat(matPool, track, 0x78350f, 0.85);
 
   const addTalkPair = (x: number, z: number, topic: DialogueTopic, pairSeed: number) => {
     const pA = makeCulturalPersonMesh(state, pairSeed, track);
@@ -1007,7 +1061,7 @@ export function buildDistrictPlaceLayer(
       ];
 
   microList.forEach((sp) => {
-    const stall = makeMicroStall(sp.name, sp.sub, sp.body, sp.awn, sp.w, sp.d, sp.h, sp.kind, track, textures);
+    const stall = makeMicroStall(sp.name, sp.sub, sp.body, sp.awn, sp.w, sp.d, sp.h, sp.kind, track, textures, matPool);
     stall.position.set(centerX + sp.dx, 0, baseZ + sp.dz);
     stall.rotation.y = Math.PI;
     group.add(stall);
@@ -1058,26 +1112,26 @@ export function buildDistrictPlaceLayer(
   if (compact) {
     // 1 Shrine + 1 Local Service + 1 Economic Node neatly behind the stalls
     const svc = servicePool[seed % servicePool.length];
-    const svcMesh = makeLabeledInstitution(svc.name, svc.sub, 7.6, 5.8, 4.4, svc.wall, svc.acc, svc.roof, svc.extra, track, textures);
+    const svcMesh = makeLabeledInstitution(svc.name, svc.sub, 7.6, 5.8, 4.4, svc.wall, svc.acc, svc.roof, svc.extra, track, textures, matPool);
     svcMesh.position.set(centerX - 8.5, 0, baseZ + 9.2);
     svcMesh.rotation.y = Math.PI;
     group.add(svcMesh);
     addCollider(boxes, centerX - 8.5, baseZ + 9.2, 3.8, 2.9);
 
     if (svc.name === 'Post Office') {
-      const lbox = new THREE.Mesh(track(new THREE.CylinderGeometry(0.28, 0.3, 1.25, 8)), track(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 })));
+      const lbox = new THREE.Mesh(track(new THREE.CylinderGeometry(0.28, 0.3, 1.25, 8)), getEcoMat(matPool, track, 0xdc2626, 0.35));
       lbox.position.set(centerX - 4.0, 0.63, baseZ + 6.0);
       group.add(lbox);
     }
 
-    const shrMesh = makeLabeledInstitution(shrineSpec.name, shrineSpec.sub, 7.2, 6.0, 4.8, shrineSpec.wall, shrineSpec.acc, shrineSpec.roof, 'shrine', track, textures);
+    const shrMesh = makeLabeledInstitution(shrineSpec.name, shrineSpec.sub, 7.2, 6.0, 4.8, shrineSpec.wall, shrineSpec.acc, shrineSpec.roof, 'shrine', track, textures, matPool);
     shrMesh.position.set(centerX + 0.5, 0, baseZ + 9.2);
     shrMesh.rotation.y = Math.PI;
     group.add(shrMesh);
     addCollider(boxes, centerX + 0.5, baseZ + 9.2, 3.6, 3.0);
 
     const eco = ecoPool[(seed + 1) % ecoPool.length];
-    const ecoMesh = makeLabeledInstitution(eco.name, eco.sub, 8.2, 6.0, 4.2, eco.wall, eco.acc, 0x334155, eco.extra, track, textures);
+    const ecoMesh = makeLabeledInstitution(eco.name, eco.sub, 8.2, 6.0, 4.2, eco.wall, eco.acc, 0x334155, eco.extra, track, textures, matPool);
     ecoMesh.position.set(centerX + 9.8, 0, baseZ + 9.2);
     ecoMesh.rotation.y = Math.PI;
     group.add(ecoMesh);
@@ -1123,13 +1177,13 @@ export function buildDistrictPlaceLayer(
     ];
     rowItems.forEach((it, idx) => {
       const rx = centerX - 25 + idx * 10;
-      const m = makeLabeledInstitution(it.name, it.sub, 8.2, 6.4, 4.8, it.wall, it.acc, it.roof, it.extra, track, textures);
+      const m = makeLabeledInstitution(it.name, it.sub, 8.2, 6.4, 4.8, it.wall, it.acc, it.roof, it.extra, track, textures, matPool);
       m.position.set(rx, 0, rowZ);
       m.rotation.y = Math.PI;
       group.add(m);
       addCollider(boxes, rx, rowZ, 4.1, 3.2);
       if (it.name === 'Post Office') {
-        const lbox = new THREE.Mesh(track(new THREE.CylinderGeometry(0.3, 0.32, 1.3, 8)), track(new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 })));
+        const lbox = new THREE.Mesh(track(new THREE.CylinderGeometry(0.3, 0.32, 1.3, 8)), getEcoMat(matPool, track, 0xdc2626, 0.35));
         lbox.position.set(rx + 4.4, 0.65, rowZ - 3.4);
         group.add(lbox);
       }
@@ -1137,7 +1191,7 @@ export function buildDistrictPlaceLayer(
 
     // Utility & Economic node on outer flanks
     const eco = ecoPool[seed % ecoPool.length];
-    const ecoMesh = makeLabeledInstitution(eco.name, eco.sub, 9.6, 7.2, 4.8, eco.wall, eco.acc, 0x334155, eco.extra, track, textures);
+    const ecoMesh = makeLabeledInstitution(eco.name, eco.sub, 9.6, 7.2, 4.8, eco.wall, eco.acc, 0x334155, eco.extra, track, textures, matPool);
     ecoMesh.position.set(centerX + 24, 0, baseZ + 0.5);
     ecoMesh.rotation.y = Math.PI;
     group.add(ecoMesh);
@@ -1155,6 +1209,7 @@ export function buildDistrictPlaceLayer(
       seed % 2 === 0 ? 'water_tank' : 'tower',
       track,
       textures,
+      matPool,
     );
     utilTank.position.set(centerX - 24, 0, baseZ + 0.5);
     group.add(utilTank);
@@ -1198,6 +1253,19 @@ export function buildDistrictPlaceLayer(
     addTalkPair(centerX - 10.5, baseZ - 2.6, topicPool[seed % topicPool.length], seed + 1);
     addTalkPair(centerX + 10.5, baseZ - 2.6, topicPool[(seed + 4) % topicPool.length], seed + 5);
   }
+
+  const skipDist = new Set<THREE.Object3D>();
+  for (const u of movingUnits) {
+    u.group.userData.noMerge = true;
+    skipDist.add(u.group);
+  }
+  const mergedDistGeos = mergeStaticByMaterial(group, {
+    sectorSize: 160,
+    skipRoots: skipDist,
+    shadowRadiusThreshold: 999,
+    namePrefix: `dist_${scopeId}`,
+  });
+  for (const geo of mergedDistGeos) track(geo);
 
   return { group, boxes, dialoguePairs, movingUnits };
 }

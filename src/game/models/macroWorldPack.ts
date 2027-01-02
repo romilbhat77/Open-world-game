@@ -2,11 +2,41 @@ import * as THREE from 'three';
 import { IndianStateDef } from '../indiaStates';
 import { getStateCultureFabric, WORLD_INDIA_POPULATION_LABEL } from '../indiaSystemsData';
 import { GameTextures } from '../textures';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 import { makeTextPlaque, TrackFn } from './monumentsAndCulture';
 
 export interface BuiltMacroWorldLayer {
   group: THREE.Group;
   boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+}
+
+type MacroMatPool = Map<string, THREE.MeshStandardMaterial>;
+
+function getMacroMat(
+  pool: MacroMatPool,
+  track: TrackFn,
+  color: number,
+  roughness = 0.7,
+  metalness = 0.05,
+  map?: THREE.Texture,
+  emissive = 0,
+  emissiveIntensity = 0,
+): THREE.MeshStandardMaterial {
+  const key = `${color}_${Math.round(roughness * 100)}_${Math.round(metalness * 100)}_${map ? map.uuid : ''}_${emissive}_${Math.round(emissiveIntensity * 100)}`;
+  let mat = pool.get(key);
+  if (!mat) {
+    mat = track(
+      new THREE.MeshStandardMaterial({
+        color,
+        roughness,
+        metalness,
+        ...(map ? { map } : {}),
+        ...(emissive ? { emissive, emissiveIntensity } : {}),
+      }),
+    );
+    pool.set(key, mat);
+  }
+  return mat;
 }
 
 function addBox(
@@ -23,16 +53,17 @@ function makeCivicFlagPole(
   hexColors: [number, number, number],
   hasChakra: boolean,
   track: TrackFn,
+  pool: MacroMatPool,
 ): THREE.Group {
   const g = new THREE.Group();
   const pole = new THREE.Mesh(
     track(new THREE.CylinderGeometry(0.12, 0.16, 12.5, 8)),
-    track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25, metalness: 0.85 })),
+    getMacroMat(pool, track, 0xe2e8f0, 0.25, 0.85),
   );
   pole.position.y = 6.25;
   const finial = new THREE.Mesh(
     track(new THREE.SphereGeometry(0.28, 8, 8)),
-    track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.85 })),
+    getMacroMat(pool, track, 0xfacc15, 0.25, 0.85),
   );
   finial.position.y = 12.65;
   g.add(pole, finial);
@@ -45,7 +76,7 @@ function makeCivicFlagPole(
   for (const [col, sy] of stripes) {
     const band = new THREE.Mesh(
       track(new THREE.BoxGeometry(3.8, 0.78, 0.08)),
-      track(new THREE.MeshStandardMaterial({ color: col, roughness: 0.65 })),
+      getMacroMat(pool, track, col, 0.65),
     );
     band.position.set(2.0, sy, 0);
     g.add(band);
@@ -53,7 +84,7 @@ function makeCivicFlagPole(
   if (hasChakra) {
     const wheel = new THREE.Mesh(
       track(new THREE.TorusGeometry(0.26, 0.05, 6, 16)),
-      track(new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.4 })),
+      getMacroMat(pool, track, 0x1d4ed8, 0.4),
     );
     wheel.position.set(2.0, 10.9, 0.06);
     g.add(wheel);
@@ -87,16 +118,17 @@ function makeMacroBuilding(
     | 'sanctuary',
   track: TrackFn,
   textures: GameTextures,
+  pool: MacroMatPool,
 ): THREE.Group {
   const g = new THREE.Group();
-  const wallMat = track(new THREE.MeshStandardMaterial({ color: wallHex, map: textures.plasterMap, roughness: 0.7 }));
-  const accMat = track(new THREE.MeshStandardMaterial({ color: accentHex, roughness: 0.34, metalness: 0.32 }));
-  const roofMat = track(new THREE.MeshStandardMaterial({ color: roofHex, roughness: 0.58 }));
-  const marbleMat = track(new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.36 }));
-  const darkMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.58 }));
-  const metalMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.8 }));
-  const goldMat = track(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.25, metalness: 0.82 }));
-  const greenMat = track(new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.9 }));
+  const wallMat = getMacroMat(pool, track, wallHex, 0.7, 0.05, textures.plasterMap);
+  const accMat = getMacroMat(pool, track, accentHex, 0.34, 0.32);
+  const roofMat = getMacroMat(pool, track, roofHex, 0.58);
+  const marbleMat = getMacroMat(pool, track, 0xf8fafc, 0.36);
+  const darkMat = getMacroMat(pool, track, 0x1e293b, 0.58);
+  const metalMat = getMacroMat(pool, track, 0x94a3b8, 0.25, 0.8);
+  const goldMat = getMacroMat(pool, track, 0xfacc15, 0.25, 0.82);
+  const greenMat = getMacroMat(pool, track, 0x16a34a, 0.9);
 
   let signY = h + 2.2;
 
@@ -293,6 +325,7 @@ export function buildMacroWorldLayer(
   const group = new THREE.Group();
   const boxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   const fabric = getStateCultureFabric(state.id);
+  const matPool: MacroMatPool = new Map();
 
   // =========================================================================
   // LAYER 5: NATURAL & GEOGRAPHICAL FEATURES (Placed far north-west / scenic belt)
@@ -302,10 +335,9 @@ export function buildMacroWorldLayer(
 
   // Dramatic Landform: Mountain Peaks + Cave Arch + Plateau/Dunes
   const mtnColor = state.snowFactor > 0.35 ? 0xf1f5f9 : 0x57534e;
-  const peakMat = track(new THREE.MeshStandardMaterial({ color: mtnColor, roughness: 0.92 }));
-  const rockMat = track(new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.95 }));
-  const sandMat = track(new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.96 }));
-  const waterMat = track(new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.14, metalness: 0.42 }));
+  const peakMat = getMacroMat(matPool, track, mtnColor, 0.92);
+  const rockMat = getMacroMat(matPool, track, 0x64748b, 0.95);
+  const waterMat = getMacroMat(matPool, track, 0x0284c7, 0.14, 0.42);
 
   for (let i = 0; i < 4; i++) {
     const h = 24 + (i % 2) * 14;
@@ -360,7 +392,7 @@ export function buildMacroWorldLayer(
   ];
   ecoParks.forEach((p, idx) => {
     const px = geoBaseX + 98 + idx * 24;
-    const mesh = makeMacroBuilding(p.name, p.sub, 16, 12, 6, 0x22c55e, p.acc, 0x14532d, p.arch, track, textures);
+    const mesh = makeMacroBuilding(p.name, p.sub, 16, 12, 6, 0x22c55e, p.acc, 0x14532d, p.arch, track, textures, matPool);
     mesh.position.set(px, 0, geoZ + 8);
     group.add(mesh);
     addBox(boxes, px, geoZ + 8, 7.6, 5.6);
@@ -405,7 +437,7 @@ export function buildMacroWorldLayer(
   ];
   govBuildings.forEach((b, idx) => {
     const bx = instBaseX + idx * 28;
-    const mesh = makeMacroBuilding(b.title, b.sub, b.w, 14, b.h, b.wall, b.acc, b.roof, b.arch, track, textures);
+    const mesh = makeMacroBuilding(b.title, b.sub, b.w, 14, b.h, b.wall, b.acc, b.roof, b.arch, track, textures, matPool);
     mesh.position.set(bx, 0, govZ);
     group.add(mesh);
     addBox(boxes, bx, govZ, b.w * 0.45, 6.8);
@@ -432,7 +464,7 @@ export function buildMacroWorldLayer(
   ];
   infraDef.forEach((b, idx) => {
     const bx = instBaseX + idx * 24;
-    const mesh = makeMacroBuilding(b.title, b.sub, 16, 12, 8.5, b.wall, b.acc, b.roof, b.arch, track, textures);
+    const mesh = makeMacroBuilding(b.title, b.sub, 16, 12, 8.5, b.wall, b.acc, b.roof, b.arch, track, textures, matPool);
     mesh.position.set(bx, 0, macroInfraZ);
     group.add(mesh);
     addBox(boxes, bx, macroInfraZ, 7.6, 5.8);
@@ -445,14 +477,14 @@ export function buildMacroWorldLayer(
   const plazaZ = isJammuKashmirHub ? 28 : 30;
   const plinth = new THREE.Mesh(
     track(new THREE.BoxGeometry(18, 0.45, 7.5)),
-    track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55 })),
+    getMacroMat(matPool, track, 0x1e293b, 0.55),
   );
   plinth.position.set(plinth.position.x + plazaX, 0.22, plazaZ);
   group.add(plinth);
 
-  const tiranga = makeCivicFlagPole([0xf97316, 0xf8fafc, 0x16a34a], true, track);
+  const tiranga = makeCivicFlagPole([0xf97316, 0xf8fafc, 0x16a34a], true, track, matPool);
   tiranga.position.set(plazaX - 6.8, 0.45, plazaZ);
-  const stateFlag = makeCivicFlagPole([state.accentHex, 0xfef3c7, state.roofHex], false, track);
+  const stateFlag = makeCivicFlagPole([state.accentHex, 0xfef3c7, state.roofHex], false, track, matPool);
   stateFlag.position.set(plazaX + 6.8, 0.45, plazaZ);
   group.add(tiranga, stateFlag);
 
@@ -467,11 +499,18 @@ export function buildMacroWorldLayer(
     track,
   );
   sysBoard.position.set(plazaX, 3.2, plazaZ - 1.2);
-  const postL = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.14, 3.4, 6)), track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7, roughness: 0.3 })));
+  const postL = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.14, 3.4, 6)), getMacroMat(matPool, track, 0x94a3b8, 0.3, 0.7));
   postL.position.set(plazaX - 3.6, 1.7, plazaZ - 1.2);
   const postR = postL.clone();
   postR.position.x = plazaX + 3.6;
   group.add(sysBoard, postL, postR);
+
+  const mergedMacroGeos = mergeStaticByMaterial(group, {
+    sectorSize: 180,
+    shadowRadiusThreshold: 999,
+    namePrefix: `macro_${state.id}`,
+  });
+  for (const geo of mergedMacroGeos) track(geo);
 
   return { group, boxes };
 }

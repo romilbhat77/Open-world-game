@@ -733,7 +733,25 @@ const KM_SIGNS: KmSignData[] = [
   { x: 1760, z: -11, kmToJammu: 0, label: 'JAMMU CITY' },
 ];
 
+export const MANSION_ESTATE = {
+  cx: -102,
+  cz: -238,
+  minX: -158,
+  maxX: -46,
+  minZ: -288,
+  maxZ: -188,
+  houseCx: -102,
+  houseCz: -244,
+  spawnX: -102,
+  spawnZ: -229,
+  spawnYaw: Math.PI,
+  gateX: -112,
+  gateZ: -190,
+  gateHalfW: 5.5,
+} as const;
+
 export const FAST_TRAVEL_LANDMARKS: FastTravelLandmark[] = [
+  { id: 'home', name: 'Luxury Mansion', x: MANSION_ESTATE.spawnX, z: MANSION_ESTATE.spawnZ, color: '#ef4444' },
   { id: 'center', name: 'City Center', x: -18, z: 4.5, color: '#f4c44e' },
   { id: 'station_srinagar', name: 'Srinagar Station', x: SRINAGAR_STATION_X, z: 226, color: '#0ea5e9' },
   { id: 'bus_stand_srinagar', name: 'Srinagar Bus Stand', x: 24, z: 152, color: '#f59e0b' },
@@ -781,7 +799,8 @@ const ROADS: RectZone[] = [
   { cx: 79, cz: 56, w: 72, d: 8.8, isBridge: true, hasSnow: true, label: 'South Dal Bridge' },
   { cx: 112, cz: 0, w: 9.2, d: 124, hasSnow: true, label: 'East Resort Promenade' },
 
-  // Outer Connector Avenues
+  // Outer Connector Avenues & Connected Mansion Estate Driveway
+  { cx: -112, cz: -164, w: 10.5, d: 52.0, isHighway: false, hasSnow: false, label: 'Mansion Estate Driveway' },
   { cx: -195, cz: -140, w: 220, d: 11.0, isHighway: true, hasSnow: false, label: 'Hospital Expressway' },
   { cx: -290, cz: -70, w: 11.0, d: 150, isHighway: true, hasSnow: false, label: 'Medical Center Blvd' },
   { cx: 230, cz: -162, w: 320, d: 11.0, isHighway: true, hasSnow: false, label: 'University Parkway' },
@@ -1185,7 +1204,7 @@ export function getCityLayout(stageNumber: number): CityLayout {
     targetPct: 72,
     timeTotal: Math.max(240, 420 - loopTier * 15),
     shiftBonusBase: 480 + cycle * 90 + loopTier * 140,
-    spawn: { x: -18.0, z: 4.5, yaw: Math.PI / 2 },
+    spawn: { x: MANSION_ESTATE.spawnX, z: MANSION_ESTATE.spawnZ, yaw: MANSION_ESTATE.spawnYaw },
     jcbSpawn: { x: 16.0, z: 68.5, yaw: 0 },
     roads: ROADS,
     lakes: LAKES,
@@ -1268,6 +1287,14 @@ export function getDistrictNameAt(x: number, z: number): string {
   if (x > 1050 && x < JAMMU_CITY_X - 240) {
     const km = Math.max(1, Math.round((JAMMU_CITY_X - x) / 450));
     return `Jammu Hwy · ${km} km`;
+  }
+  if (
+    x >= MANSION_ESTATE.minX - 4 &&
+    x <= MANSION_ESTATE.maxX + 4 &&
+    z >= MANSION_ESTATE.minZ - 4 &&
+    z <= MANSION_ESTATE.maxZ + 4
+  ) {
+    return 'Residency Luxury Estate';
   }
   if (Math.hypot(x - SRINAGAR_STATION_X, z - 214) < 68) return 'Srinagar Railway Station';
   if (Math.hypot(x - AIRPORTS[0].cx, z - AIRPORTS[0].cz) < 220) return 'Srinagar Intl Airport';

@@ -122,6 +122,7 @@ export interface ClonedHumanResult {
   pantMat?: THREE.MeshStandardMaterial;
   mixer: THREE.AnimationMixer;
   actions: Map<string, THREE.AnimationAction>;
+  usesGlbRig?: boolean;
   playClip: (name: string, fadeSec?: number) => void;
   update: (dt: number, speed?: number, isTalking?: boolean) => void;
 }
@@ -661,14 +662,17 @@ class ModelAssetCacheManager {
   }
 
   public async preloadCoreAssets(): Promise<void> {
-    // Fixed startup core pool: preload 3 human prototypes + 8 core vehicles (including City Black Taxi!)
-    for (const spec of HUMAN_MODEL_SPECS.slice(0, 3)) {
-      await this.loadHumanModel(spec).catch(() => null);
+    // Preload clothed male player avatars + key NPC humans
+    for (const spec of [HUMAN_MODEL_SPECS[2], HUMAN_MODEL_SPECS[5], HUMAN_MODEL_SPECS[0], HUMAN_MODEL_SPECS[1]]) {
+      if (spec) await this.loadHumanModel(spec).catch(() => null);
     }
 
     const coreVehicleNames = [
-      'car_classic_coupe.glb',
       'car_ferrari_supercar.glb',
+      'car_luxury_concept.glb',
+      'car_classic_coupe.glb',
+      'suv_luxury_patrol.glb',
+      'pf_wedge-coupe-80s-9f8b5e.glb',
       'pf_amsterdam-black-taxi-4483ef.glb',
       'pf_berlin-ivory-taxi-8b5577.glb',
       'pf_police-cruiser-a2d25e.glb',
@@ -1036,15 +1040,13 @@ class ModelAssetCacheManager {
       );
       bodyPivot.add(fallback);
 
-      // Avoid kicking off heavy 4K texture downloads/downscales mid-gameplay;
-      // only attach asynchronously when still in startup/loading phase.
-      if (!this.liveGameplay) {
-        void this.loadVehicleModel(spec)
-          .then((proto) => {
-            this.pendingSwapQueue.push({ kind: 'vehicle', task: () => populateModel(proto) });
-          })
-          .catch(() => {});
-      }
+      // Always load real GLB model asynchronously (throttled via pendingSwapQueue) so parked mansion supercars
+      // never stay permanently stuck on squashed placeholder geometry!
+      void this.loadVehicleModel(spec)
+        .then((proto) => {
+          this.pendingSwapQueue.push({ kind: 'vehicle', task: () => populateModel(proto) });
+        })
+        .catch(() => {});
     }
 
     const boundingRadius = spec.targetLength * 0.52;
@@ -1220,6 +1222,7 @@ class ModelAssetCacheManager {
       mouth,
       mixer,
       actions,
+      usesGlbRig: false,
       playClip,
       update,
     };
@@ -1314,6 +1317,7 @@ class ModelAssetCacheManager {
       }
       hasEmbeddedWalk = actions.has('walk') || actions.has('run') || actions.has('walking') || actions.has('running');
       hasAttachedModel = true;
+      result.usesGlbRig = true;
 
       // Capture rest rotations & detect horizontal T-pose arms so procedural animations drop them naturally
       restRot.lArmX = leftArm.rotation.x;
@@ -1371,13 +1375,17 @@ class ModelAssetCacheManager {
     const cached = this.humanPrototypes.get(chosenSpec.id);
     if (cached) {
       attachModel(cached.group, cached.clips, cached.normScale, cached.normOffset);
-    } else if (!this.liveGameplay) {
+    } else if (options.isPlayer || !this.liveGameplay) {
       void this.loadHumanModel(chosenSpec)
         .then((proto) => {
-          this.pendingSwapQueue.push({
-            kind: 'human',
-            task: () => attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset),
-          });
+          if (options.isPlayer) {
+            attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset);
+          } else {
+            this.pendingSwapQueue.push({
+              kind: 'human',
+              task: () => attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset),
+            });
+          }
         })
         .catch(() => {});
     }

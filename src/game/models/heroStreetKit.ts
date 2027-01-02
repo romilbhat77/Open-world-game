@@ -303,72 +303,50 @@ function buildHeroDeodarTree(
   return g;
 }
 
-/** Builds a bare winter Kashmiri Chinar, Poplar, or Willow using branching multi-level limbs. */
+/** Builds a lush vibrant green leafy tree (replacing bare leafless winter branch trees!). */
 function buildBareWinterTree(
   species: 'chinar' | 'poplar' | 'willow',
   scale: number,
   seed: number,
   barkMat: THREE.Material,
-  snowMat: THREE.Material,
+  _snowMat: THREE.Material,
   track: <T extends THREE.BufferGeometry | THREE.Material>(x: T) => T,
 ): THREE.Group {
   const g = new THREE.Group();
   const rand = seeded(seed);
 
-  const trunkH = (species === 'poplar' ? 8.4 : species === 'chinar' ? 4.8 : 4.2) * scale;
-  const rTop = (species === 'poplar' ? 0.08 : 0.2) * scale;
-  const rBot = (species === 'poplar' ? 0.22 : 0.36) * scale;
-  const trunk = new THREE.Mesh(track(new THREE.CylinderGeometry(rTop, rBot, trunkH, 9)), barkMat);
+  const trunkH = (species === 'poplar' ? 5.6 : species === 'chinar' ? 4.2 : 3.8) * scale;
+  const rTop = (species === 'poplar' ? 0.14 : 0.22) * scale;
+  const rBot = (species === 'poplar' ? 0.28 : 0.36) * scale;
+  const trunk = new THREE.Mesh(track(new THREE.CylinderGeometry(rTop, rBot, trunkH, 7)), barkMat);
   trunk.position.y = trunkH * 0.5 - 0.12;
-  trunk.castShadow = true;
+  trunk.castShadow = false;
   trunk.receiveShadow = true;
   g.add(trunk);
 
-  const addLimb = (
-    origin: THREE.Vector3,
-    dir: THREE.Vector3,
-    len: number,
-    radB: number,
-    radT: number,
-    depth: number,
-  ) => {
-    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-    const limb = new THREE.Mesh(track(new THREE.CylinderGeometry(radT, radB, len, depth === 0 ? 6 : 5)), barkMat);
-    const mid = origin.clone().addScaledVector(dir.clone().normalize(), len * 0.5);
-    limb.position.copy(mid);
-    limb.quaternion.copy(quat);
-    limb.castShadow = depth === 0;
-    g.add(limb);
+  const greenTone = species === 'poplar' ? 0x2f7d32 : species === 'willow' ? 0x3b8c42 : 0x256d2c;
+  const leafMat = track(
+    new THREE.MeshStandardMaterial({
+      color: greenTone,
+      roughness: 0.86,
+      metalness: 0.0,
+    }),
+  );
 
-    if (depth === 0) {
-      const tipSnow = new THREE.Mesh(track(new THREE.BoxGeometry(radB * 1.4, 0.055 * scale, len * 0.45)), snowMat);
-      tipSnow.position.copy(mid).add(new THREE.Vector3(0, radB * 0.9, 0));
-      tipSnow.quaternion.copy(quat);
-      g.add(tipSnow);
-    }
-
-    if (depth < 2) {
-      const tip = origin.clone().addScaledVector(dir.clone().normalize(), len * 0.92);
-      const children = depth === 0 ? 2 : 2;
-      for (let c = 0; c < children; c++) {
-        const yaw = Math.atan2(dir.x, dir.z) + (c === 0 ? 0.65 : -0.65) + (rand() - 0.5) * 0.5;
-        const spread = species === 'poplar' ? 0.24 : species === 'willow' ? 0.72 : 0.58;
-        const ny = species === 'willow' && depth === 1 ? -0.35 - rand() * 0.25 : 0.55 + rand() * 0.45;
-        const nextDir = new THREE.Vector3(Math.sin(yaw) * spread, ny, Math.cos(yaw) * spread).normalize();
-        addLimb(tip, nextDir, len * (0.62 + rand() * 0.14), radT, radT * 0.52, depth + 1);
-      }
-    }
-  };
-
-  const primaryCount = species === 'poplar' ? 6 : 5;
-  for (let i = 0; i < primaryCount; i++) {
-    const hFrac = species === 'poplar' ? 0.36 + (i / primaryCount) * 0.55 : 0.72 + (i % 2) * 0.18;
-    const origin = new THREE.Vector3(0, trunkH * hFrac, 0);
-    const ang = (i / primaryCount) * Math.PI * 2 + rand() * 0.5;
-    const tilt = species === 'poplar' ? 0.28 : species === 'willow' ? 0.76 : 0.66;
-    const dir = new THREE.Vector3(Math.sin(ang) * tilt, species === 'poplar' ? 0.92 : 0.68, Math.cos(ang) * tilt).normalize();
-    const len = (species === 'poplar' ? 2.1 : species === 'chinar' ? 2.85 : 2.5) * scale;
-    addLimb(origin, dir, len, rTop * 0.78, rTop * 0.34, 0);
+  // Full vibrant green leafy canopy (low poly, merged cleanly per sector by mergeStaticByMaterial!)
+  const crownBaseY = trunkH * 0.88;
+  const clusters = species === 'poplar' ? 3 : 4;
+  for (let i = 0; i < clusters; i++) {
+    const rad = (species === 'poplar' ? 1.5 - i * 0.18 : 2.1 - i * 0.22 + (rand() - 0.5) * 0.2) * scale;
+    const lobe = new THREE.Mesh(track(new THREE.DodecahedronGeometry(Math.max(0.9, rad), 1)), leafMat);
+    const ox = i === 0 ? 0 : (rand() - 0.5) * 1.45 * scale;
+    const oz = i === 0 ? 0 : (rand() - 0.5) * 1.45 * scale;
+    const oy = crownBaseY + i * (species === 'poplar' ? 1.35 : 0.55) * scale;
+    lobe.position.set(ox, oy, oz);
+    lobe.scale.set(1.08, species === 'poplar' ? 1.32 : 0.84, 1.05);
+    lobe.castShadow = false;
+    lobe.receiveShadow = true;
+    g.add(lobe);
   }
 
   return g;

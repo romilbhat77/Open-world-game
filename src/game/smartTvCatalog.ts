@@ -5,7 +5,8 @@ export type SmartTvCategory =
   | 'Sports'
   | 'News'
   | 'Science'
-  | 'Kids';
+  | 'Kids'
+  | 'Spiritual';
 
 export const SMART_TV_CATEGORIES: SmartTvCategory[] = [
   'Movies',
@@ -15,11 +16,117 @@ export const SMART_TV_CATEGORIES: SmartTvCategory[] = [
   'News',
   'Science',
   'Kids',
+  'Spiritual',
 ];
 
+export type AirtelDthPackId =
+  | 'mega_vip'
+  | 'kids_cartoons'
+  | 'bollywood_regional'
+  | 'music_beats'
+  | 'sports_hd'
+  | 'news_affairs'
+  | 'infotainment'
+  | 'spiritual';
+
+export interface AirtelDthPackage {
+  id: AirtelDthPackId;
+  name: string;
+  shortName: string;
+  priceMonthly: number;
+  description: string;
+  categories: SmartTvCategory[];
+  accentHex: string;
+}
+
+export const AIRTEL_DTH_PACKAGES: AirtelDthPackage[] = [
+  {
+    id: 'mega_vip',
+    name: 'All-In-One Mega VIP Pack',
+    shortName: 'Mega VIP',
+    priceMonthly: 699,
+    description: 'Every channel across Movies, Cartoons, Sports HD, Music, News, Science, Kids & Spiritual.',
+    categories: SMART_TV_CATEGORIES,
+    accentHex: '#ef4444',
+  },
+  {
+    id: 'kids_cartoons',
+    name: 'Kids & Cartoons Pack',
+    shortName: 'Kids & Toons',
+    priceMonthly: 149,
+    description: 'Anime, cartoons, nursery rhymes, science quests & kids adventures.',
+    categories: ['Kids', 'Cartoons'],
+    accentHex: '#f59e0b',
+  },
+  {
+    id: 'bollywood_regional',
+    name: 'Bollywood & Regional Films Pack',
+    shortName: 'Movies & Regional',
+    priceMonthly: 199,
+    description: 'Blockbuster cinema, regional classics, action reels & HD premieres.',
+    categories: ['Movies'],
+    accentHex: '#ec4899',
+  },
+  {
+    id: 'music_beats',
+    name: 'Music & Beats Pack',
+    shortName: 'Music & Beats',
+    priceMonthly: 129,
+    description: '24×7 Bollywood hits, Lo-Fi chill, EDM festivals, classical & acoustic.',
+    categories: ['Music'],
+    accentHex: '#8b5cf6',
+  },
+  {
+    id: 'sports_hd',
+    name: 'Sports HD Pack',
+    shortName: 'Sports HD',
+    priceMonthly: 229,
+    description: 'Live cricket, football leagues, F1 racing, tennis & combat sports.',
+    categories: ['Sports'],
+    accentHex: '#22c55e',
+  },
+  {
+    id: 'news_affairs',
+    name: 'News & Current Affairs Pack',
+    shortName: 'News 24×7',
+    priceMonthly: 99,
+    description: 'National bulletins, global headlines, weather radar & market desks.',
+    categories: ['News'],
+    accentHex: '#38bdf8',
+  },
+  {
+    id: 'infotainment',
+    name: 'Infotainment & Discovery Pack',
+    shortName: 'Discovery HD',
+    priceMonthly: 169,
+    description: 'Wildlife, space, engineering, oceans, history & science documentaries.',
+    categories: ['Science'],
+    accentHex: '#14b8a6',
+  },
+  {
+    id: 'spiritual',
+    name: 'Spiritual & Devotional Pack',
+    shortName: 'Spiritual',
+    priceMonthly: 89,
+    description: 'Morning aarti, bhajans, kirtan, yoga, meditation & sacred discourses.',
+    categories: ['Spiritual'],
+    accentHex: '#fb923c',
+  },
+];
+
+export function getAirtelPackById(packId: string | undefined): AirtelDthPackage {
+  return AIRTEL_DTH_PACKAGES.find((p) => p.id === packId) ?? AIRTEL_DTH_PACKAGES[0];
+}
+
+export function isChannelInPack(channel: SmartTvChannel, packId: string | undefined): boolean {
+  if (!packId || packId === 'mega_vip') return true;
+  const pack = getAirtelPackById(packId);
+  return pack.categories.includes(channel.category);
+}
+
 export interface SmartTvChannel {
-  id: number; // 1..1500
-  code: string; // "0001".."1500"
+  id: number; // 1..1600
+  code: string; // "0001".."1600"
   name: string;
   logoCode: string;
   category: SmartTvCategory;
@@ -32,25 +139,26 @@ export interface SmartTvChannel {
 }
 
 const NETWORK_PREFIXES: Record<SmartTvCategory, string[]> = {
-  Movies: ['CineMax', 'StarCinema', 'PrimeFlix', 'SilverScreen', 'ActionBox', 'RetroReel', 'BolliGold', 'NoirHD', 'Blockbuster', 'IndieVault'],
-  Cartoons: ['ToonBox', 'AnimeWave', 'PixelPop', 'ChibiTV', 'SketchJet', 'MegaToon', 'HeroArc', 'CloudToon', 'ComicPlus', 'OtakuHD'],
-  Music: ['BeatPulse', 'RhythmHD', 'BassDrop', 'MelodyFM', 'SynthWave', 'IndieGroove', 'AcousticLive', 'PopChart', 'ClassicalAir', 'NightBeats'],
-  Sports: ['ArenaLive', 'Cricket360', 'GoalRush', 'TurboTrack', 'CourtSide', 'KnockoutHD', 'ApexSports', 'ProLeague', 'MatchDay', 'UltraSport'],
-  News: ['WorldDesk', 'Metro24', 'GlobalWire', 'CivicPulse', 'EconToday', 'WeatherNet', 'HeadlineHD', 'PrimeNews', 'BharatLive', 'Signal24'],
-  Science: ['CosmosHD', 'LabFocus', 'TerraGeo', 'BioScope', 'QuantumAir', 'TechEdge', 'DeepOcean', 'AstroNet', 'NaturePeak', 'MakerTV'],
-  Kids: ['SunnySprout', 'WonderCubs', 'BrightStar', 'PlayNest', 'StoryLand', 'HappyBugs', 'PuzzleKid', 'RainbowTV', 'JuniorJoy', 'DreamPop'],
+  Movies: ['StarGold', 'SonyMAX', 'ZeeCinema', 'ColorsCine', 'CineMax', 'BolliHD', 'PrimeFlix', 'ActionBox', 'RegionalHD', 'ClassicReel'],
+  Cartoons: ['CartoonNet', 'PogoHD', 'Animax', 'DisneyToon', 'NickelToon', 'AnimeWave', 'ChibiTV', 'HeroArc', 'MegaToon', 'MangaPlus'],
+  Music: ['MTVBass', '9XMBeats', 'ZingHD', 'VH1Air', 'RhythmHD', 'LoFiFM', 'SynthWave', 'MelodyAir', 'ClassicalHD', 'PopChart'],
+  Sports: ['StarSports', 'SonyTen', 'Cricket360', 'GoalRush', 'F1Track', 'CourtSide', 'ApexSports', 'ProLeague', 'MatchDay', 'UltraSport'],
+  News: ['AajTak', 'NDTV24', 'IndiaToday', 'BBCWorld', 'Metro24', 'CivicPulse', 'EconToday', 'WeatherNet', 'PrimeNews', 'BharatLive'],
+  Science: ['Discovery', 'NatGeoHD', 'HistoryTV', 'CosmosHD', 'TerraGeo', 'BioScope', 'QuantumAir', 'TechEdge', 'DeepOcean', 'AstroNet'],
+  Kids: ['NickJr', 'BabyTV', 'SunnySprout', 'WonderCubs', 'BrightStar', 'PlayNest', 'StoryLand', 'RainbowTV', 'JuniorJoy', 'DreamPop'],
+  Spiritual: ['AasthaHD', 'SanskarTV', 'BhaktiAir', 'KirtanLive', 'YogaPeace', 'DharmaHD', 'Mandir24', 'GangaLive', 'ShantiTV', 'VedaPlus'],
 };
 
 const SHOW_TITLES: Record<SmartTvCategory, string[]> = {
   Movies: [
-    'Midnight Express Run', 'Himalayan Storm', 'Neon Harbor', 'The Last Horizon', 'Crimson Valley',
+    'Sholay 4K Restored', 'Himalayan Storm', 'Neon Harbor', 'The Last Horizon', 'Crimson Valley',
     'Steel & Velvet', 'Golden Compass', 'Shadow Boulevard', 'Emerald Heist', 'Desert Mirage',
     'Clockwork Train', 'Silver Tide', 'Skyline Pursuit', 'Winter Watch', 'Amber Lantern',
   ],
   Cartoons: [
-    'Rocket Fox Adventures', 'Skyblade Academy', 'Turbo Pals', 'Cloud Kingdom', 'Mecha Robo Squad',
-    'Ninja Noodles', 'Stardust Kitties', 'Pixel Raiders', 'Thunder Duck', 'Dragon Courier',
-    'Astro Hamsters', 'Gadget Crew', 'Crystal Quest', 'Bouncy Bears', 'Neon Drift Kids',
+    'Shinchan Family Hour', 'Doraemon Future Lab', 'Rocket Fox Adventures', 'Skyblade Academy', 'Turbo Pals',
+    'Mecha Robo Squad', 'Ninja Noodles', 'Stardust Kitties', 'Pixel Raiders', 'Thunder Duck',
+    'Dragon Courier', 'Astro Hamsters', 'Gadget Crew', 'Crystal Quest', 'Neon Drift Kids',
   ],
   Music: [
     'Top 40 Live Countdown', 'Lo-Fi Study Sessions', 'Midnight Synth Club', 'Acoustic Rooftop',
@@ -58,12 +166,12 @@ const SHOW_TITLES: Record<SmartTvCategory, string[]> = {
     'Electronic Pulse', 'Piano Reflections', 'Drum & Bass Live', 'Vinyl Classics', 'Morning Chill',
   ],
   Sports: [
-    'Premier Cricket Live', 'Championship Football', 'Grand Prix Qualifying', 'Center Court Open',
+    'India vs Australia Live', 'Premier League Live', 'Grand Prix Qualifying', 'Center Court Open',
     'Pro Hoops Overtime', 'Mountain Bike Rally', 'World Athletics Final', 'Badminton Masters',
-    'Boxing Night Main Event', 'Classic Derby Replay', 'Ski Jump Cup', 'Surf Pipeline Pro',
+    'Boxing Night Main Event', 'Classic Derby Replay', 'Ski Jump Cup', 'IPL Highlights HD',
   ],
   News: [
-    'Breaking World Bulletin', 'Morning Market Brief', 'National Weather Map', 'City Traffic Live',
+    'Breaking National Bulletin', 'Morning Market Brief', 'All-India Weather Radar', 'City Traffic Live',
     'Tech Industry Hour', 'Global Headlines', 'Evening Debate Desk', 'Travel & Aviation Report',
     'Regional Metro Update', 'Science & Health Brief', 'Sports Desk Recap', 'Weekend Digest',
   ],
@@ -77,19 +185,25 @@ const SHOW_TITLES: Record<SmartTvCategory, string[]> = {
     'Bedtime Storytime', 'Animal Sounds Safari', 'Little Chefs Kitchen', 'Color Magic Studio',
     'Tiny Train Station', 'Rainy Day Rhymes', 'Garden Explorers', 'Starlight Lullabies',
   ],
+  Spiritual: [
+    'Morning Ganga Aarti', 'Vaishno Devi Live', 'Golden Temple Kirtan', 'Suryanamskar Yoga',
+    'Bhagavad Gita Discourse', 'Evening Sandhya Bhajan', 'Himalayan Meditation', 'Sacred Chants HD',
+    'Peaceful Flute Rag', 'Temple Bells Live', 'Pranayama Morning', 'Devotional Classics',
+  ],
 };
 
 const PALETTES: Record<SmartTvCategory, Array<[string, string, string]>> = {
-  Movies: [['#0f172a', '#312e81', '#f59e0b'], ['#1e1b4b', '#7f1d1d', '#fbbf24'], ['#111827', '#1e3a5f', '#38bdf8']],
+  Movies: [['#1f0612', '#7f1d1d', '#fbbf24'], ['#0f172a', '#312e81', '#f59e0b'], ['#111827', '#1e3a5f', '#38bdf8']],
   Cartoons: [['#1d4ed8', '#ec4899', '#fde047'], ['#7c3aed', '#06b6d4', '#a3e635'], ['#ea580c', '#db2777', '#facc15']],
   Music: [['#3b0764', '#be185d', '#38bdf8'], ['#064e3b', '#0d9488', '#f472b6'], ['#172554', '#4f46e5', '#fb923c']],
   Sports: [['#064e3b', '#166534', '#facc15'], ['#0f172a', '#1d4ed8', '#22c55e'], ['#450a0a', '#b91c1c', '#fde047']],
-  News: [['#0c4a6e', '#1e293b', '#ef4444'], ['#172554', '#0f172a', '#f97316'], ['#1e293b', '#334155', '#38bdf8']],
+  News: [['#450a0a', '#0f172a', '#ef4444'], ['#0c4a6e', '#1e293b', '#f97316'], ['#1e293b', '#334155', '#38bdf8']],
   Science: [['#082f49', '#0f766e', '#2dd4bf'], ['#090d16', '#1e1b4b', '#38bdf8'], ['#14532d', '#0369a1', '#a3e635']],
   Kids: [['#0284c7', '#f59e0b', '#fef08a'], ['#16a34a', '#06b6d4', '#fb7185'], ['#8b5cf6', '#f97316', '#bef264']],
+  Spiritual: [['#431407', '#b45309', '#fde047'], ['#451a03', '#c2410c', '#fbbf24'], ['#2e1065', '#9a3412', '#fef08a']],
 };
 
-export const TOTAL_SMART_TV_CHANNELS = 1500;
+export const TOTAL_SMART_TV_CHANNELS = 1600;
 
 let cachedCatalog: SmartTvChannel[] | null = null;
 
@@ -115,8 +229,9 @@ export function getSmartTvChannels(): SmartTvChannel[] {
           : cat === 'Cartoons' ? 132 + (i % 20)
             : cat === 'Kids' ? 108 + (i % 12)
               : cat === 'News' ? 96 + (i % 8)
-                : cat === 'Movies' ? 84 + (i % 18)
-                  : 76 + (i % 14);
+                : cat === 'Spiritual' ? 68 + (i % 10)
+                  : cat === 'Movies' ? 84 + (i % 18)
+                    : 76 + (i % 14);
     list.push({
       id: i,
       code,
@@ -124,7 +239,7 @@ export function getSmartTvChannels(): SmartTvChannel[] {
       logoCode,
       category: cat,
       showTitle,
-      subtitle: `${cat} · Live Broadcast · 1080p`,
+      subtitle: `${cat} · Airtel DTH 1080i HD`,
       primaryColor: pal[0],
       secondaryColor: pal[1],
       accentColor: pal[2],
@@ -142,8 +257,8 @@ export function getSmartTvChannelById(id: number): SmartTvChannel {
 }
 
 /**
- * Renders live animated TV broadcast artwork onto a 2D canvas.
- * Called ONLY while TV is powered ON and player is inside the house (0 FPS cost outside).
+ * Renders live animated Airtel Digital TV (DTH) broadcast artwork onto a 2D canvas.
+ * Called ONLY while TV is powered ON and player is near the Mansion TV lounge.
  */
 export function renderSmartTvFrame(
   ctx: CanvasRenderingContext2D,
@@ -156,11 +271,11 @@ export function renderSmartTvFrame(
   muted: boolean,
   staticBurst: number, // 0..1 when tuning
   osdAlpha: number, // 0..1 channel info banner visibility
+  packId?: string,
 ): void {
   if (!poweredOn) {
     ctx.fillStyle = '#06090e';
     ctx.fillRect(0, 0, width, height);
-    // Tiny standby LED glow in bottom-right bezel corner
     ctx.fillStyle = 'rgba(239,68,68,0.65)';
     ctx.beginPath();
     ctx.arc(width - 18, height - 14, 3.2, 0, Math.PI * 2);
@@ -168,194 +283,157 @@ export function renderSmartTvFrame(
     return;
   }
 
+  // Tuning static burst
+  if (staticBurst > 0.05) {
+    ctx.fillStyle = '#111827';
+    ctx.fillRect(0, 0, width, height);
+    for (let y = 0; y < height; y += 6) {
+      const shade = Math.floor(80 + Math.random() * 165);
+      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+      ctx.fillRect(0, y, width, 4);
+    }
+    ctx.fillStyle = 'rgba(220,38,38,0.92)';
+    ctx.fillRect(width * 0.5 - 92, height * 0.5 - 24, 184, 48);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`AIRTEL CH ${channel.code}`, width * 0.5, height * 0.5 + 7);
+    ctx.textAlign = 'left';
+    return;
+  }
+
+  // Show subscription screen if channel isn't in player's active DTH bouquet
+  if (!isChannelInPack(channel, packId)) {
+    const grad = ctx.createLinearGradient(0, 0, width, height);
+    grad.addColorStop(0, '#2a070b');
+    grad.addColorStop(1, '#0f172a');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(width * 0.14, height * 0.24, width * 0.72, 4);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fef2f2';
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText('Airtel Digital TV', width * 0.5, height * 0.36);
+    ctx.fillStyle = '#fde68a';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(`CH ${channel.code} · ${channel.name}`, width * 0.5, height * 0.48);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '13px sans-serif';
+    ctx.fillText('Not included in your active bouquet.', width * 0.5, height * 0.6);
+    ctx.fillStyle = '#86efac';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('Switch to Mega VIP or this Pack on Remote', width * 0.5, height * 0.71);
+    ctx.textAlign = 'left';
+    return;
+  }
+
   // Animated background gradient
-  const grad = ctx.createLinearGradient(0, 0, width, height);
+  const grad = ctx.createLinearGradient(
+    Math.sin(elapsed * 0.5) * width * 0.25,
+    0,
+    width,
+    height + Math.cos(elapsed * 0.4) * 60,
+  );
   grad.addColorStop(0, channel.primaryColor);
-  grad.addColorStop(0.55 + Math.sin(elapsed * 0.5) * 0.1, channel.secondaryColor);
-  grad.addColorStop(1, channel.primaryColor);
+  grad.addColorStop(1, channel.secondaryColor);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-
-  // Distinct live procedural motion graphic per TV category!
+  // Category-specific animated broadcast graphics
   if (channel.category === 'Music') {
-    const bars = 24;
-    const bw = (width - 64) / bars;
+    const bars = 28;
+    const barW = (width - 40) / bars;
     for (let i = 0; i < bars; i++) {
-      const hNorm =
-        0.22 +
-        0.58 *
-          Math.abs(
-            Math.sin(elapsed * 5.2 + i * 0.45 + channel.id) *
-              Math.cos(elapsed * 2.1 + i * 0.2),
-          );
-      const bh = hNorm * (height * 0.52);
-      ctx.fillStyle = i % 3 === 0 ? channel.accentColor : 'rgba(255,255,255,0.72)';
-      ctx.fillRect(32 + i * bw + 2, height - 62 - bh, bw - 4, bh);
+      const h = (0.18 + 0.62 * Math.abs(Math.sin(elapsed * 5.2 + i * 0.52))) * height * 0.62;
+      ctx.fillStyle = i % 2 === 0 ? channel.accentColor : 'rgba(255,255,255,0.65)';
+      ctx.fillRect(20 + i * barW, height - 46 - h, barW - 4, h);
     }
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(cx, cy * 0.72, 42 + Math.sin(elapsed * 6) * 8, 0, Math.PI * 2);
-    ctx.stroke();
   } else if (channel.category === 'Sports') {
-    // Field markings & animated live ball/tracker
-    ctx.strokeStyle = 'rgba(255,255,255,0.32)';
-    ctx.lineWidth = 2.5;
-    ctx.strokeRect(28, 36, width - 56, height - 92);
+    ctx.fillStyle = 'rgba(22,101,52,0.55)';
+    ctx.fillRect(0, height * 0.52, width, height * 0.48);
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(24, height * 0.56, width - 48, height * 0.3);
+    const ballX = 48 + (width - 96) * (0.5 + 0.45 * Math.sin(elapsed * 2.2));
+    const ballY = height * 0.68 - Math.abs(Math.sin(elapsed * 4.4)) * 42;
+    ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.moveTo(cx, 36);
-    ctx.lineTo(cx, height - 56);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, cy - 10, 38, 0, Math.PI * 2);
-    ctx.stroke();
-    const bx = cx + Math.sin(elapsed * 1.9 + channel.id) * (width * 0.34);
-    const by = cy - 10 + Math.cos(elapsed * 2.7 + channel.id) * (height * 0.22);
-    ctx.fillStyle = channel.accentColor;
-    ctx.beginPath();
-    ctx.arc(bx, by, 10, 0, Math.PI * 2);
+    ctx.arc(ballX, ballY, 11, 0, Math.PI * 2);
     ctx.fill();
-    // Live scoreboard strip
-    ctx.fillStyle = 'rgba(0,0,0,0.68)';
-    ctx.fillRect(28, 42, 168, 28);
-    ctx.fillStyle = '#fef08a';
-    ctx.font = 'bold 13px monospace';
-    const scA = (channel.id * 3 + Math.floor(elapsed * 0.08)) % 9;
-    const scB = (channel.id * 2 + Math.floor(elapsed * 0.06)) % 7;
-    ctx.fillText(`LIVE  ${scA} - ${scB}   ${Math.floor(elapsed) % 90}'`, 38, 61);
-  } else if (channel.category === 'Cartoons' || channel.category === 'Kids') {
-    // Bouncy cheerful characters & clouds
-    for (let i = 0; i < 6; i++) {
-      const px = ((elapsed * (38 + i * 11) + i * 95) % (width + 80)) - 40;
-      const py = height * 0.28 + Math.sin(elapsed * 3.1 + i * 1.3) * 34 + (i % 2) * 36;
-      const r = 18 + (i % 3) * 8;
-      ctx.fillStyle = i % 2 === 0 ? channel.accentColor : 'rgba(255,255,255,0.86)';
-      ctx.beginPath();
-      ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#0f172a';
-      ctx.beginPath();
-      ctx.arc(px - 5, py - 3, 2.5, 0, Math.PI * 2);
-      ctx.arc(px + 5, py - 3, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  } else if (channel.category === 'Science') {
-    // Orbiting atoms & planetary rings
-    ctx.save();
-    ctx.translate(cx, cy - 12);
-    for (let i = 0; i < 3; i++) {
-      ctx.rotate(Math.PI / 3);
-      ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+  } else if (channel.category === 'Spiritual') {
+    // Glowing golden mandala & temple flame
+    const cx = width * 0.5;
+    const cy = height * 0.46;
+    for (let r = 0; r < 4; r++) {
+      ctx.strokeStyle = `rgba(253,224,71,${0.18 + r * 0.1})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 108, 36, 0, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 34 + r * 26 + Math.sin(elapsed * 1.4 + r) * 5, 0, Math.PI * 2);
       ctx.stroke();
-      const ang = elapsed * (1.4 + i * 0.5) + i;
-      ctx.fillStyle = channel.accentColor;
+    }
+    const flameH = 26 + Math.sin(elapsed * 8.5) * 4;
+    ctx.fillStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - flameH);
+    ctx.quadraticCurveTo(cx + 18, cy + 8, cx, cy + 16);
+    ctx.quadraticCurveTo(cx - 18, cy + 8, cx, cy - flameH);
+    ctx.fill();
+  } else if (channel.category === 'Cartoons' || channel.category === 'Kids') {
+    for (let i = 0; i < 6; i++) {
+      const cx = (width * ((i + 0.5) / 6) + Math.sin(elapsed * 1.8 + i) * 28 + width) % width;
+      const cy = height * 0.45 + Math.cos(elapsed * 2.4 + i * 1.3) * 48;
+      ctx.fillStyle = i % 2 === 0 ? channel.accentColor : '#ffffff';
       ctx.beginPath();
-      ctx.arc(Math.cos(ang) * 108, Math.sin(ang) * 36, 6.5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 20 + (i % 3) * 7, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.restore();
-    ctx.fillStyle = '#e0f2fe';
-    ctx.beginPath();
-    ctx.arc(cx, cy - 12, 18, 0, Math.PI * 2);
-    ctx.fill();
   } else if (channel.category === 'News') {
-    // Rotating globe grid + broadcast headline desk
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(cx, cy - 18, 66, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let m = -2; m <= 2; m++) {
-      const rx = Math.max(4, Math.abs(Math.sin(elapsed * 0.8 + m * 0.55)) * 66);
-      ctx.beginPath();
-      ctx.ellipse(cx, cy - 18, rx, 66, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(0, height - 58, width, 24);
+    ctx.fillStyle = 'rgba(220,38,38,0.92)';
+    ctx.fillRect(0, height - 34, width, 34);
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 12px system-ui, sans-serif';
-    ctx.fillText('BREAKING', 14, height - 41);
-    const ticker = `  •  ${channel.showTitle.toUpperCase()}  •  LIVE GLOBAL COVERAGE  •  WEATHER CLEAR 21°C  •  CHANNEL ${channel.code}  `;
-    const offset = ((elapsed * 65) % 420);
-    ctx.fillStyle = 'rgba(15,23,42,0.9)';
-    ctx.fillRect(92, height - 58, width - 92, 24);
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(ticker + ticker, 102 - offset * 0.5, height - 41);
+    ctx.font = 'bold 12px sans-serif';
+    const ticker = `BREAKING: ${channel.showTitle} · All-India Live Update · Residency Road Clear · ${channel.name}   `;
+    const offset = (elapsed * 68) % (width + 420);
+    ctx.fillText(ticker + ticker, width - offset, height - 13);
   } else {
-    // Movies: widescreen cinematic bars, moody spotlight sweeps & film title
-    const sx = cx + Math.sin(elapsed * 0.75 + channel.id) * 110;
-    const spot = ctx.createRadialGradient(sx, cy - 10, 10, sx, cy - 10, 170);
-    spot.addColorStop(0, 'rgba(255,255,255,0.24)');
-    spot.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = spot;
-    ctx.fillRect(0, 0, width, height);
-    ctx.fillStyle = 'rgba(0,0,0,0.88)';
-    ctx.fillRect(0, 0, width, 28);
-    ctx.fillRect(0, height - 28, width, 28);
-    ctx.fillStyle = 'rgba(255,255,255,0.92)';
-    ctx.font = 'bold 26px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(channel.showTitle, cx, cy);
-    ctx.fillStyle = channel.accentColor;
-    ctx.font = '600 13px system-ui, sans-serif';
-    ctx.fillText('NOW SHOWING · DOLBY SURROUND', cx, cy + 26);
-    ctx.textAlign = 'left';
-  }
-
-  // Channel logo badge in top-right corner
-  ctx.fillStyle = 'rgba(0,0,0,0.58)';
-  ctx.fillRect(width - 96, 16, 80, 32);
-  ctx.fillStyle = channel.accentColor;
-  ctx.font = 'bold 14px system-ui, sans-serif';
-  ctx.fillText(channel.logoCode, width - 86, 37);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 11px monospace';
-  ctx.fillText('HD', width - 42, 36);
-
-  // Temporary OSD Channel Banner (fades nicely after tuning)
-  if (osdAlpha > 0.04) {
-    ctx.save();
-    ctx.globalAlpha = Math.min(1, osdAlpha);
-    ctx.fillStyle = 'rgba(9, 13, 22, 0.86)';
-    ctx.fillRect(16, height - 88, width - 32, 66);
-    ctx.fillStyle = channel.accentColor;
-    ctx.fillRect(16, height - 88, 6, 66);
-    ctx.fillStyle = channel.accentColor;
-    ctx.font = 'bold 22px monospace';
-    ctx.fillText(`CH ${channel.code}`, 34, height - 56);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 16px system-ui, sans-serif';
-    ctx.fillText(channel.name, 146, height - 58);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '13px system-ui, sans-serif';
-    ctx.fillText(`${channel.showTitle} · ${channel.category}`, 146, height - 38);
-    // Volume bar on right
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 11px monospace';
-    ctx.fillText(muted ? 'MUTE' : `VOL ${volume}%`, width - 102, height - 58);
-    ctx.fillStyle = 'rgba(255,255,255,0.22)';
-    ctx.fillRect(width - 102, height - 46, 70, 7);
-    ctx.fillStyle = muted ? '#ef4444' : '#38bdf8';
-    ctx.fillRect(width - 102, height - 46, muted ? 0 : (70 * volume) / 100, 7);
-    ctx.restore();
-  }
-
-  // Brief realistic TV tuning static burst when switching channels
-  if (staticBurst > 0.02) {
-    ctx.save();
-    ctx.globalAlpha = Math.min(0.85, staticBurst);
-    for (let y = 0; y < height; y += 8) {
-      const shade = Math.floor(80 + Math.random() * 170);
-      ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
-      ctx.fillRect(0, y, width, 5);
+    // Movies / Science cinematic horizon & starfield
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    for (let i = 0; i < 20; i++) {
+      const sx = ((i * 73 + elapsed * (8 + (i % 4) * 4)) % width);
+      const sy = ((i * 41) % (height * 0.65));
+      ctx.fillRect(sx, sy, 2, 2);
     }
-    ctx.restore();
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.arc(width * 0.5 + Math.sin(elapsed * 0.4) * 42, height * 0.48, 52, 0, Math.PI * 2);
+    ctx.fill();
   }
+
+  // Airtel Digital TV top-right watermark badge
+  ctx.fillStyle = 'rgba(220,38,38,0.92)';
+  ctx.fillRect(width - 116, 12, 102, 24);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText(`airtel · ${channel.code}`, width - 108, 28);
+
+  // Bottom-left Airtel DTH channel OSD banner
+  const alpha = Math.max(0.45, Math.min(1, osdAlpha));
+  ctx.fillStyle = `rgba(9,13,22,${alpha * 0.86})`;
+  ctx.fillRect(14, height - 86, width - 28, 48);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(14, height - 86, 5, 48);
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 13px monospace';
+  ctx.fillText(`${channel.code}  ${channel.name}`, 28, height - 65);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText(channel.showTitle, 28, height - 47);
+
+  // Volume indicator
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(muted ? 'MUTED' : `VOL ${volume}%`, width - 24, height - 56);
+  ctx.textAlign = 'left';
 }

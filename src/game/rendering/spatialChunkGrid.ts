@@ -111,7 +111,7 @@ export class SpatialChunkGrid {
     }
     const stack: THREE.Object3D[] = [obj];
     let guard = 0;
-    while (stack.length > 0 && guard++ < 2000) {
+    while (stack.length > 0 && guard++ < 25000) {
       const cur = stack.pop()!;
       if (skipRoots.has(cur)) return true;
       if (cur.userData?.dynamic || cur.userData?.interactive || cur.userData?.noChunk) return true;
@@ -172,7 +172,7 @@ export class SpatialChunkGrid {
         }
 
         if (this.containsProtected(child, skipRoots)) {
-          if (child.children.length > 0 && depth < 4) {
+          if (child.children.length > 0 && depth < 8) {
             visit(child, depth + 1);
           }
           continue;
@@ -182,7 +182,7 @@ export class SpatialChunkGrid {
         if (_box.isEmpty()) continue;
         _box.getSize(_size);
 
-        if ((_size.x > this.chunkSize * 1.15 || _size.z > this.chunkSize * 1.15) && child.children.length > 1 && depth < 4) {
+        if ((_size.x > this.chunkSize * 1.15 || _size.z > this.chunkSize * 1.15) && child.children.length > 1 && depth < 8) {
           visit(child, depth + 1);
           continue;
         }

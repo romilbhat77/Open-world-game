@@ -16,6 +16,7 @@ import { HomeState, loadHomeState, saveHomeState } from './game/homeState';
 import { WORLD_INDIA_POPULATION_LABEL } from './game/indiaSystemsData';
 import { DEFAULT_KEYBINDS, KeybindMap } from './game/keybinds';
 import { loadOutfit, OutfitConfig, saveOutfit } from './game/outfitState';
+import { AirtelDthPackId } from './game/smartTvCatalog';
 import { SnowplowGameEngine } from './game/engine';
 import {
   formatCalendarDate,
@@ -456,12 +457,14 @@ export default function App() {
             volume={snap.smartTv?.volume ?? 65}
             muted={Boolean(snap.smartTv?.muted)}
             holdingRemote={Boolean(snap.holdingRemote)}
+            activePackId={(snap.smartTv?.activePackId as AirtelDthPackId | undefined) ?? 'mega_vip'}
             onClose={() => engineRef.current?.setSmartTvOpen(false)}
             onTogglePower={() => engineRef.current?.toggleSmartTvPower()}
             onSelectChannel={(id) => engineRef.current?.setSmartTvChannel(id)}
             onStepChannel={(delta) => engineRef.current?.stepSmartTvChannel(delta)}
             onSetVolume={(vol) => engineRef.current?.setSmartTvVolume(vol)}
             onToggleMute={() => engineRef.current?.toggleSmartTvMute()}
+            onSelectPack={(packId) => engineRef.current?.setAirtelPack(packId)}
           />
           {talkingPerson && (
             <NpcChatModal

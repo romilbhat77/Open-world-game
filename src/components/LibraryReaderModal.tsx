@@ -12,8 +12,58 @@ import {
   TOTAL_LIBRARY_BOOKS,
 } from '../game/libraryCatalog';
 
-type LibraryTab = 'gutenberg' | 'archive' | 'all' | 'offline' | 'bookmarked';
+type LibraryTab = 'gutenberg' | 'archive' | 'all' | 'offline' | 'bookmarked' | 'my_books';
 type PaperTheme = 'cream' | 'sepia' | 'night';
+
+const CUSTOM_BOOKS_KEY = 'unruled_custom_books_v1';
+const BOOK_NOTES_KEY = 'unruled_book_notes_v1';
+
+interface CustomBookRecord {
+  id: string;
+  title: string;
+  author: string;
+  category: string;
+  pages: string[];
+  updatedAt: number;
+}
+
+function loadCustomBooks(): CustomBookRecord[] {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_BOOKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as CustomBookRecord[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomBooks(list: CustomBookRecord[]): void {
+  try {
+    window.localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function loadBookNotes(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(BOOK_NOTES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBookNotes(map: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(BOOK_NOTES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 interface GlobalBookRecord {
   uid: string;
@@ -174,12 +224,22 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
   const [globalBookmarks, setGlobalBookmarks] = useState<Record<string, SavedGlobalBookmark>>(() =>
     loadGlobalBookmarks(),
   );
+  const [customBooks, setCustomBooks] = useState<CustomBookRecord[]>(() => loadCustomBooks());
+  const [bookNotes, setBookNotes] = useState<Record<string, string>>(() => loadBookNotes());
+  const [activeCustomBook, setActiveCustomBook] = useState<CustomBookRecord | null>(null);
+  const [writingOpen, setWritingOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState('');
+  const [newAuthor, setNewAuthor] = useState('Romil');
+  const [newCat, setNewCat] = useState('Personal Journal');
+  const [newContent, setNewContent] = useState('');
+  const [editingPage, setEditingPage] = useState(false);
+  const [pageDraft, setPageDraft] = useState('');
 
   const searchAbortRef = useRef<AbortController | null>(null);
   const bookAbortRef = useRef<AbortController | null>(null);
 
   const fetchGlobalCatalog = useCallback(async (activeTab: LibraryTab, qText: string, pageNum: number) => {
-    if (activeTab === 'offline' || activeTab === 'bookmarked') return;
+    if (activeTab === 'offline' || activeTab === 'bookmarked' || activeTab === 'my_books') return;
     searchAbortRef.current?.abort();
     const ctrl = new AbortController();
     searchAbortRef.current = ctrl;
@@ -215,7 +275,7 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    if (tab !== 'offline' && tab !== 'bookmarked') {
+    if (tab !== 'offline' && tab !== 'bookmarked' && tab !== 'my_books') {
       void fetchGlobalCatalog(tab, submittedQuery, searchPage);
     }
     return () => {
@@ -298,7 +358,7 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
 
   if (!open) return null;
 
-  const isReading = Boolean(offlineBook || activeGlobalBook);
+  const isReading = Boolean(offlineBook || activeGlobalBook || activeCustomBook);
   const paper = PAPER_STYLES[paperTheme];
 
   const openGlobalBook = (record: GlobalBookRecord) => {
@@ -381,13 +441,78 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
     setOfflinePage(1);
     setOfflineJump('1');
     setSubmittedQuery(cleaned);
-    if (tab !== 'offline' && tab !== 'bookmarked') {
+    if (tab !== 'offline' && tab !== 'bookmarked' && tab !== 'my_books') {
       void fetchGlobalCatalog(tab, cleaned, 1);
     }
   };
 
+  const handleSaveNewBook = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newTitle.trim();
+    const body = newContent.trim();
+    if (!title || !body) return;
+    const pages = body
+      .split(/\n---+\n/g)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const created: CustomBookRecord = {
+      id: `custom_${Date.now()}`,
+      title,
+      author: newAuthor.trim() || 'Player Author',
+      category: newCat.trim() || 'Personal Journal',
+      pages: pages.length > 0 ? pages : [body],
+      updatedAt: Date.now(),
+    };
+    const next = [created, ...customBooks];
+    setCustomBooks(next);
+    saveCustomBooks(next);
+    setNewTitle('');
+    setNewContent('');
+    setWritingOpen(false);
+    setTab('my_books');
+    setActiveCustomBook(created);
+    setPageIdx(0);
+    setJumpInput('1');
+  };
+
+  const handleDeleteCustomBook = (id: string) => {
+    const next = customBooks.filter((b) => b.id !== id);
+    setCustomBooks(next);
+    saveCustomBooks(next);
+    if (activeCustomBook?.id === id) setActiveCustomBook(null);
+  };
+
+  const activeNoteKey = activeCustomBook
+    ? `custom:${activeCustomBook.id}:${pageIdx}`
+    : activeGlobalBook
+      ? `global:${activeGlobalBook.uid}:${pageIdx}`
+      : offlineBook
+        ? `offline:${offlineBook.id}:${pageIdx}`
+        : '';
+
+  const handleSavePageEdit = () => {
+    if (activeCustomBook) {
+      const updatedPages = [...activeCustomBook.pages];
+      updatedPages[pageIdx] = pageDraft;
+      const updated: CustomBookRecord = { ...activeCustomBook, pages: updatedPages, updatedAt: Date.now() };
+      const nextList = customBooks.map((b) => (b.id === updated.id ? updated : b));
+      setCustomBooks(nextList);
+      saveCustomBooks(nextList);
+      setActiveCustomBook(updated);
+    } else if (activeNoteKey) {
+      const nextNotes = { ...bookNotes, [activeNoteKey]: pageDraft };
+      setBookNotes(nextNotes);
+      saveBookNotes(nextNotes);
+    }
+    setEditingPage(false);
+  };
+
   const chapter = offlineBook ? getBookChapter(offlineBook, pageIdx) : null;
-  const totalPages = activeGlobalBook ? fullTextData?.totalPages ?? 1 : offlineBook?.pages ?? 1;
+  const totalPages = activeCustomBook
+    ? Math.max(1, activeCustomBook.pages.length)
+    : activeGlobalBook
+      ? fullTextData?.totalPages ?? 1
+      : offlineBook?.pages ?? 1;
   const progressPct = totalPages > 0 ? Math.round(((pageIdx + 1) / totalPages) * 100) : 0;
   const headerSubtitle =
     tab === 'offline'
@@ -444,11 +569,30 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const initial = activeCustomBook
+                      ? activeCustomBook.pages[pageIdx] ?? ''
+                      : bookNotes[activeNoteKey] ?? '';
+                    setPageDraft(initial);
+                    setEditingPage((v) => !v);
+                  }}
+                  className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                    editingPage
+                      ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                      : 'border-[#e5b869]/40 bg-[#33291f] text-[#fde68a] hover:bg-[#443628]'
+                  }`}
+                >
+                  {editingPage ? 'Cancel Edit' : activeCustomBook ? 'Edit Page' : 'Write Note'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
                     bookAbortRef.current?.abort();
                     setOfflineBook(null);
                     setActiveGlobalBook(null);
+                    setActiveCustomBook(null);
                     setFullTextData(null);
                     setBookError(null);
+                    setEditingPage(false);
                   }}
                   className="cursor-pointer rounded-lg border border-[#f5efe6]/20 bg-[#33291f] px-3 py-1.5 text-xs font-semibold text-[#f5efe6] hover:bg-[#443628]"
                 >
@@ -659,6 +803,67 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
                         ))}
                       </div>
                     </>
+                  ) : activeCustomBook ? (
+                    <>
+                      <div className={`flex items-center justify-between text-[11px] font-bold uppercase tracking-widest ${paper.muted}`}>
+                        <span>My Written Book · {activeCustomBook.category}</span>
+                        <span className="font-mono tabular-nums">
+                          Page {pageIdx + 1} of {activeCustomBook.pages.length}
+                        </span>
+                      </div>
+                      <h3 className="mt-1 text-2xl font-bold" style={{ fontFamily: 'Georgia, serif' }}>
+                        {activeCustomBook.title}
+                      </h3>
+                      <div className={`mt-0.5 text-xs font-medium ${paper.muted}`}>by {activeCustomBook.author}</div>
+                      <hr className={`my-4 ${paper.border}`} />
+                      {editingPage ? (
+                        <div className="space-y-3">
+                          <textarea
+                            value={pageDraft}
+                            onChange={(e) => setPageDraft(e.target.value)}
+                            rows={14}
+                            className="w-full rounded-xl border border-[#a68c67] bg-white/90 p-3 text-sm text-[#1f1914] focus:outline-none"
+                          />
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={handleSavePageEdit}
+                              className="cursor-pointer rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-500"
+                            >
+                              Save Page
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated: CustomBookRecord = {
+                                  ...activeCustomBook,
+                                  pages: [...activeCustomBook.pages, ''],
+                                  updatedAt: Date.now(),
+                                };
+                                const nextList = customBooks.map((b) => (b.id === updated.id ? updated : b));
+                                setCustomBooks(nextList);
+                                saveCustomBooks(nextList);
+                                setActiveCustomBook(updated);
+                                setPageIdx(updated.pages.length - 1);
+                                setPageDraft('');
+                              }}
+                              className="cursor-pointer rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-amber-500"
+                            >
+                              + Add New Page
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          className="space-y-4 whitespace-pre-wrap leading-relaxed"
+                          style={{ fontFamily: 'Georgia, serif', fontSize: `${fontSize}px` }}
+                        >
+                          {(activeCustomBook.pages[pageIdx] ?? '').split(/\n\n+/).map((para, idx) => (
+                            <p key={idx}>{para}</p>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   ) : offlineBook && chapter ? (
                     <>
                       <div className={`text-[11px] font-bold uppercase tracking-widest ${paper.muted}`}>
@@ -679,6 +884,33 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
                       </div>
                     </>
                   ) : null}
+                  {!activeCustomBook && (editingPage || bookNotes[activeNoteKey]) && (
+                    <div className={`mt-6 rounded-xl border p-3.5 ${paper.border} ${paper.bar}`}>
+                      <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                        Your Saved Page Note
+                      </div>
+                      {editingPage ? (
+                        <div className="space-y-2">
+                          <textarea
+                            value={pageDraft}
+                            onChange={(e) => setPageDraft(e.target.value)}
+                            rows={4}
+                            placeholder="Write your notes, edits, or reflections for this page..."
+                            className="w-full rounded-lg border border-[#a68c67] bg-white/95 p-2.5 text-xs text-[#1f1914] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleSavePageEdit}
+                            className="cursor-pointer rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white"
+                          >
+                            Save Note to LocalStorage
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="whitespace-pre-wrap text-xs">{bookNotes[activeNoteKey]}</div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -769,6 +1001,7 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
                   { id: 'all', label: 'Global Catalog (3.6+ Cr)' },
                   { id: 'offline', label: 'Offline Shelf (1.01 Lakh+)' },
                   { id: 'bookmarked', label: `Bookmarked (${totalBookmarkCount})` },
+                  { id: 'my_books', label: `My Written Books (${customBooks.length})` },
                 ] as const
               ).map((t) => (
                 <button
@@ -776,6 +1009,7 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
                   type="button"
                   onClick={() => {
                     setTab(t.id);
+                    setWritingOpen(false);
                     setSearchPage(1);
                     setOfflinePage(1);
                     setOfflineJump('1');
@@ -789,6 +1023,16 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
                   {t.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('my_books');
+                  setWritingOpen(true);
+                }}
+                className="ml-auto shrink-0 cursor-pointer rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500"
+              >
+                + Write New Book
+              </button>
             </div>
 
             <div className="border-b border-[#d6b98b]/15 bg-[#1c1611] px-4 py-2.5">
@@ -1035,6 +1279,103 @@ export const LibraryReaderModal: React.FC<LibraryReaderModalProps> = ({
                     </>
                   )}
                 </>
+              ) : tab === 'my_books' ? (
+                <div className="space-y-4">
+                  {writingOpen && (
+                    <form
+                      onSubmit={handleSaveNewBook}
+                      className="space-y-3 rounded-xl border border-emerald-500/40 bg-[#241d17] p-4"
+                    >
+                      <div className="text-sm font-bold text-emerald-300">Write a New Book (Saved Permanently)</div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <input
+                          required
+                          value={newTitle}
+                          onChange={(e) => setNewTitle(e.target.value)}
+                          placeholder="Book Title"
+                          className="rounded-lg border border-[#d6b98b]/30 bg-[#14100d] px-3 py-2 text-xs text-white focus:outline-none"
+                        />
+                        <input
+                          value={newAuthor}
+                          onChange={(e) => setNewAuthor(e.target.value)}
+                          placeholder="Author Name"
+                          className="rounded-lg border border-[#d6b98b]/30 bg-[#14100d] px-3 py-2 text-xs text-white focus:outline-none"
+                        />
+                        <input
+                          value={newCat}
+                          onChange={(e) => setNewCat(e.target.value)}
+                          placeholder="Genre / Topic"
+                          className="rounded-lg border border-[#d6b98b]/30 bg-[#14100d] px-3 py-2 text-xs text-white focus:outline-none"
+                        />
+                      </div>
+                      <textarea
+                        required
+                        rows={7}
+                        value={newContent}
+                        onChange={(e) => setNewContent(e.target.value)}
+                        placeholder="Write your book content here... Use --- on its own line to split into multiple pages."
+                        className="w-full rounded-lg border border-[#d6b98b]/30 bg-[#14100d] px-3 py-2 text-xs text-white focus:outline-none"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="submit"
+                          className="cursor-pointer rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+                        >
+                          Publish to Library
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWritingOpen(false)}
+                          className="cursor-pointer rounded-lg border border-white/20 px-3 py-2 text-xs text-slate-200"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                  {customBooks.length === 0 ? (
+                    <div className="py-12 text-center text-sm text-[#bfa88f]">
+                      No custom books yet. Click <strong>+ Write New Book</strong> above to author your own book and save it to your library!
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {customBooks.map((cb) => (
+                        <div
+                          key={cb.id}
+                          className="flex flex-col justify-between rounded-xl border border-emerald-500/30 bg-[#241d17] p-3.5"
+                        >
+                          <div>
+                            <div className="text-sm font-bold text-[#fde68a]">{cb.title}</div>
+                            <div className="text-[11px] text-[#d6cab9]">by {cb.author} · {cb.category}</div>
+                            <div className="mt-1.5 line-clamp-2 text-[11px] text-[#a5917a]">
+                              {cb.pages[0]}
+                            </div>
+                          </div>
+                          <div className="mt-3 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveCustomBook(cb);
+                                setPageIdx(0);
+                                setJumpInput('1');
+                              }}
+                              className="cursor-pointer rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white hover:bg-emerald-500"
+                            >
+                              Read / Edit ({cb.pages.length}p)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomBook(cb.id)}
+                              className="cursor-pointer rounded-lg bg-red-900/60 px-2.5 py-1 text-[10px] font-bold text-red-200 hover:bg-red-800"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ) : (
                 <>
                   {searchError && (

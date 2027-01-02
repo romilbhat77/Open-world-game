@@ -49,6 +49,7 @@ export interface CharacterRig {
   scarfTail?: THREE.Group;
   mixer?: THREE.AnimationMixer;
   actions?: Map<string, THREE.AnimationAction>;
+  usesGlbRig?: boolean;
   playClip?: (name: string, fadeSec?: number) => void;
   updateAnimation?: (dt: number, speed?: number, isTalking?: boolean) => void;
   dispose: () => void;
@@ -234,8 +235,11 @@ export function createRoadVehicle(
   textures: GameTextures,
   colorOverride?: number,
   varietyIndex = 0,
+  glbFileName?: string,
 ): GenericVehicleRig {
-  const cloned = modelAssetCache.cloneVehicleRig(kind, colorOverride, varietyIndex);
+  const cloned = glbFileName
+    ? modelAssetCache.cloneVehicleRigByFileName(glbFileName, colorOverride)
+    : modelAssetCache.cloneVehicleRig(kind, colorOverride, varietyIndex);
 
   // GTA III / Vice City style shared contact blob shadow decal flat at y + 0.03
   const contactRadius = cloned.boundingRadius * 1.12;
@@ -339,6 +343,7 @@ export function createPersonCharacter(
     rightArm: THREE.Object3D;
   }) => void,
 ): CharacterRig {
+  let rigRef: CharacterRig | null = null;
   const cloned = modelAssetCache.cloneHumanCharacter({
     isPlayer,
     isSoldier,
@@ -346,7 +351,22 @@ export function createPersonCharacter(
     capColor,
     bmiIndex,
     heightScale,
-    onAttach,
+    onAttach: (res) => {
+      if (rigRef) {
+        rigRef.head = res.head;
+        rigRef.leftLeg = res.leftLeg;
+        rigRef.rightLeg = res.rightLeg;
+        rigRef.leftArm = res.leftArm;
+        rigRef.rightArm = res.rightArm;
+        rigRef.leftForearm = res.leftForearm;
+        rigRef.rightForearm = res.rightForearm;
+        rigRef.mouth = res.mouth;
+        rigRef.coatMat = res.coatMat;
+        rigRef.pantMat = res.pantMat;
+        rigRef.usesGlbRig = Boolean(res.usesGlbRig);
+      }
+      onAttach?.(res);
+    },
   });
 
   // GTA III / Vice City shared contact blob shadow decal beneath character feet
@@ -378,7 +398,7 @@ export function createPersonCharacter(
   // Clean avatar silhouette (no boxy black chest/back scarf mesh)
   const scarfTail: THREE.Group | undefined = undefined;
 
-  return {
+  rigRef = {
     root: cloned.root,
     head: cloned.head,
     leftLeg: cloned.leftLeg,
@@ -398,6 +418,7 @@ export function createPersonCharacter(
     scarfTail,
     mixer: cloned.mixer,
     actions: cloned.actions,
+    usesGlbRig: cloned.usesGlbRig,
     playClip: cloned.playClip,
     updateAnimation: cloned.update,
     dispose: () => {
@@ -408,4 +429,5 @@ export function createPersonCharacter(
       (phoneScreen.material as THREE.Material).dispose();
     },
   };
+  return rigRef;
 }

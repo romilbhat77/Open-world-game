@@ -28,6 +28,7 @@ import {
   getDistrictNameAt,
   JAMMU_CITY_X,
   JAMMU_STATION_X,
+  MANSION_ESTATE,
   RAIL_TRACK_Z,
   SRINAGAR_STATION_X,
   WORLD_BOUNDS,
@@ -74,6 +75,11 @@ import {
 } from './models/hingedDoors';
 import { buildIndiaStatesWorld, BuiltStatesRefs } from './models/indiaStatesBuilder';
 import { buildBuildingInterior, INTERIOR_ORIGIN_Y, InteriorSceneRef } from './models/interiors';
+import {
+  buildMansionEstate,
+  BuiltMansionEstate,
+  EstateHorse,
+} from './models/mansionEstate';
 import { createPlowTruck, PlowTruckRig } from './models/plowTruck';
 import { buildStreetDetailsSystem, StreetLifeSystem } from './models/streetDetails';
 import {
@@ -100,8 +106,11 @@ import {
 } from './keybinds';
 import { SmartTvAudioEngine } from './smartTvAudio';
 import {
+  AirtelDthPackId,
   TOTAL_SMART_TV_CHANNELS,
   getSmartTvChannelById,
+  getSmartTvChannels,
+  isChannelInPack,
   renderSmartTvFrame,
 } from './smartTvCatalog';
 import { CockpitInteriorRig } from './models/vehicleInterior';
@@ -114,6 +123,7 @@ import {
   getVehicleDisplayName,
 } from './models/vehicles';
 import { modelAssetCache } from './rendering/modelAssetCache';
+import { mergeStaticByMaterial } from './rendering/staticMeshMerger';
 import { createGameTextures, GameTextures } from './textures';
 import { CrowdPersonRef } from './models/crowdHumans';
 import {
@@ -432,6 +442,13 @@ export class SnowplowGameEngine {
   private nearHorse = false;
   private ridingHorse = false;
   private nearGardenCar = false;
+  private mansionEstate: BuiltMansionEstate | null = null;
+  private mainGateOpen = true;
+  private nearMainGate = false;
+  private nearbyHorse: EstateHorse | null = null;
+  private riddenHorse: EstateHorse | null = null;
+  private activeBookshelfLabel = 'Mansion Grand Study Library';
+  private tvPackId: AirtelDthPackId = 'mega_vip';
   private playerPosture: PlayerPosture = 'standing';
   private sleepTimer = 0;
   private sleepPoseIdx = 0;
@@ -1311,21 +1328,22 @@ export class SnowplowGameEngine {
       // ignore storage errors
     }
     this.loadStage(this.save.highestStage, false);
-    // Enter upgraded 5x Luxury 2-Story Villa immediately on load (even before clicking Play!)
-    const bootHome = this.cityRefs?.enterableBuildings.find((b) => b.kind === 'house');
-    this.enterBuilding(
-      bootHome
-        ? { ...bootHome, name: 'Luxury Estate Villa', totalFloors: 2, doorX: -6.0, doorZ: 10.6 }
-        : {
-            id: 'player_luxury_villa',
-            name: 'Luxury Estate Villa',
-            kind: 'house',
-            doorX: -6.0,
-            doorZ: 10.6,
-            doorYaw: 0,
-            totalFloors: 2,
-          },
-    );
+    // Spawn player directly inside Floor 1 Grand Foyer of the real open-world Mansion Estate (zero teleportation!)
+    this.footX = MANSION_ESTATE.spawnX;
+    this.footZ = MANSION_ESTATE.spawnZ;
+    this.footYaw = MANSION_ESTATE.spawnYaw;
+    this.footBody.x = this.footX;
+    this.footBody.z = this.footZ;
+    this.footBody.yaw = this.footYaw;
+    this.footBody.y = this.sampleGroundHeight(this.footX, this.footZ);
+    this.footBody.vx = 0;
+    this.footBody.vy = 0;
+    this.footBody.vz = 0;
+    this.footBody.grounded = true;
+    this.driverRig.root.position.set(this.footX, this.footBody.y, this.footZ);
+    this.driverRig.root.rotation.set(0, this.footYaw, 0);
+    this.camYawOrbit = 0;
+    this.camPos.set(MANSION_ESTATE.spawnX + 3.2, 2.8, MANSION_ESTATE.spawnZ + 5.8);
 
     if (!this.isSoftwareGl && !this.isWebGpu) {
       try {
@@ -1990,33 +2008,36 @@ export class SnowplowGameEngine {
     if (!this.insideBuilding) {
       this.updateBiomeAtmosphere(dt, focus.x);
       this.updateFallingSnow(dt, focus.x, focus.z);
+      if (this.mansionEstate) {
+        this.mansionEstate.setGateOpen(this.mainGateOpen, dt);
+        this.mansionEstate.updateHorses(dt, this.elapsedClock, this.riddenHorse);
+        const nearMansionTv =
+          Math.hypot(focus.x - MANSION_ESTATE.houseCx, focus.z - MANSION_ESTATE.houseCz) < 46;
+        if (this.tvPoweredOn && nearMansionTv) {
+          this.tvStaticTimer = Math.max(0, this.tvStaticTimer - dt);
+          this.tvOsdTimer = Math.max(0, this.tvOsdTimer - dt);
+          this.tvCanvasAccum += dt;
+          if (this.tvCanvasAccum >= 0.066) {
+            this.tvCanvasAccum = 0;
+            this.drawSmartTvNow();
+          }
+        }
+      }
     } else {
       this.updateNearbyPersonIndoor();
     }
 
     if (this.phase === 'title') {
-      if (this.insideBuilding?.kind === 'house') {
-        // Gentle foyer orbit showcasing the upgraded 5x Villa, Library, Mandir & Grand Staircase!
-        this.titleOrbitAngle += dt * 0.16;
-        this.camera.position.set(
-          Math.sin(this.titleOrbitAngle) * 5.2,
-          INTERIOR_ORIGIN_Y + 3.05 + Math.sin(this.elapsedClock * 0.35) * 0.15,
-          4.2 + Math.cos(this.titleOrbitAngle) * 1.4,
-        );
-        this.camera.lookAt(-2.0, INTERIOR_ORIGIN_Y + 1.8, -11.5);
-        this.audio.updateContinuous(false, 0, 0, false);
-        return;
-      }
-      // Sweeping low street-level cinematic shot showcasing Srinagar Boulevard, shops, bikes & Yellow JCB!
+      // Orbit smoothly inside Mansion Courtyard & Grand Entrance facing the open-world villa & 5 supercars
       this.titleOrbitAngle += dt * 0.14;
-      const sx = this.layout.spawn.x;
-      const sz = this.layout.spawn.z;
+      const sx = MANSION_ESTATE.spawnX;
+      const sz = MANSION_ESTATE.spawnZ + 14;
       this.camera.position.set(
         sx - Math.cos(this.titleOrbitAngle) * 14.5,
-        4.8 + Math.sin(this.elapsedClock * 0.3) * 0.4,
-        sz + Math.sin(this.titleOrbitAngle) * 10.5,
+        5.2 + Math.sin(this.elapsedClock * 0.3) * 0.4,
+        sz + Math.sin(this.titleOrbitAngle) * 11.5,
       );
-      this.camera.lookAt(sx + 8, 2.2, sz);
+      this.camera.lookAt(MANSION_ESTATE.houseCx, 2.6, MANSION_ESTATE.houseCz);
       this.audio.updateContinuous(false, 0, 0, false);
       return;
     }
@@ -2316,14 +2337,16 @@ export class SnowplowGameEngine {
         this.interiorPlayerZ = THREE.MathUtils.clamp(intCol.z, -this.activeInterior.halfD, this.activeInterior.halfD);
 
         this.footWalkPhase += dt * (wantsBoost ? 13 : 8.5);
-        const swing = Math.sin(this.footWalkPhase) * 0.55;
-        this.driverRig.leftLeg.rotation.x = swing;
-        this.driverRig.rightLeg.rotation.x = -swing;
-        this.driverRig.leftArm.rotation.x = -swing * 0.75;
-        this.driverRig.rightArm.rotation.x = swing * 0.75;
+        if (!this.driverRig.usesGlbRig) {
+          const swing = Math.sin(this.footWalkPhase) * 0.55;
+          this.driverRig.leftLeg.rotation.x = swing;
+          this.driverRig.rightLeg.rotation.x = -swing;
+          this.driverRig.leftArm.rotation.x = -swing * 0.75;
+          this.driverRig.rightArm.rotation.x = swing * 0.75;
+        }
         const onBathTile = this.insideBuilding.kind === 'house' && curFloor === 1 && this.interiorPlayerX > 18 && this.interiorPlayerZ < -14;
         this.audio.playFootstep(onBathTile ? 'tile' : 'wood', wantsBoost);
-      } else {
+      } else if (!this.driverRig.usesGlbRig) {
         this.driverRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.x, 0, 12, dt);
         this.driverRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.rightLeg.rotation.x, 0, 12, dt);
         this.driverRig.leftArm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.x, 0, 12, dt);
@@ -2416,6 +2439,118 @@ export class SnowplowGameEngine {
       this.driverRig.root.rotation.y = this.footYaw;
       this.driverRig.root.visible = this.isChaseCamera();
     } else if (this.playerMode === 'on_foot') {
+      // Riding the Mansion Black or White Estate Horse freely across the Mansion Estate and entire city!
+      if (!this.insideBuilding && this.riddenHorse && this.mansionEstate) {
+        const h = this.riddenHorse;
+        this.isSwimming = false;
+        this.isUnderwater = false;
+        h.yaw += steer * 2.4 * dt;
+        const targetSpd = Math.abs(throttle) > 0.05 ? throttle * (wantsSprint ? 19.5 : 10.8) : 0;
+        h.speed = THREE.MathUtils.damp(h.speed, targetSpd, 6.2, dt);
+        const nx = THREE.MathUtils.clamp(h.x + Math.sin(h.yaw) * h.speed * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
+        const nz = THREE.MathUtils.clamp(h.z + Math.cos(h.yaw) * h.speed * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
+        if (!this.isInRealWater(nx, nz)) {
+          const col = this.resolveCollisions(nx, nz, 0.85);
+          h.x = col.x;
+          h.z = col.z;
+          if (col.hit) h.speed *= 0.25;
+        } else {
+          h.speed = 0;
+        }
+        h.y = this.sampleGroundHeight(h.x, h.z);
+        this.footX = h.x;
+        this.footZ = h.z;
+        this.footYaw = h.yaw;
+        this.footBody.x = h.x;
+        this.footBody.z = h.z;
+        this.footBody.y = h.y;
+        this.footBody.vx = 0;
+        this.footBody.vz = 0;
+        this.footBody.vy = 0;
+        this.footBody.grounded = true;
+        this.currentSpeedKmh = Math.round(Math.abs(h.speed) * 3.6);
+        this.nearHorse = false;
+        this.ridingHorse = true;
+        const saddleBob = Math.abs(h.speed) > 0.25 ? Math.abs(Math.sin(h.gaitPhase)) * 0.07 : 0;
+        this.driverRig.root.position.set(h.x, h.y + 1.54 + saddleBob, h.z);
+        this.driverRig.root.rotation.set(Math.abs(h.speed) > 0.4 ? 0.08 : 0, h.yaw, 0);
+        this.driverRig.leftLeg.rotation.x = -0.88;
+        this.driverRig.rightLeg.rotation.x = -0.88;
+        this.driverRig.leftArm.rotation.x = -0.52;
+        this.driverRig.rightArm.rotation.x = -0.52;
+        if (this.driverRig.usesGlbRig) {
+          this.driverRig.leftArm.rotation.z = 1.05;
+          this.driverRig.rightArm.rotation.z = -1.05;
+        }
+        if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = false;
+        this.driverRig.root.visible = this.isChaseCamera();
+        this.updateNearbyInteractables(h.x, h.z);
+        this.updatePopups(dt);
+        this.updateImmersiveCamera(dt);
+        return;
+      }
+
+      // Open-world Mansion Sitting on Sofa or Lying on Master Suite Canopy Bed!
+      if (!this.insideBuilding && this.playerPosture !== 'standing' && this.mansionEstate) {
+        if (Math.abs(throttle) > 0.25 || Math.abs(steer) > 0.25) {
+          this.standUpFromPosture();
+        } else if (this.playerPosture === 'lying') {
+          let activeBed = this.mansionEstate.bedZones[0];
+          for (const bz of this.mansionEstate.bedZones) {
+            if (Math.hypot(bz.x - this.footX, bz.z - this.footZ) <= bz.radius + 2.5) {
+              activeBed = bz;
+              break;
+            }
+          }
+          if (activeBed) {
+            this.sleepTimer += dt;
+            if (this.sleepTimer >= 5.5) {
+              this.sleepTimer = 0;
+              this.sleepPoseIdx = (this.sleepPoseIdx + 1) % 3;
+            }
+            const breath = Math.sin(this.elapsedClock * 1.45) * 0.03;
+            const targetRoll = this.sleepPoseIdx === 0 ? 0 : this.sleepPoseIdx === 1 ? -0.92 : 0.92;
+            this.driverRig.root.position.set(activeBed.lieX, activeBed.lieY + breath, activeBed.lieZ + 0.45);
+            this.driverRig.root.rotation.set(
+              -Math.PI * 0.48,
+              activeBed.yaw,
+              THREE.MathUtils.damp(this.driverRig.root.rotation.z, targetRoll, 2.6, dt),
+            );
+            this.driverRig.leftLeg.rotation.x = this.sleepPoseIdx === 0 ? 0.06 : -0.35;
+            this.driverRig.rightLeg.rotation.x = this.sleepPoseIdx === 0 ? 0.04 : -0.2;
+            this.driverRig.leftArm.rotation.x = this.sleepPoseIdx === 1 ? -0.8 : -0.15;
+            this.driverRig.rightArm.rotation.x = this.sleepPoseIdx === 2 ? -0.8 : -0.12;
+            this.driverRig.head.rotation.x = 0.08;
+            this.driverRig.root.visible = this.isChaseCamera();
+            this.updatePopups(dt);
+            this.updateImmersiveCamera(dt);
+            return;
+          }
+        } else if (this.playerPosture === 'sitting') {
+          let activeSeat = this.mansionEstate.chairZones[0];
+          for (const sz of this.mansionEstate.chairZones) {
+            if (Math.hypot(sz.x - this.footX, sz.z - this.footZ) <= sz.radius + 2.5) {
+              activeSeat = sz;
+              break;
+            }
+          }
+          if (activeSeat) {
+            this.driverRig.leftLeg.rotation.x = -1.32;
+            this.driverRig.rightLeg.rotation.x = -1.32;
+            this.driverRig.leftArm.rotation.x = -0.5;
+            this.driverRig.rightArm.rotation.x = this.phoneOpen || this.holdingRemote ? -1.35 : -0.45;
+            this.driverRig.head.rotation.x = this.phoneOpen ? 0.34 : 0.02;
+            if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = this.phoneOpen;
+            this.driverRig.root.position.set(activeSeat.seatX, activeSeat.seatY, activeSeat.seatZ);
+            this.driverRig.root.rotation.set(0, activeSeat.yaw, 0);
+            this.driverRig.root.visible = this.isChaseCamera();
+            this.updatePopups(dt);
+            this.updateImmersiveCamera(dt);
+            return;
+          }
+        }
+      }
+
       // Strictly check TRUE water bodies (NEVER roads, runways, pier, islands, or dry snow!)
       const inWater = !this.insideBuilding && this.isInRealWater(this.footX, this.footZ);
       const isOcean = inWater && this.footZ > OCEAN_START_Z + 12;
@@ -2518,17 +2653,19 @@ export class SnowplowGameEngine {
           this.driverRig.root.rotation.x = THREE.MathUtils.damp(this.driverRig.root.rotation.x, Math.PI * 0.45, 9, dt);
         } else {
           this.footWalkPhase += dt * (isSprinting ? 14.5 : 9.2);
-          const swing = Math.sin(this.footWalkPhase) * (isSprinting ? 0.78 : 0.56);
-          this.driverRig.leftLeg.rotation.x = swing;
-          this.driverRig.rightLeg.rotation.x = -swing;
-          this.driverRig.leftArm.rotation.x = -swing * (isSprinting ? 1.0 : 0.78);
-          this.driverRig.rightArm.rotation.x = swing * (isSprinting ? 1.0 : 0.78);
-          this.driverRig.leftArm.rotation.z = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.z, 0, 12, dt);
-          this.driverRig.rightArm.rotation.z = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.z, 0, 12, dt);
-          const lBend = isSprinting ? -1.42 : -0.45 - Math.max(0, -swing) * 0.35;
-          const rBend = isSprinting ? -1.42 : -0.45 - Math.max(0, swing) * 0.35;
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftForearm.rotation.x, lBend, 14, dt);
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightForearm.rotation.x, rBend, 14, dt);
+          if (!this.driverRig.usesGlbRig) {
+            const swing = Math.sin(this.footWalkPhase) * (isSprinting ? 0.78 : 0.56);
+            this.driverRig.leftLeg.rotation.x = swing;
+            this.driverRig.rightLeg.rotation.x = -swing;
+            this.driverRig.leftArm.rotation.x = -swing * (isSprinting ? 1.0 : 0.78);
+            this.driverRig.rightArm.rotation.x = swing * (isSprinting ? 1.0 : 0.78);
+            this.driverRig.leftArm.rotation.z = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.z, 0, 12, dt);
+            this.driverRig.rightArm.rotation.z = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.z, 0, 12, dt);
+            const lBend = isSprinting ? -1.42 : -0.45 - Math.max(0, -swing) * 0.35;
+            const rBend = isSprinting ? -1.42 : -0.45 - Math.max(0, swing) * 0.35;
+            if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftForearm.rotation.x, lBend, 14, dt);
+            if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightForearm.rotation.x, rBend, 14, dt);
+          }
           this.driverRig.root.rotation.x = THREE.MathUtils.damp(this.driverRig.root.rotation.x, isSprinting ? 0.14 : 0, 10, dt);
           const stepSurf = Math.abs(this.footZ) <= 9.5 ? 'asphalt' : this.lastSnowFactor > 0.18 ? 'snow' : 'gravel';
           this.audio.playFootstep(stepSurf, isSprinting);
@@ -2550,14 +2687,16 @@ export class SnowplowGameEngine {
           if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.75;
           this.driverRig.root.rotation.x = THREE.MathUtils.damp(this.driverRig.root.rotation.x, 0.22, 8, dt);
         } else {
-          this.driverRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.x, 0, 12, dt);
-          this.driverRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.rightLeg.rotation.x, 0, 12, dt);
-          this.driverRig.leftArm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.x, 0, 12, dt);
-          this.driverRig.rightArm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.x, 0, 12, dt);
-          this.driverRig.leftArm.rotation.z = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.z, 0, 12, dt);
-          this.driverRig.rightArm.rotation.z = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.z, 0, 12, dt);
-          if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftForearm.rotation.x, -0.28, 12, dt);
-          if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightForearm.rotation.x, -0.28, 12, dt);
+          if (!this.driverRig.usesGlbRig) {
+            this.driverRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.x, 0, 12, dt);
+            this.driverRig.rightLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.rightLeg.rotation.x, 0, 12, dt);
+            this.driverRig.leftArm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.x, 0, 12, dt);
+            this.driverRig.rightArm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.x, 0, 12, dt);
+            this.driverRig.leftArm.rotation.z = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.z, 0, 12, dt);
+            this.driverRig.rightArm.rotation.z = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.z, 0, 12, dt);
+            if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.leftForearm.rotation.x, -0.28, 12, dt);
+            if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightForearm.rotation.x, -0.28, 12, dt);
+          }
           this.driverRig.root.rotation.x = THREE.MathUtils.damp(this.driverRig.root.rotation.x, 0, 10, dt);
         }
         this.footStepTurnSway = THREE.MathUtils.damp(this.footStepTurnSway, 0, 10, dt);
@@ -2680,7 +2819,7 @@ export class SnowplowGameEngine {
           if (this.driverRig.leftForearm) this.driverRig.leftForearm.rotation.x = -0.5;
           if (this.driverRig.rightForearm) this.driverRig.rightForearm.rotation.x = -0.5;
         }
-      } else {
+      } else if (!this.driverRig.usesGlbRig) {
         this.driverRig.leftLeg.rotation.z = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.z, 0, 12, dt);
         this.driverRig.rightLeg.rotation.z = THREE.MathUtils.damp(this.driverRig.rightLeg.rotation.z, 0, 12, dt);
         this.driverRig.leftArm.rotation.z = THREE.MathUtils.damp(this.driverRig.leftArm.rotation.z, 0, 12, dt);
@@ -2705,19 +2844,21 @@ export class SnowplowGameEngine {
         this.driverRig.scarfTail.rotation.z = this.scarfRoll;
       }
 
-      // Two-foot ground-height IK check on slopes/curbs (drops hips subtly so downhill leg never stretches)
-      if (!inWater) {
-        const rX = Math.cos(this.footYaw) * 0.16;
-        const rZ = -Math.sin(this.footYaw) * 0.16;
-        const gL = this.sampleGroundHeight(this.footX - rX, this.footZ - rZ);
-        const gR = this.sampleGroundHeight(this.footX + rX, this.footZ + rZ);
-        const hipDrop = Math.min(0.18, Math.abs(gL - gR) * 0.55);
-        this.driverRig.leftLeg.position.y = 0.72 + (gL - Math.max(gL, gR)) * 0.5;
-        this.driverRig.rightLeg.position.y = 0.72 + (gR - Math.max(gL, gR)) * 0.5;
-        this.driverRig.root.position.y -= hipDrop * 0.35;
-      } else {
-        this.driverRig.leftLeg.position.y = 0.72;
-        this.driverRig.rightLeg.position.y = 0.72;
+      // Two-foot ground-height IK check for procedural characters (never shift GLB femur bone Y sockets!)
+      if (!this.driverRig.usesGlbRig) {
+        if (!inWater) {
+          const rX = Math.cos(this.footYaw) * 0.16;
+          const rZ = -Math.sin(this.footYaw) * 0.16;
+          const gL = this.sampleGroundHeight(this.footX - rX, this.footZ - rZ);
+          const gR = this.sampleGroundHeight(this.footX + rX, this.footZ + rZ);
+          const hipDrop = Math.min(0.18, Math.abs(gL - gR) * 0.55);
+          this.driverRig.leftLeg.position.y = 0.72 + (gL - Math.max(gL, gR)) * 0.5;
+          this.driverRig.rightLeg.position.y = 0.72 + (gR - Math.max(gL, gR)) * 0.5;
+          this.driverRig.root.position.y -= hipDrop * 0.35;
+        } else {
+          this.driverRig.leftLeg.position.y = 0.72;
+          this.driverRig.rightLeg.position.y = 0.72;
+        }
       }
 
       // Solid separation: Player on foot never penetrates vehicles, pedestrians, crowd NPCs, ECS police/shoppers, or wildlife!
@@ -3287,6 +3428,76 @@ export class SnowplowGameEngine {
         this.nearbyRide = 'carousel';
       }
     }
+
+    // Open-World Mansion Estate interactive triggers (Gate, Horses, Windows PC, MacBook, Library, TV, Remote, Sofas, Bed)
+    this.nearMainGate = false;
+    this.nearbyHorse = null;
+    this.nearHorse = false;
+    this.nearWindowsPc = false;
+    this.nearMacLaptop = false;
+    this.nearComputer = false;
+    this.nearBookshelf = false;
+    this.nearDressingRoom = false;
+    this.nearTv = false;
+    this.nearRemote = false;
+    this.nearChair = false;
+    this.nearBed = false;
+    this.nearGardenCar = false;
+    if (this.mansionEstate) {
+      const gz = this.mansionEstate.gateZone;
+      this.nearMainGate = Math.hypot(gz.x - px, gz.z - pz) <= gz.radius;
+
+      if (!this.riddenHorse) {
+        let bestH: EstateHorse | null = null;
+        let bestHD = 3.6;
+        for (const h of this.mansionEstate.horses) {
+          const d = Math.hypot(h.x - px, h.z - pz);
+          if (d < bestHD) {
+            bestHD = d;
+            bestH = h;
+          }
+        }
+        this.nearbyHorse = bestH;
+        this.nearHorse = Boolean(bestH);
+      }
+
+      const hb = this.mansionEstate.houseBounds;
+      if (px >= hb.minX - 4 && px <= hb.maxX + 4 && pz >= hb.minZ - 4 && pz <= hb.maxZ + 4) {
+        const mFloor: 1 | 2 = this.footBody.y >= 2.6 ? 2 : 1;
+        const winZ = this.mansionEstate.windowsPcZone;
+        this.nearWindowsPc =
+          mFloor === winZ.floor && Math.hypot(winZ.x - px, winZ.z - pz) <= winZ.radius;
+        const macZ = this.mansionEstate.macZone;
+        this.nearMacLaptop =
+          mFloor === macZ.floor && Math.hypot(macZ.x - px, macZ.z - pz) <= macZ.radius;
+        this.nearComputer = this.nearWindowsPc || this.nearMacLaptop;
+
+        for (const bkz of this.mansionEstate.bookshelfZones) {
+          if (mFloor === bkz.floor && Math.hypot(bkz.x - px, bkz.z - pz) <= bkz.radius) {
+            this.nearBookshelf = true;
+            this.activeBookshelfLabel = bkz.label ?? 'Mansion Grand Study Library';
+            break;
+          }
+        }
+
+        const drZ = this.mansionEstate.dressingZone;
+        this.nearDressingRoom =
+          mFloor === drZ.floor && Math.hypot(drZ.x - px, drZ.z - pz) <= drZ.radius;
+
+        this.nearTv = this.mansionEstate.tvZones.some(
+          (tz) => tz.floor === mFloor && Math.hypot(tz.x - px, tz.z - pz) <= tz.radius,
+        );
+        this.nearRemote = this.mansionEstate.remoteZones.some(
+          (rz) => rz.floor === mFloor && Math.hypot(rz.x - px, rz.z - pz) <= rz.radius,
+        );
+        this.nearChair = this.mansionEstate.chairZones.some(
+          (cz) => cz.floor === mFloor && Math.hypot(cz.x - px, cz.z - pz) <= cz.radius,
+        );
+        this.nearBed = this.mansionEstate.bedZones.some(
+          (bz) => bz.floor === mFloor && Math.hypot(bz.x - px, bz.z - pz) <= bz.radius,
+        );
+      }
+    }
   }
 
   private updateNearbyPersonIndoor(): void {
@@ -3543,8 +3754,8 @@ export class SnowplowGameEngine {
     // 1. COCKPIT / INTERIOR CAMERA (driver eye point ~0.6m above seat, offset left of center)
     if (this.cameraMode === 'cockpit') {
       if (this.playerMode === 'on_foot') {
-        this.camera.position.set(focus.x + sx, 1.72 + sy, focus.z);
-        this.camera.lookAt(focus.x + fwdX * 18, 1.55 + this.camPitchOrbit * 6, focus.z + fwdZ * 18);
+        this.camera.position.set(focus.x + sx, baseY + 1.72 + sy, focus.z);
+        this.camera.lookAt(focus.x + fwdX * 18, baseY + 1.55 + this.camPitchOrbit * 6, focus.z + fwdZ * 18);
       } else if (v?.cockpit) {
         this.syncVehicleCameraVisibility(v);
         const eyeLocal = v.cockpit.eyeLocalPos;
@@ -4963,8 +5174,8 @@ export class SnowplowGameEngine {
   private updatePedestrians(dt: number): void {
     const camF = this.getPlayerFocus();
     this.pedFrameCounter++;
-    const actorCull = Math.min(110, Math.max(85, this.renderTiers.tier3DynamicActor));
-    const maxPeds = QUALITY_PRESETS[this.qualityPreset].maxActivePeds;
+    const actorCull = Math.min(65, Math.max(48, this.renderTiers.tier3DynamicActor));
+    const maxPeds = Math.min(QUALITY_PRESETS[this.qualityPreset].maxActivePeds, 8);
     let activePedCount = 0;
     for (let pi = 0; pi < this.pedestrians.length; pi++) {
       const p = this.pedestrians[pi];
@@ -5689,6 +5900,14 @@ export class SnowplowGameEngine {
   }
 
   private isInRealWater(x: number, z: number): boolean {
+    if (
+      x >= MANSION_ESTATE.minX &&
+      x <= MANSION_ESTATE.maxX &&
+      z >= MANSION_ESTATE.minZ &&
+      z <= MANSION_ESTATE.maxZ
+    ) {
+      return false;
+    }
     if (this.isOnRoadOrRunway(x, z)) return false;
     if (this.isOnOffshoreIsland(x, z).onIsland) return false;
     // Inside lakes with strict 1.8m shore margin so standing next to water or approaching bridges NEVER triggers swimming
@@ -5700,6 +5919,32 @@ export class SnowplowGameEngine {
   }
 
   private sampleGroundHeight(x: number, z: number): number {
+    // 0. Open-World 2-Story Mansion Estate staircase & Floor 2 decks (strict elevation guard prevents F1->F2 snapping!)
+    if (!this.insideBuilding && this.mansionEstate) {
+      const hb = this.mansionEstate.houseBounds;
+      if (x >= hb.minX && x <= hb.maxX && z >= hb.minZ && z <= hb.maxZ) {
+        for (const ramp of this.mansionEstate.stairRamps) {
+          if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
+            const t =
+              ramp.axis === 'x'
+                ? (x - ramp.minX) / Math.max(0.01, ramp.maxX - ramp.minX)
+                : (z - ramp.minZ) / Math.max(0.01, ramp.maxZ - ramp.minZ);
+            const candidateY = THREE.MathUtils.lerp(ramp.yStart, ramp.yEnd, THREE.MathUtils.clamp(t, 0, 1));
+            if (Math.abs(this.footBody.y - candidateY) <= 1.35) {
+              return candidateY;
+            }
+          }
+        }
+        if (this.footBody.y >= 3.2) {
+          for (const deck of this.mansionEstate.floor2Decks) {
+            if (x >= deck.minX && x <= deck.maxX && z >= deck.minZ && z <= deck.maxZ) {
+              return deck.y;
+            }
+          }
+        }
+        return 0.04;
+      }
+    }
     // 1. Bridges (highest road deck)
     if (this.isOnBridge(x, z)) return 0.22;
     // 2. Wooden boat pier
@@ -5868,6 +6113,9 @@ export class SnowplowGameEngine {
     if (this.constructionSys) {
       for (const b of this.constructionSys.obstacleBoxes) this.combinedObstacles.push(b);
     }
+    if (this.mansionEstate) {
+      for (const b of this.mansionEstate.exteriorBoxes) this.combinedObstacles.push(b);
+    }
     for (const b of this.tollPlazas.boxes) this.combinedObstacles.push(b);
     for (const b of this.coastalWorld.boxes) this.combinedObstacles.push(b);
     this.obstacleGrid.rebuild(this.combinedObstacles);
@@ -5985,6 +6233,28 @@ export class SnowplowGameEngine {
         rz -= manifold.nz * (manifold.depth + 0.008);
       }
     }
+    // Closed Mansion Main Gate & Floor 1 walls block vehicles cleanly; open gate lets cars drive straight out!
+    if (this.mansionEstate) {
+      const checkBoxes = this.mainGateOpen
+        ? this.mansionEstate.floor1Boxes
+        : [this.mansionEstate.gateClosedBox, ...this.mansionEstate.floor1Boxes];
+      for (let k = 0; k < checkBoxes.length; k++) {
+        const box = checkBoxes[k];
+        if (rx + broadRad < box.minX || rx - broadRad > box.maxX || rz + broadRad < box.minZ || rz - broadRad > box.maxZ) {
+          continue;
+        }
+        obb.cx = rx;
+        obb.cz = rz;
+        const manifold = resolveObbSatMtv(obb, aabbToObb(box));
+        if (manifold.hit) {
+          hit = true;
+          outNx = manifold.nx;
+          outNz = manifold.nz;
+          rx -= manifold.nx * (manifold.depth + 0.008);
+          rz -= manifold.nz * (manifold.depth + 0.008);
+        }
+      }
+    }
     // Vehicles CAN enter lakes & ocean so they sink realistically instead of bouncing off invisible walls!
     return { x: rx, z: rz, hit, nx: outNx, nz: outNz };
   }
@@ -6036,6 +6306,26 @@ export class SnowplowGameEngine {
         hit = true;
         nx = obbHit.nx;
         nz = obbHit.nz;
+      }
+    }
+    // Mansion Estate: closed main gate & floor-aware F1/F2 interior wall colliders
+    if (!this.insideBuilding && this.mansionEstate) {
+      const mChecks: AABB[] = [];
+      if (!this.mainGateOpen) mChecks.push(this.mansionEstate.gateClosedBox);
+      const hb = this.mansionEstate.houseBounds;
+      if (rx + pad >= hb.minX && rx - pad <= hb.maxX && rz + pad >= hb.minZ && rz - pad <= hb.maxZ) {
+        const floorBoxes = this.footBody.y >= 2.6 ? this.mansionEstate.floor2Boxes : this.mansionEstate.floor1Boxes;
+        for (let i = 0; i < floorBoxes.length; i++) mChecks.push(floorBoxes[i]);
+      }
+      if (mChecks.length > 0) {
+        const mHit = resolveCircleVsAabbs(rx, rz, radius, mChecks);
+        if (mHit.hit) {
+          rx = mHit.x;
+          rz = mHit.z;
+          hit = true;
+          nx = mHit.nx;
+          nz = mHit.nz;
+        }
       }
     }
     // Players CAN walk/exit into lakes & ocean to swim back to land!
@@ -6218,6 +6508,15 @@ export class SnowplowGameEngine {
       this.constructionSys.dispose();
       this.constructionSys = null;
     }
+    if (this.mansionEstate) {
+      this.scene.remove(this.mansionEstate.group);
+      this.mansionEstate.dispose();
+      this.mansionEstate = null;
+    }
+    this.riddenHorse = null;
+    this.nearbyHorse = null;
+    this.ridingHorse = false;
+    this.nearHorse = false;
     for (const v of this.vehicles) {
       this.scene.remove(v.root);
       if (v.id !== 'jcb_hero') v.dispose();
@@ -6413,6 +6712,20 @@ export class SnowplowGameEngine {
       this.roadGroup.add(dashInst);
     }
 
+    // Merge static road asphalt planes, curbs & bridge decks by material to slash road draw calls
+    mergeStaticByMaterial(this.roadGroup, {
+      sectorSize: 220,
+      shadowRadiusThreshold: 999,
+      namePrefix: 'roads_static',
+    });
+
+    // Build real-world open-world Mansion Estate at Residency Luxury Estate (connected by paved Driveway Lane)
+    this.mansionEstate = buildMansionEstate(this.textures);
+    this.scene.add(this.mansionEstate.group);
+    if (this.tvPoweredOn) {
+      this.drawSmartTvNow();
+    }
+
     // Build Kashmir Valley hub + streaming 28 States + 8 UTs + Ocean world!
     this.cityRefs = buildKashmirCity(this.layout, this.textures, m);
     // Upgrade lake water planes to custom Gerstner/Fresnel GLSL water shader & register LOD groups
@@ -6569,6 +6882,9 @@ export class SnowplowGameEngine {
     }
     for (const n of this.indiaStatesRefs.stateNpcs) skipChunkRoots.add(n.group);
     for (const o of this.indiaStatesRefs.oceanEntities) skipChunkRoots.add(o.group);
+    if (this.mansionEstate) {
+      this.mansionEstate.skipRoots.forEach((sr) => skipChunkRoots.add(sr));
+    }
     this.spatialChunks.ingestStaticTree(this.cityRefs.group, skipChunkRoots);
     this.spatialChunks.ingestStaticTree(this.streetDetails.group, skipChunkRoots, { forceSmallClutter: true });
     this.spatialChunks.ingestStaticTree(this.heroStreet.group, skipChunkRoots);
@@ -6587,6 +6903,7 @@ export class SnowplowGameEngine {
         skipChunkRoots.has(obj) ||
         obj.userData?.dynamic ||
         obj.userData?.interactive ||
+        obj.userData?.noMerge ||
         obj.userData?.noChunk ||
         obj.userData?.noLodCull ||
         obj.name.toLowerCase().includes('crowd')
@@ -6605,6 +6922,9 @@ export class SnowplowGameEngine {
     freezeStaticTree(this.streetDetails.group);
     freezeStaticTree(this.heroStreet.group);
     freezeStaticTree(this.indiaStatesRefs.group);
+    if (this.mansionEstate) {
+      freezeStaticTree(this.mansionEstate.group);
+    }
 
     // Async time-sliced chunk meshing for remaining offscreen chunks (yields 12ms every ~15ms so Chrome UI never hangs)
     const runId = ++this.chunkMergeRunId;
@@ -6842,6 +7162,60 @@ export class SnowplowGameEngine {
       pVeh.root.rotation.y = pVeh.yaw;
       this.scene.add(pVeh.root);
       this.vehicles.push(pVeh);
+    }
+
+    // Spawn 5 full-detail .glb Supercars parked on Mansion Estate Courtyard Apron
+    if (this.mansionEstate) {
+      for (let si = 0; si < this.mansionEstate.supercarPads.length; si++) {
+        const pad = this.mansionEstate.supercarPads[si];
+        const kind: Exclude<VehicleKind, 'jcb'> = pad.fileName.includes('suv')
+          ? 'suv'
+          : pad.fileName.includes('classic')
+            ? 'mercedes'
+            : pad.fileName.includes('concept')
+              ? 'bmw'
+              : 'audi';
+        const rig: GenericVehicleRig = createRoadVehicle(kind, this.textures, pad.color, si, pad.fileName);
+        if (rig.driverGroup) rig.driverGroup.visible = false;
+        const veh: DrivableVehicle = {
+          id: pad.id,
+          kind,
+          name: pad.displayName,
+          root: rig.root,
+          bodyPivot: rig.bodyPivot,
+          exteriorShell: rig.exteriorShell,
+          cockpit: rig.cockpit,
+          boundingRadius: rig.boundingRadius,
+          visualCenterY: rig.visualCenterY,
+          wheels: rig.wheels,
+          frontWheelPivots: rig.frontWheelPivots,
+          headlightGlowLeft: rig.headlightGlowLeft,
+          headlightGlowRight: rig.headlightGlowRight,
+          headlightMat: rig.headlightMat,
+          brakeLightMat: rig.brakeLightMat,
+          leftSignalMat: rig.leftSignalMat,
+          rightSignalMat: rig.rightSignalMat,
+          x: pad.x,
+          y: 0.125,
+          z: pad.z,
+          yaw: pad.yaw,
+          speed: 0,
+          radius: getVehicleCollisionRadius(kind),
+          wheelSpin: 0,
+          steerAngle: 0,
+          maxSpeedBase: kind === 'suv' ? 52.0 : 64.0,
+          gripBase: kind === 'suv' ? 1.2 : 1.15,
+          isTraffic: false,
+          driverGroup: rig.driverGroup,
+          dispose: rig.dispose,
+        };
+        const props = getVehiclePhysicsProps(kind);
+        veh.rigidBody = createRigidBody(veh.id, veh.x, veh.y, veh.z, veh.yaw, props);
+        veh.root.position.set(veh.x, veh.y, veh.z);
+        veh.root.rotation.y = veh.yaw;
+        this.scene.add(veh.root);
+        this.vehicles.push(veh);
+      }
     }
 
     // Spawn usable heavy construction machines parked at every construction site across India!
@@ -7098,6 +7472,7 @@ export class SnowplowGameEngine {
       this.heroStreet?.group,
       this.streetDetails?.group,
       this.constructionSys?.group,
+      this.mansionEstate?.group,
       this.driverRig?.root,
       ...this.vehicles.map((v) => v.root),
       ...this.pedestrians.map((p) => p.rig.root),
@@ -7306,8 +7681,8 @@ export class SnowplowGameEngine {
   }
 
   private drawSmartTvNow(): void {
-    const ctx = this.activeInterior?.smartTvCtx;
-    const tex = this.activeInterior?.smartTvTex;
+    const ctx = this.insideBuilding ? this.activeInterior?.smartTvCtx : this.mansionEstate?.smartTvCtx;
+    const tex = this.insideBuilding ? this.activeInterior?.smartTvTex : this.mansionEstate?.smartTvTex;
     if (!ctx || !tex) return;
     const ch = getSmartTvChannelById(this.tvChannelId);
     renderSmartTvFrame(
@@ -7321,8 +7696,29 @@ export class SnowplowGameEngine {
       this.tvMuted,
       Math.min(1, this.tvStaticTimer * 3.5),
       Math.min(1, this.tvOsdTimer * 0.6),
+      this.tvPackId,
     );
     tex.needsUpdate = true;
+  }
+
+  public setAirtelPack(packId: AirtelDthPackId): void {
+    this.tvPackId = packId;
+    this.tvOsdTimer = 3.2;
+    const curCh = getSmartTvChannelById(this.tvChannelId);
+    if (!isChannelInPack(curCh, packId)) {
+      const firstInPack = getSmartTvChannels().find((c) => isChannelInPack(c, packId));
+      if (firstInPack) {
+        this.tvChannelId = firstInPack.id;
+        this.tvStaticTimer = 0.25;
+        if (this.tvPoweredOn) {
+          this.smartTvAudio.setVolume(this.tvVolume);
+          this.smartTvAudio.setMuted(this.tvMuted);
+          this.smartTvAudio.startChannel(firstInPack);
+        }
+      }
+    }
+    this.drawSmartTvNow();
+    this.emitSnapshot();
   }
 
   public setSmartTvOpen(open: boolean): void {
@@ -7410,9 +7806,20 @@ export class SnowplowGameEngine {
     this.playerPosture = 'standing';
     this.sleepTimer = 0;
     this.driverRig.root.rotation.set(0, this.footYaw, 0);
-    if (this.activeInterior?.bedZone && this.nearBed) {
+    if (this.insideBuilding && this.activeInterior?.bedZone && this.nearBed) {
       this.interiorPlayerX = this.activeInterior.bedZone.x;
       this.interiorPlayerZ = this.activeInterior.bedZone.z;
+    } else if (!this.insideBuilding && this.mansionEstate && this.nearBed) {
+      for (const bz of this.mansionEstate.bedZones) {
+        if (Math.hypot(bz.x - this.footX, bz.z - this.footZ) <= bz.radius + 2.5) {
+          this.footX = bz.x;
+          this.footZ = bz.z;
+          this.footBody.x = bz.x;
+          this.footBody.z = bz.z;
+          this.footBody.y = bz.floor === 2 ? 4.92 : 0.04;
+          break;
+        }
+      }
     }
     this.emitSnapshot();
   }
@@ -7469,16 +7876,24 @@ export class SnowplowGameEngine {
       this.exitInteriorImmediate();
     }
 
-    this.footX = -6.0;
-    this.footZ = 10.6;
-    this.footYaw = Math.PI;
+    this.riddenHorse = null;
+    this.ridingHorse = false;
+    this.nearHorse = false;
+    this.playerPosture = 'standing';
+    this.footX = MANSION_ESTATE.spawnX;
+    this.footZ = MANSION_ESTATE.spawnZ;
+    this.footYaw = MANSION_ESTATE.spawnYaw;
     this.footBody.x = this.footX;
     this.footBody.z = this.footZ;
-    this.footBody.y = this.sampleGroundHeight(this.footX, this.footZ);
+    this.footBody.y = 0.04;
     this.footBody.vx = 0;
     this.footBody.vy = 0;
     this.footBody.vz = 0;
     this.footBody.grounded = true;
+    this.driverRig.root.position.set(this.footX, this.footBody.y, this.footZ);
+    this.driverRig.root.rotation.set(0, this.footYaw, 0);
+    this.driverRig.root.visible = this.isChaseCamera();
+    this.camYawOrbit = 0;
     this.insideShop = null;
     this.activeShopMenu = null;
     this.phase = 'playing';
@@ -7488,22 +7903,8 @@ export class SnowplowGameEngine {
       respawnCount: (this.homeState.respawnCount || 0) + 1,
     };
     saveHomeState(this.homeState);
-
-    // Spawn player DIRECTLY INSIDE the upgraded 5x Luxury 2-Story Villa foyer!
-    const existingHome = this.cityRefs?.enterableBuildings.find((b) => b.kind === 'house');
-    const villaData: EnterableBuildingData = existingHome
-      ? { ...existingHome, name: 'Luxury Estate Villa', totalFloors: 2, doorX: -6.0, doorZ: 10.6 }
-      : {
-          id: 'player_luxury_villa',
-          name: 'Luxury Estate Villa',
-          kind: 'house',
-          doorX: -6.0,
-          doorZ: 10.6,
-          doorYaw: 0,
-          totalFloors: 2,
-        };
-    this.enterBuilding(villaData);
-    this.spawnPopup('Luxury Estate Villa · Home', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.6, this.interiorPlayerZ, '#38bdf8');
+    this.spawnPopup('Mansion Estate · Home', this.footX, 2.6, this.footZ, '#38bdf8');
+    this.emitSnapshot();
   }
 
   public changeSkyscraperFloor(delta: number): void {
@@ -7643,9 +8044,19 @@ export class SnowplowGameEngine {
       this.activeVehicle.speed = 0;
       this.activeVehicle.root.position.set(lm.x, this.activeVehicle.y, lm.z);
     } else {
+      this.riddenHorse = null;
+      this.ridingHorse = false;
+      this.playerPosture = 'standing';
       this.footX = lm.x;
       this.footZ = lm.z;
-      this.driverRig.root.position.set(lm.x, 0.1, lm.z);
+      this.footBody.x = lm.x;
+      this.footBody.z = lm.z;
+      this.footBody.vx = 0;
+      this.footBody.vy = 0;
+      this.footBody.vz = 0;
+      this.footBody.y = lm.id === 'home' ? 0.04 : this.sampleGroundHeight(lm.x, lm.z);
+      this.footBody.grounded = true;
+      this.driverRig.root.position.set(lm.x, this.footBody.y, lm.z);
     }
     this.camYawOrbit = 0;
     this.camPos.set(lm.x - 10, 4.8, lm.z - 10);
@@ -7882,6 +8293,103 @@ export class SnowplowGameEngine {
       this.audio.playDoorOpen();
       this.emitSnapshot();
       return;
+    }
+
+    // Open-World Mansion Estate Actions (Gate, Horses, Windows PC, MacBook, Library, Dressing Room, Airtel DTH, Sofa, Bed)
+    if (this.playerMode === 'on_foot' && !this.insideBuilding) {
+      if (this.playerPosture !== 'standing') {
+        this.standUpFromPosture();
+        return;
+      }
+      if (this.riddenHorse) {
+        const h = this.riddenHorse;
+        h.speed = 0;
+        this.riddenHorse = null;
+        this.ridingHorse = false;
+        const sideX = h.x + Math.cos(h.yaw) * 1.45;
+        const sideZ = h.z - Math.sin(h.yaw) * 1.45;
+        const resolved = this.resolveCollisions(sideX, sideZ, HUMAN_CAPSULE_RADIUS);
+        this.footX = resolved.x;
+        this.footZ = resolved.z;
+        this.footBody.x = this.footX;
+        this.footBody.z = this.footZ;
+        this.footBody.y = this.sampleGroundHeight(this.footX, this.footZ);
+        this.driverRig.root.rotation.set(0, this.footYaw, 0);
+        this.spawnPopup(`Dismounted ${h.name}`, this.footX, this.footBody.y + 2.2, this.footZ, '#fde68a');
+        this.emitSnapshot();
+        return;
+      }
+      if (this.nearMainGate) {
+        this.mainGateOpen = !this.mainGateOpen;
+        this.audio.playDoorOpen();
+        this.spawnPopup(
+          this.mainGateOpen ? 'Estate Main Gate Opening' : 'Estate Main Gate Closing',
+          MANSION_ESTATE.gateX,
+          3.4,
+          MANSION_ESTATE.gateZ,
+          '#fde68a',
+        );
+        this.emitSnapshot();
+        return;
+      }
+      if (this.nearHorse && this.nearbyHorse) {
+        this.riddenHorse = this.nearbyHorse;
+        this.ridingHorse = true;
+        this.audio.playPhonePing();
+        this.spawnPopup(
+          `Riding ${this.nearbyHorse.name} — Press E to dismount`,
+          this.nearbyHorse.x,
+          this.nearbyHorse.y + 2.5,
+          this.nearbyHorse.z,
+          '#fde68a',
+        );
+        this.emitSnapshot();
+        return;
+      }
+      if (this.nearMacLaptop && !this.computerOpen) {
+        this.setComputerOpen(true, 'mac');
+        return;
+      }
+      if (this.nearWindowsPc && !this.computerOpen) {
+        this.setComputerOpen(true, 'windows');
+        return;
+      }
+      if (this.nearBookshelf && this.onOpenLibraryCallback) {
+        this.keys.clear();
+        this.onOpenLibraryCallback(this.activeBookshelfLabel);
+        return;
+      }
+      if (this.nearDressingRoom && this.onOpenDressingCallback) {
+        this.keys.clear();
+        this.onOpenDressingCallback();
+        return;
+      }
+      if (this.nearRemote || this.nearTv) {
+        if (this.nearRemote && !this.holdingRemote) {
+          this.holdingRemote = true;
+          this.mansionEstate?.remoteMeshes.forEach((m) => {
+            m.visible = false;
+          });
+          this.spawnPopup('Picked up Airtel DTH Remote', this.footX, this.footBody.y + 2.2, this.footZ, '#38bdf8');
+        }
+        if (!this.tvPoweredOn) {
+          this.toggleSmartTvPower();
+        }
+        this.setSmartTvOpen(true);
+        return;
+      }
+      if (this.nearBed) {
+        this.playerPosture = 'lying';
+        this.sleepTimer = 0;
+        this.sleepPoseIdx = 0;
+        this.emitSnapshot();
+        return;
+      }
+      if (this.nearChair) {
+        this.playerPosture = 'sitting';
+        this.emitSnapshot();
+        return;
+      }
     }
 
     // Terminal Check-In Counter Verification OR Physical Onboarding onto Parked Craft
@@ -9609,13 +10117,25 @@ export class SnowplowGameEngine {
   public setHandAction(action: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap'): void {
     if (this.playerMode !== 'on_foot') return;
     if (action === 'pickup') {
-      if (this.insideBuilding && this.nearRemote) {
+      if (this.nearRemote) {
         this.holdingRemote = true;
-        this.activeInterior?.remoteMeshes?.forEach((m) => {
-          m.visible = false;
-        });
+        if (this.insideBuilding) {
+          this.activeInterior?.remoteMeshes?.forEach((m) => {
+            m.visible = false;
+          });
+        } else {
+          this.mansionEstate?.remoteMeshes.forEach((m) => {
+            m.visible = false;
+          });
+        }
         this.audio.playPhonePing();
-        this.spawnPopup('Picked up TV Remote', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.2, this.interiorPlayerZ, '#38bdf8');
+        this.spawnPopup(
+          'Picked up Airtel DTH Remote',
+          this.insideBuilding ? this.interiorPlayerX : this.footX,
+          (this.insideBuilding ? INTERIOR_ORIGIN_Y + this.interiorPlayerY : this.footBody.y) + 2.2,
+          this.insideBuilding ? this.interiorPlayerZ : this.footZ,
+          '#38bdf8',
+        );
         if (!this.tvPoweredOn) this.toggleSmartTvPower();
         this.setSmartTvOpen(true);
         return;
@@ -10549,13 +11069,17 @@ export class SnowplowGameEngine {
       nearTv: this.nearTv,
       nearHorse: this.nearHorse,
       ridingHorse: this.ridingHorse,
+      ridingHorseLabel: this.riddenHorse?.name,
       nearGardenCar: this.nearGardenCar,
+      nearMainGate: this.nearMainGate,
+      mainGateOpen: this.mainGateOpen,
       smartTv: {
         open: this.tvOpen,
         poweredOn: this.tvPoweredOn,
         channelId: this.tvChannelId,
         volume: this.tvVolume,
         muted: this.tvMuted,
+        activePackId: this.tvPackId,
       },
       playerPosture: this.playerPosture,
       sleepPoseLabel:
@@ -10680,9 +11204,18 @@ export class SnowplowGameEngine {
           this.getActiveWatchdogCulpritMs(perfNow),
         );
       })(),
-      insideFloorLabel: this.insideBuilding && this.activeInterior
-        ? getFloorDescription(this.insideBuilding.kind, this.currentFloor, this.activeInterior.totalFloors)
-        : '',
+      insideFloorLabel:
+        this.insideBuilding && this.activeInterior
+          ? getFloorDescription(this.insideBuilding.kind, this.currentFloor, this.activeInterior.totalFloors)
+          : this.mansionEstate &&
+              focus.x >= this.mansionEstate.houseBounds.minX &&
+              focus.x <= this.mansionEstate.houseBounds.maxX &&
+              focus.z >= this.mansionEstate.houseBounds.minZ &&
+              focus.z <= this.mansionEstate.houseBounds.maxZ
+            ? this.footBody.y >= 2.6
+              ? 'Floor 2 · Airtel Cinema & Master Suite'
+              : 'Floor 1 · Grand Foyer, Study & Library'
+            : '',
       classroomNearbyGrade: this.classroomNearbyGrade,
       classroomNearbyLabel: this.classroomNearbyLabel,
       classroomSeatedGrade: this.classroomSeatedGrade,
@@ -10763,29 +11296,40 @@ export class SnowplowGameEngine {
   private handlePointerUp = (e: PointerEvent): void => {
     const moved = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
     this.isDraggingCam = false;
-    if (
-      moved < 6 &&
-      this.phase === 'playing' &&
-      !this.computerOpen &&
-      this.insideBuilding?.kind === 'house' &&
-      this.activeInterior
-    ) {
+    const canRayIndoor = this.insideBuilding?.kind === 'house' && this.activeInterior;
+    const canRayMansion =
+      !this.insideBuilding &&
+      this.mansionEstate &&
+      Math.hypot(this.footX - MANSION_ESTATE.houseCx, this.footZ - MANSION_ESTATE.houseCz) < 42;
+    if (moved < 6 && this.phase === 'playing' && !this.computerOpen && (canRayIndoor || canRayMansion)) {
+      const targetChildren = canRayIndoor
+        ? this.activeInterior!.group.children
+        : this.mansionEstate!.group.children;
       const rect = this.renderer.domElement.getBoundingClientRect();
       this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       this.pointerRaycaster.setFromCamera(this.pointerNdc, this.camera);
-      const hits = this.pointerRaycaster.intersectObjects(this.activeInterior.group.children, true);
+      const hits = this.pointerRaycaster.intersectObjects(targetChildren, true);
       if (hits.some((h) => h.object.userData.isMacScreen)) {
         this.setComputerOpen(true, 'mac');
       } else if (hits.some((h) => h.object.userData.isWindowsPc || h.object.userData.isComputerScreen)) {
         this.setComputerOpen(true, 'windows');
+      } else if (hits.some((h) => h.object.userData.isBookshelf) && this.onOpenLibraryCallback) {
+        this.keys.clear();
+        this.onOpenLibraryCallback('Mansion Grand Study Library');
       } else if (hits.some((h) => h.object.userData.isTvRemote || h.object.userData.isSmartTv)) {
         if (!this.holdingRemote && hits.some((h) => h.object.userData.isTvRemote)) {
           this.holdingRemote = true;
-          this.activeInterior.remoteMeshes?.forEach((m) => {
-            m.visible = false;
-          });
-          this.spawnPopup('Picked up TV Remote', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.2, this.interiorPlayerZ, '#38bdf8');
+          if (canRayIndoor) {
+            this.activeInterior!.remoteMeshes?.forEach((m) => {
+              m.visible = false;
+            });
+          } else {
+            this.mansionEstate!.remoteMeshes.forEach((m) => {
+              m.visible = false;
+            });
+          }
+          this.spawnPopup('Picked up Airtel DTH Remote', this.footX, this.footBody.y + 2.2, this.footZ, '#38bdf8');
         }
         if (!this.tvPoweredOn) this.toggleSmartTvPower();
         this.setSmartTvOpen(true);
@@ -10976,6 +11520,8 @@ export class SnowplowGameEngine {
     });
     this.trafficSignalLamps.clear();
     this.cityRefs?.dispose();
+    this.mansionEstate?.dispose();
+    this.mansionEstate = null;
     this.streetDetails?.dispose();
     this.streetDetails = null;
     this.heroStreet?.dispose();
