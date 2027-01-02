@@ -113,7 +113,6 @@ type InboundMessage =
 const FIXED_DT = 1 / 60;
 let world: RAPIER.World | null = null;
 let ready = false;
-let stepTimer: ReturnType<typeof setInterval> | null = null;
 let stepCount = 0;
 let simTime = 0;
 
@@ -441,8 +440,6 @@ async function boot(msg: Extract<InboundMessage, { type: 'init' }>): Promise<voi
     world = new RAPIER.World({ x: 0.0, y: -9.81, z: 0.0 });
     createStaticWorldGeometry(msg.bounds, msg.lakes, msg.oceanStartZ);
     ready = true;
-    if (stepTimer) clearInterval(stepTimer);
-    stepTimer = setInterval(fixedStep, Math.round(FIXED_DT * 1000));
     (self as unknown as Worker).postMessage({ type: 'ready', version: RAPIER.version() });
   } catch (err) {
     (self as unknown as Worker).postMessage({
@@ -503,6 +500,7 @@ self.onmessage = (ev: MessageEvent<InboundMessage>) => {
           }
         }
       }
+      if (ready) fixedStep();
       break;
     case 'returnBuffer':
       if (msg.buffer instanceof ArrayBuffer) {
@@ -510,10 +508,6 @@ self.onmessage = (ev: MessageEvent<InboundMessage>) => {
       }
       break;
     case 'dispose':
-      if (stepTimer) {
-        clearInterval(stepTimer);
-        stepTimer = null;
-      }
       ready = false;
       if (world) {
         world.free();

@@ -172,6 +172,25 @@ class ModelAssetCacheManager {
   private loadQueue: Array<() => void> = [];
   private failedUrlCooldown = new Map<string, number>();
 
+  // Staggered GLB swap queue: executes at most 1 model clone/attachment per 10 frames
+  private pendingSwapQueue: Array<() => void> = [];
+  private swapFrameCounter = 0;
+
+  public flushSwapQueue(): void {
+    if (this.pendingSwapQueue.length === 0) return;
+    this.swapFrameCounter++;
+    if (this.swapFrameCounter < 10) return;
+    this.swapFrameCounter = 0;
+    const task = this.pendingSwapQueue.shift();
+    if (task) {
+      try {
+        task();
+      } catch (err) {
+        console.warn('[ModelAssetCache] Staggered swap error:', err);
+      }
+    }
+  }
+
   private pumpQueue(): void {
     while (this.activeLoads < ModelAssetCacheManager.MAX_CONCURRENT_LOADS && this.loadQueue.length > 0) {
       const now = performance.now();
@@ -395,12 +414,12 @@ class ModelAssetCacheManager {
         root.position.set(0, 0, 0);
         root.updateMatrixWorld(true);
 
-        // Shadow and PBR properties (crowd NPCs keep castShadow off; player enables it on clone)
+        // Disable shadows on ALL high-poly GLB sub-meshes to prevent shadow-map / shader stalls
         root.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
             const m = obj as THREE.Mesh;
             m.castShadow = false;
-            m.receiveShadow = true;
+            m.receiveShadow = false;
             m.frustumCulled = true;
             const mat = m.material as THREE.MeshStandardMaterial;
             if (mat && 'roughness' in mat) {
@@ -466,7 +485,7 @@ class ModelAssetCacheManager {
           if ((obj as THREE.Mesh).isMesh) {
             const m = obj as THREE.Mesh;
             m.castShadow = false;
-            m.receiveShadow = true;
+            m.receiveShadow = false;
             m.frustumCulled = true;
             if (m.material) {
               const mats = Array.isArray(m.material) ? m.material : [m.material];
@@ -611,6 +630,8 @@ class ModelAssetCacheManager {
         const name = child.name.toLowerCase();
         if ((child as THREE.Mesh).isMesh) {
           const mesh = child as THREE.Mesh;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
           mesh.frustumCulled = true;
           if (name.includes('wheel') || name.includes('tire') || name.includes('tyre')) {
             wheels.push(mesh);
@@ -659,7 +680,7 @@ class ModelAssetCacheManager {
     } else {
       void this.loadVehicleModel(spec)
         .then((proto) => {
-          populateModel(proto);
+          this.pendingSwapQueue.push(() => populateModel(proto));
         })
         .catch(() => {});
     }
@@ -895,13 +916,13 @@ class ModelAssetCacheManager {
         initialAct.play();
       }
 
-      // Share identical materials across clones; only bind cached tinted material on coat/pant slots
-      const enableShadow = Boolean(options.isPlayer || options.isSoldier);
+      // Share identical materials across clones; strip shadows on ALL high-poly GLB human sub-meshes
       clone.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
           const mesh = child as THREE.Mesh;
           mesh.frustumCulled = true;
-          mesh.castShadow = enableShadow;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
           if (!Array.isArray(mesh.material)) {
             const lname = mesh.name.toLowerCase();
             if (options.coatColor !== undefined && (lname.includes('top') || lname.includes('coat') || lname.includes('body'))) {
@@ -920,7 +941,9 @@ class ModelAssetCacheManager {
     } else {
       void this.loadHumanModel(chosenSpec)
         .then((proto) => {
-          attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset);
+          this.pendingSwapQueue.push(() =>
+            attachModel(proto.group, proto.clips, proto.normScale, proto.normOffset),
+          );
         })
         .catch(() => {});
     }

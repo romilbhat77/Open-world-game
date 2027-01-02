@@ -15,6 +15,7 @@ export interface PerfMetrics {
   simPopulation: number;
   renderBackend: string;
   physicsBackend: string;
+  watchdogCulprit?: string | null;
 }
 
 /**
@@ -46,6 +47,7 @@ export class PerfTracker {
     simPopulation: 440_000_000,
     renderBackend: 'WebGL2',
     physicsBackend: 'Rapier3D Initializing…',
+    watchdogCulprit: null,
   };
 
   public recordFrame(
@@ -76,6 +78,7 @@ export class PerfTracker {
     simPopulation: number,
     renderBackend = 'WebGL2',
     physicsBackend = 'Main Thread (Fallback)',
+    watchdogCulprit: string | null = null,
   ): PerfMetrics {
     if (nowMs - this.lastSampleTime >= 180) {
       this.lastSampleTime = nowMs;
@@ -95,6 +98,7 @@ export class PerfTracker {
       this.cachedMetrics.simPopulation = simPopulation;
       this.cachedMetrics.renderBackend = renderBackend;
       this.cachedMetrics.physicsBackend = physicsBackend;
+      this.cachedMetrics.watchdogCulprit = watchdogCulprit;
     }
     return this.cachedMetrics;
   }

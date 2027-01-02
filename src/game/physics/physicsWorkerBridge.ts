@@ -51,6 +51,8 @@ export class PhysicsWorkerBridge {
   private pendingVehicles: WorkerVehicleRegistration[] | null = null;
   private pendingCrowd: WorkerCrowdRegistration[] | null = null;
   private inputCooldownAccum = 0;
+  private workerBusy = false;
+  private lastSendMs = 0;
 
   constructor(
     workerFactory: () => Worker,
@@ -64,6 +66,7 @@ export class PhysicsWorkerBridge {
       w.onmessage = (ev: MessageEvent<Float32Array | { type: string; version?: string; message?: string }>) => {
         const data = ev.data;
         if (data instanceof Float32Array) {
+          this.workerBusy = false;
           // Ping-pong previous buffer back to the worker to eliminate GC churn
           if (this.latestFrame) {
             const prev = this.latestFrame;
@@ -73,6 +76,7 @@ export class PhysicsWorkerBridge {
           return;
         }
         if (data?.type === 'ready') {
+          this.workerBusy = false;
           this.status = 'rapier_worker';
           this.rapierVersion = data.version ?? '';
           if (this.pendingObstacles) {
@@ -88,12 +92,14 @@ export class PhysicsWorkerBridge {
             this.pendingCrowd = null;
           }
         } else if (data?.type === 'error') {
+          this.workerBusy = false;
           this.status = 'fallback';
           this.worker?.terminate();
           this.worker = null;
         }
       };
       w.onerror = () => {
+        this.workerBusy = false;
         this.status = 'fallback';
         this.worker?.terminate();
         this.worker = null;
@@ -169,9 +175,15 @@ export class PhysicsWorkerBridge {
     vehicleSyncSpeed?: number,
   ): void {
     if (!this.worker || this.status !== 'rapier_worker') return;
+    const nowMs = performance.now();
+    // Strict request-acknowledge handshake: never queue another step until the worker replies
+    // (with a 2000ms safety reset in case a message is ever dropped).
+    if (this.workerBusy && nowMs - this.lastSendMs < 2000) return;
     this.inputCooldownAccum += dt;
     if (this.inputCooldownAccum < 1 / 65) return;
     this.inputCooldownAccum = 0;
+    this.workerBusy = true;
+    this.lastSendMs = nowMs;
     this.worker.postMessage({
       type: 'stepInput',
       dt,
@@ -270,6 +282,7 @@ export class PhysicsWorkerBridge {
       this.worker = null;
     }
     this.latestFrame = null;
+    this.workerBusy = false;
     this.status = 'fallback';
   }
 }

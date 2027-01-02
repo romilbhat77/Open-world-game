@@ -262,6 +262,14 @@ export function GameHud({
               {snap.perfStats.drawCalls}
             </span>
           </span>
+          {snap.perfStats.watchdogCulprit && (
+            <>
+              <span className="h-2.5 w-px bg-[#f4efe6]/20" />
+              <span className="font-bold text-[#fbbf24]">
+                Slow: {snap.perfStats.watchdogCulprit}
+              </span>
+            </>
+          )}
         </div>
       )}
 
@@ -298,6 +306,12 @@ export function GameHud({
             <span className="text-[#9fb2c3]">UI Sync</span>
             <span>{snap.perfStats.uiSyncMs ?? 0} ms</span>
           </div>
+          {snap.perfStats.watchdogCulprit && (
+            <div className="flex items-center justify-between gap-4">
+              <span className="text-[#fbbf24]">Throttled</span>
+              <span className="font-bold text-[#fbbf24]">{snap.perfStats.watchdogCulprit}</span>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-4">
             <span className="text-[#9fb2c3]">Draws</span>
             <span className={snap.perfStats.drawCalls < 200 ? 'text-[#4ade80]' : snap.perfStats.drawCalls <= 350 ? 'text-[#fde047]' : 'text-[#fb7185]'}>
