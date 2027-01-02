@@ -5,37 +5,6 @@ import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { VehicleKind } from '../types';
 
-// Defensive guard against corrupted or spliced children arrays during traversal
-if (typeof THREE.Object3D.prototype.traverse === 'function') {
-  THREE.Object3D.prototype.traverse = function (callback: (object: THREE.Object3D) => void) {
-    callback(this);
-    const children = this.children;
-    if (Array.isArray(children)) {
-      for (let i = 0, l = children.length; i < l; i++) {
-        const child = children[i];
-        if (child && typeof child.traverse === 'function') {
-          child.traverse(callback);
-        }
-      }
-    }
-  };
-}
-if (typeof THREE.Object3D.prototype.traverseVisible === 'function') {
-  THREE.Object3D.prototype.traverseVisible = function (callback: (object: THREE.Object3D) => void) {
-    if (this.visible === false) return;
-    callback(this);
-    const children = this.children;
-    if (Array.isArray(children)) {
-      for (let i = 0, l = children.length; i < l; i++) {
-        const child = children[i];
-        if (child && typeof child.traverseVisible === 'function') {
-          child.traverseVisible(callback);
-        }
-      }
-    }
-  };
-}
-
 export type VehiclePhysicsClass = 'cycle' | 'scooter' | 'motorcycle' | 'car' | 'heavy' | 'aircraft';
 
 export interface VehicleAssetSpec {
@@ -176,6 +145,88 @@ class ModelAssetCacheManager {
   private fbxLoaded = false;
   private fbxPromise: Promise<THREE.AnimationClip[]> | null = null;
 
+  private static readonly MAX_CONCURRENT_LOADS = 2;
+  private static readonly MIN_LOAD_GAP_MS = 240;
+  private static readonly RETRY_COOLDOWN_MS = 30_000;
+
+  private activeLoads = 0;
+  private lastLoadDispatchAt = 0;
+  private queueTimerScheduled = false;
+  private loadQueue: Array<() => void> = [];
+  private failedUrlCooldown = new Map<string, number>();
+
+  private pumpQueue(): void {
+    while (this.activeLoads < ModelAssetCacheManager.MAX_CONCURRENT_LOADS && this.loadQueue.length > 0) {
+      const now = performance.now();
+      const waitMs = Math.max(0, ModelAssetCacheManager.MIN_LOAD_GAP_MS - (now - this.lastLoadDispatchAt));
+      if (waitMs > 0) {
+        if (!this.queueTimerScheduled) {
+          this.queueTimerScheduled = true;
+          setTimeout(() => {
+            this.queueTimerScheduled = false;
+            this.pumpQueue();
+          }, waitMs);
+        }
+        return;
+      }
+      const task = this.loadQueue.shift();
+      if (!task) break;
+      this.activeLoads++;
+      this.lastLoadDispatchAt = performance.now();
+      task();
+    }
+  }
+
+  private enqueueLoad<T>(url: string, startFn: (resolve: (val: T) => void, reject: (err: unknown) => void) => void): Promise<T> {
+    const blockedUntil = this.failedUrlCooldown.get(url) ?? 0;
+    if (blockedUntil > Date.now()) {
+      return Promise.reject(new Error(`Temporarily backing off from ${url}`));
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const runWithRetry = (attempt: number) => {
+        startFn(
+          (val) => {
+            this.failedUrlCooldown.delete(url);
+            this.activeLoads = Math.max(0, this.activeLoads - 1);
+            this.pumpQueue();
+            resolve(val);
+          },
+          (err) => {
+            this.activeLoads = Math.max(0, this.activeLoads - 1);
+            const errObj = err as { message?: string; target?: { status?: number }; status?: number } | null;
+            const status = errObj?.status ?? errObj?.target?.status;
+            const msg = String(errObj?.message ?? err ?? '');
+            const isRateOrTransient =
+              status === 429 ||
+              status === 502 ||
+              status === 503 ||
+              msg.includes('429') ||
+              msg.includes('503') ||
+              msg.includes('502') ||
+              msg.includes('Failed to fetch') ||
+              msg.includes('NetworkError');
+            if (isRateOrTransient && attempt < 1) {
+              const backoffMs = 1500 + Math.floor(Math.random() * 600);
+              setTimeout(() => {
+                this.loadQueue.push(() => runWithRetry(attempt + 1));
+                this.pumpQueue();
+              }, backoffMs);
+              this.pumpQueue();
+              return;
+            }
+            this.failedUrlCooldown.set(url, Date.now() + ModelAssetCacheManager.RETRY_COOLDOWN_MS);
+            this.pumpQueue();
+            reject(err);
+          },
+        );
+      };
+
+      this.loadQueue.push(() => runWithRetry(0));
+      this.pumpQueue();
+    });
+  }
+
   private getTintedMaterial(baseMat: THREE.Material, colorHex: number): THREE.Material {
     const key = `${baseMat.uuid}_${colorHex}`;
     const existing = this.tintedMaterialCache.get(key);
@@ -190,7 +241,6 @@ class ModelAssetCacheManager {
 
   constructor() {
     this.dracoLoader = new DRACOLoader();
-    // Configure valid local path with CDN fallback
     try {
       this.dracoLoader.setDecoderPath('/draco/');
     } catch {
@@ -201,47 +251,37 @@ class ModelAssetCacheManager {
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
     this.fbxLoader = new FBXLoader();
 
-    // Kick off background preloads silently immediately
+    // Gently stream only core character rigs after first paint so startup never bursts preview proxy rate limits
     if (typeof window !== 'undefined') {
       setTimeout(() => {
-        void this.preloadCoreAssets();
-      }, 50);
+        for (const spec of HUMAN_MODEL_SPECS.slice(0, 3)) {
+          void this.loadHumanModel(spec).catch(() => {});
+        }
+      }, 2200);
     }
   }
 
   public async preloadCoreAssets(): Promise<void> {
-    const promises: Promise<unknown>[] = [];
-
-    // Preload top human models
-    for (const spec of HUMAN_MODEL_SPECS) {
-      promises.push(this.loadHumanModel(spec).catch(() => null));
+    // Feed core assets through the paced queue instead of bursting all GLBs concurrently
+    for (const spec of HUMAN_MODEL_SPECS.slice(0, 3)) {
+      await this.loadHumanModel(spec).catch(() => null);
     }
 
-    // Preload representative vehicles from each of the 6 physics classes
     const coreVehicleNames = [
-      'car_ferrari_supercar.glb',
-      'car_luxury_concept.glb',
-      'suv_luxury_patrol.glb',
+      'car_classic_coupe.glb',
       'pf_amsterdam-black-taxi-4483ef.glb',
       'pf_police-cruiser-a2d25e.glb',
       'pf_classic-italian-scooter-1960s-f41fe3.glb',
       'pf_touring-motorcycle-3b1ad3.glb',
       'pf_city-bicycle-5b67d1.glb',
-      'truck_heavy_delivery.glb',
-      'pf_apron-passenger-bus-c46aef.glb',
-      'pf_ambulance-van-29919a.glb',
-      'helicopter_executive.glb',
-      'airplane_boeing_737.glb',
     ];
 
     for (const name of coreVehicleNames) {
       const spec = ALL_VEHICLE_SPECS.find((s) => s.fileName === name);
       if (spec) {
-        promises.push(this.loadVehicleModel(spec).catch(() => null));
+        await this.loadVehicleModel(spec).catch(() => null);
       }
     }
-
-    await Promise.allSettled(promises);
   }
 
   private loadFbxClips(): Promise<THREE.AnimationClip[]> {
@@ -297,129 +337,145 @@ class ModelAssetCacheManager {
     return this.fbxPromise;
   }
 
-  public loadHumanModel(spec: HumanModelAssetSpec): Promise<{ group: THREE.Group; clips: THREE.AnimationClip[] }> {
+  public loadHumanModel(
+    spec: HumanModelAssetSpec,
+    allowFallback = true,
+  ): Promise<{ group: THREE.Group; clips: THREE.AnimationClip[] }> {
     const cached = this.humanPrototypes.get(spec.id);
     if (cached) return Promise.resolve(cached);
 
     const pending = this.humanPromises.get(spec.id);
     if (pending) return pending;
 
-    const prom = new Promise<{ group: THREE.Group; clips: THREE.AnimationClip[] }>((resolve, reject) => {
-      this.gltfLoader.load(
-        spec.url,
-        (gltf: GLTF) => {
-          const root = gltf.scene;
-          root.name = `human_proto_${spec.id}`;
+    const prom = this.enqueueLoad<GLTF>(spec.url, (resolve, reject) => {
+      this.gltfLoader.load(spec.url, resolve, undefined, reject);
+    })
+      .then((gltf) => {
+        const root = gltf.scene;
+        root.name = `human_proto_${spec.id}`;
 
-          // Leave prototype in raw unscaled space so cloneHumanCharacter measures
-          // exact unscaled height after SkeletonUtils.clone and never double-scales.
-          root.scale.setScalar(1);
-          root.position.set(0, 0, 0);
-          root.updateMatrixWorld(true);
+        // Leave prototype in raw unscaled space so cloneHumanCharacter measures
+        // exact unscaled height after SkeletonUtils.clone and never double-scales.
+        root.scale.setScalar(1);
+        root.position.set(0, 0, 0);
+        root.updateMatrixWorld(true);
 
-          // Shadow and PBR properties (crowd NPCs keep castShadow off; player enables it on clone)
-          root.traverse((obj) => {
-            if ((obj as THREE.Mesh).isMesh) {
-              const m = obj as THREE.Mesh;
-              m.castShadow = false;
-              m.receiveShadow = true;
-              m.frustumCulled = true;
-              const mat = m.material as THREE.MeshStandardMaterial;
-              if (mat && 'roughness' in mat) {
-                mat.roughness = Math.max(0.5, mat.roughness);
-              }
+        // Shadow and PBR properties (crowd NPCs keep castShadow off; player enables it on clone)
+        root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            m.castShadow = false;
+            m.receiveShadow = true;
+            m.frustumCulled = true;
+            const mat = m.material as THREE.MeshStandardMaterial;
+            if (mat && 'roughness' in mat) {
+              mat.roughness = Math.max(0.5, mat.roughness);
             }
-          });
-
-          const clips = [...gltf.animations];
-          const proto = { group: root, clips, spec };
-          this.humanPrototypes.set(spec.id, proto);
-          resolve(proto);
-        },
-        undefined,
-        (err) => {
-          console.warn(`[ModelAssetCache] Failed to load human model ${spec.url}:`, err);
-          // If a file fails, resolve to soldier fallback
-          if (spec.id !== 'soldier') {
-            this.loadHumanModel(HUMAN_MODEL_SPECS[0]).then(resolve).catch(reject);
-          } else {
-            reject(err);
           }
-        },
-      );
-    });
+        });
+
+        const clips = [...gltf.animations];
+        const proto = { group: root, clips, spec };
+        this.humanPrototypes.set(spec.id, proto);
+        return proto;
+      })
+      .catch((err) => {
+        this.humanPromises.delete(spec.id);
+        console.warn(`[ModelAssetCache] Failed to load human model ${spec.url}:`, err);
+        if (allowFallback && spec.id !== 'soldier') {
+          const fallbackCached = this.humanPrototypes.get('soldier');
+          if (fallbackCached) return fallbackCached;
+          // Single non-recursive hop only so mutual fallback deadlocks can never occur
+          return this.loadHumanModel(HUMAN_MODEL_SPECS[0], false);
+        }
+        throw err;
+      });
 
     this.humanPromises.set(spec.id, prom);
     return prom;
   }
 
-  public loadVehicleModel(spec: VehicleAssetSpec): Promise<THREE.Group> {
+  public loadVehicleModel(
+    spec: VehicleAssetSpec,
+    allowFallback = true,
+  ): Promise<THREE.Group> {
     const cached = this.vehiclePrototypes.get(spec.fileName);
     if (cached) return Promise.resolve(cached.group);
 
     const pending = this.vehiclePromises.get(spec.fileName);
     if (pending) return pending;
 
-    const prom = new Promise<THREE.Group>((resolve, reject) => {
-      this.gltfLoader.load(
-        spec.url,
-        (gltf: GLTF) => {
-          const root = gltf.scene;
-          root.name = `vehicle_proto_${spec.fileName}`;
+    const prom = this.enqueueLoad<GLTF>(spec.url, (resolve, reject) => {
+      this.gltfLoader.load(spec.url, resolve, undefined, reject);
+    })
+      .then((gltf) => {
+        const root = gltf.scene;
+        root.name = `vehicle_proto_${spec.fileName}`;
 
-          // Normalize dimensions to real-world target length
-          const box = new THREE.Box3().setFromObject(root);
-          const size = box.getSize(new THREE.Vector3());
-          const maxDim = Math.max(size.x, size.z);
-          const scale = spec.targetLength / Math.max(0.1, maxDim);
-          root.scale.set(scale, scale, scale);
-          root.updateMatrixWorld(true);
+        // Normalize dimensions to real-world target length
+        const box = new THREE.Box3().setFromObject(root);
+        const size = box.getSize(new THREE.Vector3());
+        const maxDim = Math.max(size.x, size.z);
+        const scale = spec.targetLength / Math.max(0.1, maxDim);
+        root.scale.set(scale, scale, scale);
+        root.updateMatrixWorld(true);
 
-          // Re-center X/Z and plant wheels bottom strictly at y = 0
-          const shiftedBox = new THREE.Box3().setFromObject(root);
-          root.position.y -= shiftedBox.min.y;
-          root.position.x -= (shiftedBox.min.x + shiftedBox.max.x) * 0.5;
-          root.position.z -= (shiftedBox.min.z + shiftedBox.max.z) * 0.5;
+        // Re-center X/Z and plant wheels bottom strictly at y = 0
+        const shiftedBox = new THREE.Box3().setFromObject(root);
+        root.position.y -= shiftedBox.min.y;
+        root.position.x -= (shiftedBox.min.x + shiftedBox.max.x) * 0.5;
+        root.position.z -= (shiftedBox.min.z + shiftedBox.max.z) * 0.5;
 
-          // PBR Glossy Clearcoat upgrades for cars & street vehicles
-          root.traverse((obj) => {
-            if ((obj as THREE.Mesh).isMesh) {
-              const m = obj as THREE.Mesh;
-              m.castShadow = spec.physicsClass !== 'cycle';
-              m.receiveShadow = true;
-              m.frustumCulled = true;
-              if (m.material) {
-                const mats = Array.isArray(m.material) ? m.material : [m.material];
-                for (const mat of mats) {
-                  if (spec.physicsClass === 'car') {
-                    // Give cars high-end glossy PBR finish
-                    if ('metalness' in mat) mat.metalness = Math.max(0.4, (mat.metalness as number) || 0.6);
-                    if ('roughness' in mat) mat.roughness = Math.min(0.28, (mat.roughness as number) || 0.2);
-                    if ('envMapIntensity' in mat) (mat as THREE.MeshStandardMaterial).envMapIntensity = 1.35;
-                  }
+        // PBR Glossy Clearcoat upgrades for cars & street vehicles
+        root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            m.castShadow = false;
+            m.receiveShadow = true;
+            m.frustumCulled = true;
+            if (m.material) {
+              const mats = Array.isArray(m.material) ? m.material : [m.material];
+              for (const mat of mats) {
+                if (spec.physicsClass === 'car') {
+                  if ('metalness' in mat) mat.metalness = Math.max(0.4, (mat.metalness as number) || 0.6);
+                  if ('roughness' in mat) mat.roughness = Math.min(0.28, (mat.roughness as number) || 0.2);
+                  if ('envMapIntensity' in mat) (mat as THREE.MeshStandardMaterial).envMapIntensity = 1.35;
                 }
               }
             }
-          });
+          }
+        });
 
-          this.vehiclePrototypes.set(spec.fileName, { group: root, spec });
-          resolve(root);
-        },
-        undefined,
-        (err) => {
-          console.warn(`[ModelAssetCache] Failed to load vehicle ${spec.url}:`, err);
-          // If a compressed model has draco issue in unusual browser, fallback to uncompressed sibling
+        this.vehiclePrototypes.set(spec.fileName, { group: root, spec });
+        return root;
+      })
+      .catch((err) => {
+        this.vehiclePromises.delete(spec.fileName);
+        console.warn(`[ModelAssetCache] Failed to load vehicle ${spec.url}:`, err);
+        if (allowFallback) {
+          // Prefer an already-cached same-class sibling first; otherwise perform at most ONE non-recursive hop
+          const cachedSibling = ALL_VEHICLE_SPECS.find(
+            (s) =>
+              s.physicsClass === spec.physicsClass &&
+              s.fileName !== spec.fileName &&
+              this.vehiclePrototypes.has(s.fileName),
+          );
+          if (cachedSibling) {
+            return this.vehiclePrototypes.get(cachedSibling.fileName)!.group;
+          }
           const fallbackSpec = ALL_VEHICLE_SPECS.find(
-            (s) => s.physicsClass === spec.physicsClass && s.fileName !== spec.fileName && !s.fileName.includes('supercar'),
+            (s) =>
+              s.physicsClass === spec.physicsClass &&
+              s.fileName !== spec.fileName &&
+              !s.fileName.includes('supercar') &&
+              !this.vehiclePromises.has(s.fileName),
           );
           if (fallbackSpec) {
-            this.loadVehicleModel(fallbackSpec).then(resolve).catch(reject);
-          } else {
-            reject(err);
+            return this.loadVehicleModel(fallbackSpec, false);
           }
-        },
-      );
-    });
+        }
+        throw err;
+      });
 
     this.vehiclePromises.set(spec.fileName, prom);
     return prom;
@@ -577,9 +633,11 @@ class ModelAssetCacheManager {
     if (cached) {
       populateModel(cached.group);
     } else {
-      void this.loadVehicleModel(spec).then((proto) => {
-        populateModel(proto);
-      });
+      void this.loadVehicleModel(spec)
+        .then((proto) => {
+          populateModel(proto);
+        })
+        .catch(() => {});
     }
 
     const boundingRadius = spec.targetLength * 0.52;
@@ -847,9 +905,11 @@ class ModelAssetCacheManager {
     if (cached) {
       attachModel(cached.group, cached.clips);
     } else {
-      void this.loadHumanModel(chosenSpec).then((proto) => {
-        attachModel(proto.group, proto.clips);
-      });
+      void this.loadHumanModel(chosenSpec)
+        .then((proto) => {
+          attachModel(proto.group, proto.clips);
+        })
+        .catch(() => {});
     }
 
     return result;

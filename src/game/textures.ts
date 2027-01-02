@@ -115,7 +115,8 @@ function createSnowTextures(anisotropy: number): {
   normal: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
 } {
-  const proc = buildProceduralSnow(512);
+  // Capped to 256x256 for 4 GB RAM / integrated GPU VRAM budget
+  const proc = buildProceduralSnow(256);
   return {
     map: configureTexture(proc.albedo, anisotropy, true, 32, 32),
     bump: configureTexture(proc.bump, anisotropy, false, 32, 32),
@@ -137,18 +138,18 @@ function createJammuTerrainTextures(anisotropy: number): {
 
 function createBladeChevronTexture(anisotropy: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 128;
+  c.width = 256;
+  c.height = 64;
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = '#f2b705';
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.fillStyle = '#181b1f';
-  for (let x = -128; x < c.width + 128; x += 64) {
+  for (let x = -64; x < c.width + 64; x += 32) {
     ctx.beginPath();
     ctx.moveTo(x, c.height);
-    ctx.lineTo(x + 32, c.height);
-    ctx.lineTo(x + 88, 0);
-    ctx.lineTo(x + 56, 0);
+    ctx.lineTo(x + 16, c.height);
+    ctx.lineTo(x + 44, 0);
+    ctx.lineTo(x + 28, 0);
     ctx.closePath();
     ctx.fill();
   }
@@ -182,7 +183,7 @@ function createBrickTextures(anisotropy: number): {
   normal: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
 } {
-  const proc = buildProceduralBrick(512);
+  const proc = buildProceduralBrick(256);
   return {
     map: configureTexture(proc.albedo, anisotropy, true, 2, 2),
     normal: configureTexture(proc.normal, anisotropy, false, 2, 2),
@@ -195,7 +196,7 @@ function createDirtTextures(anisotropy: number): {
   normal: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
 } {
-  const proc = buildProceduralDirt(512);
+  const proc = buildProceduralDirt(256);
   return {
     map: configureTexture(proc.albedo, anisotropy, true, 8, 8),
     normal: configureTexture(proc.normal, anisotropy, false, 8, 8),
@@ -220,22 +221,22 @@ function createWaterTextures(anisotropy: number): {
 
 function createInteriorWoodTexture(anisotropy: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
+  c.width = 256;
+  c.height = 256;
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = '#8b5e3c';
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, 256, 256);
   const rand = seededRand(3341);
   const rows = 12;
-  const rh = 512 / rows;
+  const rh = 256 / rows;
   for (let r = 0; r < rows; r++) {
-    const offset = (r % 2) * 80;
-    for (let x = -80; x < 512; x += 160) {
+    const offset = (r % 2) * 40;
+    for (let x = -40; x < 256; x += 80) {
       const lum = Math.floor((rand() - 0.5) * 28);
       ctx.fillStyle = `rgb(${138 + lum},${94 + Math.floor(lum * 0.7)},${60 + Math.floor(lum * 0.5)})`;
-      ctx.fillRect(x + offset + 2, r * rh + 2, 156, rh - 4);
+      ctx.fillRect(x + offset + 1, r * rh + 1, 78, rh - 2);
       ctx.fillStyle = 'rgba(42,24,12,0.32)';
-      ctx.fillRect(x + offset, r * rh, 160, 2);
+      ctx.fillRect(x + offset, r * rh, 80, 1);
     }
   }
   return configureTexture(c, anisotropy, true, 3, 3);
@@ -243,17 +244,17 @@ function createInteriorWoodTexture(anisotropy: number): THREE.CanvasTexture {
 
 function createInteriorTileTexture(anisotropy: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
+  c.width = 256;
+  c.height = 256;
   const ctx = c.getContext('2d')!;
-  const step = 64;
-  for (let y = 0; y < 512; y += step) {
-    for (let x = 0; x < 512; x += step) {
+  const step = 32;
+  for (let y = 0; y < 256; y += step) {
+    for (let x = 0; x < 256; x += step) {
       const alt = ((x + y) / step) % 2 === 0;
       ctx.fillStyle = alt ? '#e8ecef' : '#cfd8df';
       ctx.fillRect(x, y, step, step);
       ctx.strokeStyle = '#9aa8b4';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1;
       ctx.strokeRect(x, y, step, step);
     }
   }
@@ -262,71 +263,71 @@ function createInteriorTileTexture(anisotropy: number): THREE.CanvasTexture {
 
 function createKashmiriRugTexture(anisotropy: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
+  c.width = 256;
+  c.height = 256;
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = '#7e1e26';
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, 256, 256);
   ctx.strokeStyle = '#d9a441';
-  ctx.lineWidth = 18;
-  ctx.strokeRect(20, 20, 472, 472);
+  ctx.lineWidth = 9;
+  ctx.strokeRect(10, 10, 236, 236);
   ctx.strokeStyle = '#204952';
-  ctx.lineWidth = 10;
-  ctx.strokeRect(48, 48, 416, 416);
+  ctx.lineWidth = 5;
+  ctx.strokeRect(24, 24, 208, 208);
   ctx.strokeStyle = '#f2d089';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(66, 66, 380, 380);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(33, 33, 190, 190);
   ctx.fillStyle = '#1f454e';
   ctx.beginPath();
-  ctx.moveTo(256, 130);
-  ctx.lineTo(382, 256);
-  ctx.lineTo(256, 382);
-  ctx.lineTo(130, 256);
+  ctx.moveTo(128, 65);
+  ctx.lineTo(191, 128);
+  ctx.lineTo(128, 191);
+  ctx.lineTo(65, 128);
   ctx.closePath();
   ctx.fill();
   ctx.strokeStyle = '#e8b64d';
-  ctx.lineWidth = 6;
+  ctx.lineWidth = 3;
   ctx.stroke();
   ctx.fillStyle = '#d49a35';
   ctx.beginPath();
-  ctx.arc(256, 256, 36, 0, Math.PI * 2);
+  ctx.arc(128, 128, 18, 0, Math.PI * 2);
   ctx.fill();
   return configureTexture(c, anisotropy, true, 1, 1, THREE.ClampToEdgeWrapping);
 }
 
 function createChalkboardTexture(anisotropy: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 256;
+  c.width = 256;
+  c.height = 128;
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = '#1e4234';
-  ctx.fillRect(0, 0, 512, 256);
+  ctx.fillRect(0, 0, 256, 128);
   ctx.strokeStyle = '#6c492c';
-  ctx.lineWidth = 16;
-  ctx.strokeRect(8, 8, 496, 240);
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 248, 120);
   ctx.fillStyle = 'rgba(242, 246, 240, 0.9)';
-  ctx.font = 'bold 34px Georgia, serif';
+  ctx.font = 'bold 17px Georgia, serif';
   ctx.textAlign = 'center';
-  ctx.fillText('Welcome to Kashmir', 256, 76);
-  ctx.font = '24px system-ui, sans-serif';
-  ctx.fillText('Geography · History · Science', 256, 132);
-  ctx.fillText('2 + 2 = 4   ·   E = mc²', 256, 184);
+  ctx.fillText('Welcome to Kashmir', 128, 38);
+  ctx.font = '12px system-ui, sans-serif';
+  ctx.fillText('Geography · History · Science', 128, 66);
+  ctx.fillText('2 + 2 = 4   ·   E = mc²', 128, 92);
   return configureTexture(c, anisotropy, true, 1, 1, THREE.ClampToEdgeWrapping);
 }
 
 function createRedCrossTexture(anisotropy: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
+  c.width = 128;
+  c.height = 128;
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, 128, 128);
   ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 10;
-  ctx.strokeRect(8, 8, 240, 240);
+  ctx.lineWidth = 5;
+  ctx.strokeRect(4, 4, 120, 120);
   ctx.fillStyle = '#d62828';
-  ctx.fillRect(100, 44, 56, 168);
-  ctx.fillRect(44, 100, 168, 56);
+  ctx.fillRect(50, 22, 28, 84);
+  ctx.fillRect(22, 50, 84, 28);
   return configureTexture(c, anisotropy, true, 1, 1, THREE.ClampToEdgeWrapping);
 }
 
@@ -339,26 +340,26 @@ function createSignTexture(
   subColor: string,
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 128;
+  c.width = 256;
+  c.height = 64;
   const ctx = c.getContext('2d')!;
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, c.width, c.height);
   ctx.strokeStyle = border;
-  ctx.lineWidth = 8;
-  ctx.strokeRect(10, 10, c.width - 20, c.height - 20);
+  ctx.lineWidth = 4;
+  ctx.strokeRect(5, 5, c.width - 10, c.height - 10);
   ctx.fillStyle = '#f9f5ee';
-  ctx.font = 'bold 38px Georgia, serif';
+  ctx.font = 'bold 19px Georgia, serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(line1, c.width / 2, 46);
+  ctx.fillText(line1, c.width / 2, 23);
   ctx.fillStyle = subColor;
-  ctx.font = 'bold 30px system-ui, sans-serif';
-  ctx.fillText(line2, c.width / 2, 90);
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText(line2, c.width / 2, 45);
   return configureTexture(c, anisotropy, true, 1, 1, THREE.ClampToEdgeWrapping);
 }
 
-function createRadialTexture(stops: Array<[number, string]>, size = 128): THREE.CanvasTexture {
+function createRadialTexture(stops: Array<[number, string]>, size = 64): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
@@ -371,12 +372,15 @@ function createRadialTexture(stops: Array<[number, string]>, size = 128): THREE.
   ctx.fillRect(0, 0, size, size);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }
 
 export function createGameTextures(renderer: THREE.WebGLRenderer): GameTextures {
-  const anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+  const anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   const asphalt = createAsphaltTextures(anisotropy);
   const snow = createSnowTextures(anisotropy);
   const jammuTerrain = createJammuTerrainTextures(anisotropy);
@@ -518,7 +522,7 @@ export function createGameTextures(renderer: THREE.WebGLRenderer): GameTextures 
     particleSoft,
     haloGlow,
     setAnisotropy: (nextAniso: number) => {
-      const clamped = Math.max(1, Math.min(16, Math.round(nextAniso)));
+      const clamped = Math.max(1, Math.min(4, Math.round(nextAniso)));
       for (const t of list) {
         if (t !== contactShadow && t !== particleSoft && t !== haloGlow) {
           t.anisotropy = clamped;

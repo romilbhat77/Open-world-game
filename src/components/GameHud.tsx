@@ -258,7 +258,7 @@ export function GameHud({
           <span className="h-2.5 w-px bg-[#f4efe6]/20" />
           <span>
             <span className="text-[#9fb2c3]">Draws </span>
-            <span className={`font-bold ${snap.perfStats.drawCalls < 300 ? 'text-[#4ade80]' : snap.perfStats.drawCalls <= 500 ? 'text-[#fde047]' : 'text-[#fb7185]'}`}>
+            <span className={`font-bold ${snap.perfStats.drawCalls < 200 ? 'text-[#4ade80]' : snap.perfStats.drawCalls <= 350 ? 'text-[#fde047]' : 'text-[#fb7185]'}`}>
               {snap.perfStats.drawCalls}
             </span>
           </span>
@@ -284,7 +284,13 @@ export function GameHud({
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-[#9fb2c3]">Draws</span>
-            <span>{snap.perfStats.drawCalls}</span>
+            <span className={snap.perfStats.drawCalls < 200 ? 'text-[#4ade80]' : snap.perfStats.drawCalls <= 350 ? 'text-[#fde047]' : 'text-[#fb7185]'}>
+              {snap.perfStats.drawCalls}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[#9fb2c3]">Geometries</span>
+            <span>{snap.perfStats.geometries}</span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-[#9fb2c3]">Tris</span>
@@ -295,8 +301,8 @@ export function GameHud({
             <span>{snap.perfStats.activeChunks}</span>
           </div>
           <div className="flex items-center justify-between gap-4">
-            <span className="text-[#9fb2c3]">Quality</span>
-            <span className="uppercase">{snap.qualityPreset}</span>
+            <span className="text-[#9fb2c3]">Preset</span>
+            <span className="uppercase">{snap.qualityPreset === 'low' ? '4GB Ultra' : snap.qualityPreset}</span>
           </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-[#9fb2c3]">Air ρ</span>

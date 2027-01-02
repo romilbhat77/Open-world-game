@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import { mergeStaticByMaterial } from './staticMeshMerger';
 
 export interface SpatialChunkStats {
   totalChunks: number;
   activeChunks: number;
   culledChunks: number;
   activeObjects: number;
+  mergedGeometries: number;
 }
 
 const _box = new THREE.Box3();
@@ -12,44 +14,54 @@ const _center = new THREE.Vector3();
 const _size = new THREE.Vector3();
 
 /**
- * BGMI / Free Fire style 100m x 100m spatial chunk grid.
- * Partitions static city blocks, buildings, trees, poles, and props into
- * named THREE.Group cells ("chunkX_chunkZ"). Only cells within a 2-chunk
- * radius (~160m) of the player are set visible = true; every other cell
- * stays visible = false so Three.js skips them with zero draw calls.
+ * Minecraft / BGMI / Free Fire style 96m x 96m spatial chunk grid.
  *
- * Visibility is ONLY re-evaluated when the player crosses into a new 100m
- * grid cell (zero per-frame overhead).
+ * - Partitions static city blocks, buildings, trees, poles, and props into
+ *   named THREE.Group cells ("chunkX_chunkZ").
+ * - Runs per-chunk static material batching via BufferGeometryUtils.mergeGeometries
+ *   (matrixAutoUpdate = false, frustumCulled = true, castShadow = false) to drive
+ *   draw calls well below 200.
+ * - Supports async time-sliced chunk meshing so startup never freezes the UI.
+ * - Re-evaluates active chunk visibility only when the player moves >= 16m
+ *   (zero per-frame traversal).
  */
 export class SpatialChunkGrid {
   public readonly root: THREE.Group;
   public readonly chunkSize: number;
   public readonly activeRadiusChunks: number;
 
-  private chunks = new Map<string, { cx: number; cz: number; group: THREE.Group }>();
+  private chunks = new Map<string, { cx: number; cz: number; centerX: number; centerZ: number; group: THREE.Group; merged: boolean }>();
   private smallClutter: Array<{ obj: THREE.Object3D; x: number; z: number; visible: boolean }> = [];
-  private lastPlayerChunkX = Number.NaN;
-  private lastPlayerChunkZ = Number.NaN;
+  private createdGeometries: THREE.BufferGeometry[] = [];
+  private lastPlayerX = Number.NaN;
+  private lastPlayerZ = Number.NaN;
   private lastClutterX = Number.NaN;
   private lastClutterZ = Number.NaN;
   private activeChunkCount = 0;
   private totalObjects = 0;
+  private activeRadiusMeters = 240;
 
-  constructor(chunkSize = 100, activeRadiusChunks = 2) {
+  constructor(chunkSize = 96, activeRadiusChunks = 3) {
     this.chunkSize = chunkSize;
     this.activeRadiusChunks = activeRadiusChunks;
     this.root = new THREE.Group();
     this.root.name = 'spatial_chunk_grid';
+    this.root.matrixAutoUpdate = false;
+    this.root.updateMatrix();
   }
 
   public clear(): void {
+    for (const g of this.createdGeometries) {
+      g.dispose();
+    }
+    this.createdGeometries.length = 0;
     for (const cell of this.chunks.values()) {
       this.root.remove(cell.group);
     }
     this.chunks.clear();
     this.smallClutter.length = 0;
-    this.lastPlayerChunkX = Number.NaN;
-    this.lastPlayerChunkZ = Number.NaN;
+    this.lastPlayerX = Number.NaN;
+    this.lastPlayerZ = Number.NaN;
     this.lastClutterX = Number.NaN;
     this.lastClutterZ = Number.NaN;
     this.activeChunkCount = 0;
@@ -63,11 +75,33 @@ export class SpatialChunkGrid {
       const g = new THREE.Group();
       g.name = key;
       g.visible = false;
-      cell = { cx, cz, group: g };
+      cell = {
+        cx,
+        cz,
+        centerX: (cx + 0.5) * this.chunkSize,
+        centerZ: (cz + 0.5) * this.chunkSize,
+        group: g,
+        merged: false,
+      };
       this.chunks.set(key, cell);
       this.root.add(g);
     }
     return cell.group;
+  }
+
+  private disableStaticShadows(obj: THREE.Object3D): void {
+    const stack: THREE.Object3D[] = [obj];
+    let guard = 0;
+    while (stack.length > 0 && guard++ < 250) {
+      const cur = stack.pop()!;
+      if ((cur as THREE.Mesh).isMesh) {
+        (cur as THREE.Mesh).castShadow = false;
+      }
+      const ch = cur.children;
+      for (let i = 0; i < ch.length; i++) {
+        stack.push(ch[i]);
+      }
+    }
   }
 
   private containsProtected(obj: THREE.Object3D, skipRoots: Set<THREE.Object3D>): boolean {
@@ -77,7 +111,7 @@ export class SpatialChunkGrid {
     }
     const stack: THREE.Object3D[] = [obj];
     let guard = 0;
-    while (stack.length > 0 && guard++ < 4000) {
+    while (stack.length > 0 && guard++ < 250) {
       const cur = stack.pop()!;
       if (skipRoots.has(cur)) return true;
       if (cur.userData?.dynamic || cur.userData?.interactive || cur.userData?.noChunk) return true;
@@ -85,11 +119,12 @@ export class SpatialChunkGrid {
         stack.push(cur.children[i]);
       }
     }
-    return false;
+    // If subtree was larger than our safety guard, treat as protected to avoid accidental reparenting
+    return stack.length > 0;
   }
 
   /**
-   * Moves static objects from a container group into 100m x 100m chunk groups
+   * Moves static objects from a container group into 96m x 96m chunk groups
    * while preserving exact world transforms via Group.attach().
    * Protected / dynamic / world-spanning terrain objects stay untouched in place.
    */
@@ -103,12 +138,17 @@ export class SpatialChunkGrid {
     container.updateMatrixWorld(true);
 
     const visit = (parent: THREE.Object3D, depth: number): void => {
-      // Snapshot children because attach() mutates parent.children
       const snapshot = parent.children.slice();
       for (let i = 0; i < snapshot.length; i++) {
         const child = snapshot[i];
         if (!child || skipRoots.has(child)) continue;
-        if (child.userData?.noLodCull || child.userData?.noChunk || child.userData?.dynamic || child.userData?.interactive || child.frustumCulled === false) {
+        if (
+          child.userData?.noLodCull ||
+          child.userData?.noChunk ||
+          child.userData?.dynamic ||
+          child.userData?.interactive ||
+          child.frustumCulled === false
+        ) {
           continue;
         }
         const isInst = Boolean((child as THREE.InstancedMesh).isInstancedMesh);
@@ -121,6 +161,7 @@ export class SpatialChunkGrid {
           const cx = Math.floor(_center.x / this.chunkSize);
           const cz = Math.floor(_center.z / this.chunkSize);
           const chunkGroup = this.getOrCreateChunk(cx, cz);
+          child.castShadow = false;
           child.frustumCulled = true;
           chunkGroup.attach(child);
           this.totalObjects++;
@@ -130,8 +171,6 @@ export class SpatialChunkGrid {
           continue;
         }
 
-        // If this node holds protected animated/interactive descendants, recurse deeper
-        // so static siblings inside the same group still get chunk-culled!
         if (this.containsProtected(child, skipRoots)) {
           if (child.children.length > 0 && depth < 4) {
             visit(child, depth + 1);
@@ -143,19 +182,18 @@ export class SpatialChunkGrid {
         if (_box.isEmpty()) continue;
         _box.getSize(_size);
 
-        // Large composite group spanning > 110m: split into child buildings/props
-        if ((_size.x > 110 || _size.z > 110) && child.children.length > 1 && depth < 4) {
+        if ((_size.x > this.chunkSize * 1.15 || _size.z > this.chunkSize * 1.15) && child.children.length > 1 && depth < 4) {
           visit(child, depth + 1);
           continue;
         }
 
-        // World-spanning terrain / lake / ocean / highway stays always mounted
         if (_size.x > maxSpan || _size.z > maxSpan) continue;
 
         _box.getCenter(_center);
         const cx = Math.floor(_center.x / this.chunkSize);
         const cz = Math.floor(_center.z / this.chunkSize);
         const chunkGroup = this.getOrCreateChunk(cx, cz);
+        this.disableStaticShadows(child);
         child.frustumCulled = true;
         chunkGroup.attach(child);
         this.totalObjects++;
@@ -170,20 +208,72 @@ export class SpatialChunkGrid {
   }
 
   /**
-   * Updates chunk visibility ONLY when player crosses into a new 100m grid cell.
-   * Also hides small clutter (wires, signs, rocks, minor street props) beyond 55m.
+   * Synchronously merges purely static meshes inside a single chunk group by material
+   * (matrixAutoUpdate = false, frustumCulled = true, castShadow = false).
    */
-  public update(playerX: number, playerZ: number, smallClutterDist = 55, force = false): void {
-    const px = Math.floor(playerX / this.chunkSize);
-    const pz = Math.floor(playerZ / this.chunkSize);
+  private mergeSingleChunk(key: string, cell: { group: THREE.Group; merged: boolean }, skipRoots: Set<THREE.Object3D>): void {
+    if (cell.merged) return;
+    cell.merged = true;
+    const geos = mergeStaticByMaterial(cell.group, {
+      sectorSize: this.chunkSize,
+      skipRoots,
+      shadowRadiusThreshold: 999, // disable castShadow on all static chunk geometry (GTA blob shadows + optional High)
+      namePrefix: `chunk_${key}`,
+    });
+    for (let i = 0; i < geos.length; i++) {
+      this.createdGeometries.push(geos[i]);
+    }
+    // Freeze static transform matrices for zero per-frame matrix recomputation
+    cell.group.matrixAutoUpdate = false;
+    cell.group.updateMatrix();
+  }
 
-    if (force || px !== this.lastPlayerChunkX || pz !== this.lastPlayerChunkZ) {
-      this.lastPlayerChunkX = px;
-      this.lastPlayerChunkZ = pz;
+  /**
+   * Async time-sliced chunk meshing: merges static decorative geometry inside every
+   * 96m x 96m chunk while yielding to the browser every ~15ms so Chrome UI never locks up.
+   */
+  public async mergeChunksTimeSliced(skipRoots: Set<THREE.Object3D>, isCancelled?: () => boolean): Promise<void> {
+    let sliceStart = performance.now();
+    for (const [key, cell] of this.chunks) {
+      if (isCancelled?.()) return;
+      if (cell.merged) continue;
+      this.mergeSingleChunk(key, cell, skipRoots);
+      if (performance.now() - sliceStart >= 15) {
+        await new Promise<void>((r) => setTimeout(r, 12));
+        sliceStart = performance.now();
+      }
+    }
+  }
+
+  /**
+   * Updates the active render radius (meters) cleanly with zero scene.traverse() calls.
+   */
+  public setRenderDistance(buildingDist: number): void {
+    this.activeRadiusMeters = Math.max(96, buildingDist);
+  }
+
+  /**
+   * Updates chunk visibility ONLY when player moves >= 16m from the last check
+   * (or when forced after a render-distance slider change).
+   * Also hides small clutter (wires, signs, curbs, rocks) past tier4SmallClutter.
+   */
+  public update(playerX: number, playerZ: number, smallClutterDist = 52, force = false): void {
+    const movedChunk =
+      Number.isNaN(this.lastPlayerX) ||
+      (playerX - this.lastPlayerX) * (playerX - this.lastPlayerX) +
+        (playerZ - this.lastPlayerZ) * (playerZ - this.lastPlayerZ) >= 256; // 16m threshold
+
+    if (force || movedChunk) {
+      this.lastPlayerX = playerX;
+      this.lastPlayerZ = playerZ;
       let active = 0;
-      const r = this.activeRadiusChunks;
+      const halfChunk = this.chunkSize * 0.5;
+      const maxReach = this.activeRadiusMeters + halfChunk;
+      const maxReachSq = maxReach * maxReach;
       for (const cell of this.chunks.values()) {
-        const visible = Math.abs(cell.cx - px) <= r && Math.abs(cell.cz - pz) <= r;
+        const dx = cell.centerX - playerX;
+        const dz = cell.centerZ - playerZ;
+        const visible = dx * dx + dz * dz <= maxReachSq;
         if (cell.group.visible !== visible) {
           cell.group.visible = visible;
         }
@@ -192,11 +282,10 @@ export class SpatialChunkGrid {
       this.activeChunkCount = active;
     }
 
-    // Small clutter check only when player moves >= 4m (zero wasted churn when standing still)
     const movedClutter =
       Number.isNaN(this.lastClutterX) ||
       (playerX - this.lastClutterX) * (playerX - this.lastClutterX) +
-        (playerZ - this.lastClutterZ) * (playerZ - this.lastClutterZ) >= 16;
+        (playerZ - this.lastClutterZ) * (playerZ - this.lastClutterZ) >= 256; // 16m threshold
 
     if (force || movedClutter) {
       this.lastClutterX = playerX;
@@ -221,6 +310,7 @@ export class SpatialChunkGrid {
       activeChunks: this.activeChunkCount,
       culledChunks: Math.max(0, this.chunks.size - this.activeChunkCount),
       activeObjects: this.totalObjects,
+      mergedGeometries: this.createdGeometries.length,
     };
   }
 }

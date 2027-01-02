@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {AppErrorBoundary} from './components/AppErrorBoundary.tsx';
 import './index.css';
 
 // Guard against undefined elements in Object3D children arrays during traversal
@@ -34,5 +35,17 @@ if (typeof THREE.Object3D.prototype.traverseVisible === 'function') {
   };
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+window.addEventListener('unhandledrejection', (event) => {
+  event.preventDefault();
+  console.warn('[UnhandledRejection]', event.reason);
+});
+
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>,
+  );
+}
 

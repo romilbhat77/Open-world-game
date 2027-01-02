@@ -3,6 +3,7 @@ import { GameTextures } from '../textures';
 import { VehicleKind } from '../types';
 import { buildCockpitInterior, CockpitInteriorRig } from './vehicleInterior';
 import { modelAssetCache, ALL_VEHICLE_SPECS, VehicleAssetSpec } from '../rendering/modelAssetCache';
+import { createBlobShadowMesh } from '../rendering/materialCache';
 
 export interface GenericVehicleRig {
   root: THREE.Group;
@@ -236,21 +237,9 @@ export function createRoadVehicle(
 ): GenericVehicleRig {
   const cloned = modelAssetCache.cloneVehicleRig(kind, colorOverride, varietyIndex);
 
-  // Soft ambient occlusion contact shadow beneath vehicle
-  const contactRadius = cloned.boundingRadius * 1.15;
-  const shadowMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(contactRadius * 1.4, contactRadius * 2.1),
-    new THREE.MeshBasicMaterial({
-      map: textures.contactShadow,
-      transparent: true,
-      depthWrite: false,
-      opacity: 0.58,
-    }),
-  );
-  shadowMesh.rotation.x = -Math.PI / 2;
-  shadowMesh.position.y = 0.035;
-  shadowMesh.castShadow = false;
-  shadowMesh.receiveShadow = false;
+  // GTA III / Vice City style shared contact blob shadow decal flat at y + 0.03
+  const contactRadius = cloned.boundingRadius * 1.12;
+  const shadowMesh = createBlobShadowMesh(contactRadius * 0.72, contactRadius * 1.05, 0.03, 0.56);
   cloned.root.add(shadowMesh);
 
   // Headlight glows at front of vehicle
@@ -305,8 +294,7 @@ export function createRoadVehicle(
     driverGroup,
     modelClass: cloned.spec.physicsClass,
     dispose: () => {
-      shadowMesh.geometry.dispose();
-      (shadowMesh.material as THREE.Material).dispose();
+      // shadowMesh uses shared cached blob geometry & material — do not dispose it per vehicle
       headlightGeo.dispose();
       headlightGlowMat.dispose();
       cloned.headlightMat?.dispose();
@@ -353,21 +341,9 @@ export function createPersonCharacter(
     heightScale,
   });
 
-  // Soft grounded contact shadow beneath character feet
-  if (textures?.contactShadow) {
-    const sh = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.05, 1.05),
-      new THREE.MeshBasicMaterial({
-        map: textures.contactShadow,
-        transparent: true,
-        depthWrite: false,
-        opacity: isPlayer ? 0.62 : 0.45,
-      }),
-    );
-    sh.rotation.x = -Math.PI / 2;
-    sh.position.y = 0.025;
-    cloned.root.add(sh);
-  }
+  // GTA III / Vice City shared contact blob shadow decal beneath character feet
+  const sh = createBlobShadowMesh(0.52, 0.52, 0.03, isPlayer ? 0.6 : 0.48);
+  cloned.root.add(sh);
 
   // Real 3D phone prop in hand
   const phoneProp = new THREE.Group();

@@ -264,7 +264,7 @@ export function buildProceduralAsphalt(size = 512): ProceduralSurfaceCanvases {
   };
 }
 
-export function buildProceduralSnow(size = 512): ProceduralSurfaceCanvases {
+export function buildProceduralSnow(size = 256): ProceduralSurfaceCanvases {
   const height = new Float32Array(size * size);
   const albedo = document.createElement('canvas');
   albedo.width = size;
@@ -527,31 +527,45 @@ export function buildProceduralWater(size = 256): { albedo: HTMLCanvasElement; n
 
 let sharedShadowGeo: THREE.PlaneGeometry | null = null;
 
+const _sharedBlobMatCache = new Map<number, THREE.MeshBasicMaterial>();
+
 /**
  * Creates a grounded soft ambient-occlusion contact shadow disc mesh.
- * Positioned slightly above ground to prevent z-fighting across roads and plazas.
+ * Positioned slightly above ground with polygonOffset to prevent z-fighting across roads and plazas.
+ * Reuses shared geometry and material instances for low VRAM usage.
  */
 export function createContactShadowDisc(
   shadowTex: THREE.Texture,
   radiusX: number,
   radiusZ = radiusX,
   opacity = 0.62,
-  yOffset = 0.02,
+  yOffset = 0.03,
 ): THREE.Mesh {
   if (!sharedShadowGeo) {
     sharedShadowGeo = new THREE.PlaneGeometry(2, 2);
     sharedShadowGeo.rotateX(-Math.PI / 2);
   }
-  const mat = new THREE.MeshBasicMaterial({
-    map: shadowTex,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-  });
+  const opKey = Math.round(opacity * 100);
+  let mat = _sharedBlobMatCache.get(opKey);
+  if (!mat) {
+    mat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: opKey / 100,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    _sharedBlobMatCache.set(opKey, mat);
+  }
   const mesh = new THREE.Mesh(sharedShadowGeo, mat);
   mesh.scale.set(radiusX, 1, radiusZ);
   mesh.position.y = yOffset;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
   mesh.renderOrder = 1;
+  mesh.userData.noMerge = true;
   return mesh;
 }
 
@@ -559,7 +573,7 @@ export function createContactShadowDisc(
  * Procedural running-bond brick masonry PBR set (albedo, bump, normal, roughness).
  * Tileable seamlessly on all 4 edges with mortar joints and kiln-fired color variance.
  */
-export function buildProceduralBrick(size = 512): ProceduralSurfaceCanvases {
+export function buildProceduralBrick(size = 256): ProceduralSurfaceCanvases {
   const height = new Float32Array(size * size);
   const albedo = document.createElement('canvas');
   albedo.width = size;
@@ -652,7 +666,7 @@ export function buildProceduralBrick(size = 512): ProceduralSurfaceCanvases {
 /**
  * Procedural packed dirt & gravel soil PBR set with pebbles, loam, and moisture variation.
  */
-export function buildProceduralDirt(size = 512): ProceduralSurfaceCanvases {
+export function buildProceduralDirt(size = 256): ProceduralSurfaceCanvases {
   const height = new Float32Array(size * size);
   const albedo = document.createElement('canvas');
   albedo.width = size;

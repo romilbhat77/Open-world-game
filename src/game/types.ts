@@ -354,7 +354,7 @@ export const DEFAULT_SAVE: SaveData = {
   },
   muted: false,
   qualityPreset: 'medium',
-  renderDistance: 300,
+  renderDistance: 240,
 };
 
 export interface ScorePopup {
@@ -706,7 +706,7 @@ export function loadSaveData(): SaveData {
       renderDistance:
         typeof parsed.renderDistance === 'number' && Number.isFinite(parsed.renderDistance)
           ? Math.max(120, Math.min(700, Math.round(parsed.renderDistance / 10) * 10))
-          : 300,
+          : 240,
     };
   } catch {
     return { ...DEFAULT_SAVE, upgrades: { ...DEFAULT_SAVE.upgrades } };

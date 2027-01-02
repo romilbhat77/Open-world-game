@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   CAMERA_VIEW_LABELS,
   CAMERA_VIEW_ORDER,
@@ -9,6 +10,7 @@ import {
   formatPopulationCompact,
   QUALITY_PRESETS,
   QualityPresetId,
+  RENDER_DISTANCE_DEFAULT,
   RENDER_DISTANCE_MAX,
   RENDER_DISTANCE_MIN,
   RENDER_DISTANCE_STEP,
@@ -36,8 +38,38 @@ export function QualitySettingsModal({
   onTogglePerfOverlay,
   onToggleTexelOverlay,
 }: QualitySettingsModalProps) {
+  const [draftDist, setDraftDist] = useState(snap.renderDistance);
+  const debounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setDraftDist(snap.renderDistance);
+  }, [snap.renderDistance]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+    };
+  }, []);
+
   if (!open) return null;
-  const tiers = computeRenderDistanceTiers(snap.renderDistance);
+  const tiers = computeRenderDistanceTiers(draftDist);
+
+  const scheduleRenderDistance = (val: number) => {
+    setDraftDist(val);
+    if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      onSetRenderDistance(val);
+    }, 150);
+  };
+
+  const flushRenderDistance = (val: number) => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    onSetRenderDistance(val);
+  };
 
   return (
     <div className="pointer-events-auto fixed top-1/2 left-1/2 z-40 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-[#f4efe6]/20 bg-[#14202b] p-5 text-[#f4efe6] shadow-2xl">
@@ -124,12 +156,13 @@ export function QualitySettingsModal({
           max={RENDER_DISTANCE_MAX}
           step={RENDER_DISTANCE_STEP}
           value={tiers.base}
-          onChange={(e) => onSetRenderDistance(Number(e.target.value))}
+          onChange={(e) => scheduleRenderDistance(Number(e.target.value))}
+          onPointerUp={(e) => flushRenderDistance(Number((e.target as HTMLInputElement).value))}
           className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-[#24394c] accent-[#38bdf8]"
         />
         <div className="mt-1 flex justify-between font-mono text-[10px] text-[#9fb2c3]">
           <span>{RENDER_DISTANCE_MIN}m</span>
-          <span>300m (Default)</span>
+          <span>{RENDER_DISTANCE_DEFAULT}m (Default)</span>
           <span>{RENDER_DISTANCE_MAX}m</span>
         </div>
         <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[10px]">

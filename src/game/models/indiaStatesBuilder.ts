@@ -87,7 +87,7 @@ export interface BuiltStatesRefs {
   crowdPeople: CrowdPersonRef[];
   dialoguePairs: AmbientDialoguePair[];
   oceanEntities: OceanEntityRef[];
-  updateStreaming: (playerX: number, playerZ: number, dt: number, elapsed: number, timeOfDay?: number, playerSpeed?: number, actorCullDistance?: number) => void;
+  updateStreaming: (playerX: number, playerZ: number, dt: number, elapsed: number, timeOfDay?: number, playerSpeed?: number, actorCullDistance?: number, maxActivePeds?: number) => void;
   getChunkVersion: () => number;
   getActiveChunkCount: () => number;
   dispose: () => void;
@@ -999,7 +999,7 @@ export function buildIndiaStatesWorld(
   };
 
   // Stream ONLY current + immediate adjacent states (skips J&K index 0 city which cityBuilder owns!)
-  const updateStreaming = (playerX: number, _playerZ: number, dt: number, elapsed: number, timeOfDay = 12, playerSpeed = 0, actorCullDistance?: number) => {
+  const updateStreaming = (playerX: number, _playerZ: number, dt: number, elapsed: number, timeOfDay = 12, playerSpeed = 0, actorCullDistance?: number, maxActivePeds = 14) => {
     // Keep ocean smoothly centered below the player X across the entire continent!
     oceanGroup.position.x = playerX;
 
@@ -1078,7 +1078,7 @@ export function buildIndiaStatesWorld(
       chunkVersion++;
     }
 
-    const strictNpcCull = Math.min(100, actorCullDistance ?? 100);
+    const strictNpcCull = Math.min(110, actorCullDistance ?? 110);
     const strictNpcCullSq = strictNpcCull * strictNpcCull;
 
     // Subtle idle bob + live animated lip movement only on nearby (<100m) citizens!
@@ -1098,7 +1098,7 @@ export function buildIndiaStatesWorld(
 
     // Animate full articulated walking/shopping/commuting/talking human crowds near the player!
     for (const cr of activeCrowds) {
-      cr.update(dt, elapsed, playerX, _playerZ, timeOfDay, playerSpeed, undefined, strictNpcCull);
+      cr.update(dt, elapsed, playerX, _playerZ, timeOfDay, playerSpeed, undefined, strictNpcCull, maxActivePeds);
     }
 
     // Animate moving garbage collection vans & street sweepers only within 100m!

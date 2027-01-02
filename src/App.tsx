@@ -122,7 +122,7 @@ function createInitialSnapshot(): HudSnapshot {
     trafficAlert: null,
     worldPopulationLabel: WORLD_INDIA_POPULATION_LABEL,
     qualityPreset: saved.qualityPreset ?? 'medium',
-    renderDistance: saved.renderDistance ?? 300,
+    renderDistance: saved.renderDistance ?? 240,
     timeOfDay: travel.timeOfDay,
     dayNightAuto: true,
     showPerfOverlay: false,

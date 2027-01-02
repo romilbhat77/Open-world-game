@@ -232,7 +232,12 @@ export function mergeStaticByMaterial(
       continue;
     }
 
-    const merged = mergeGeometries(prepared, false);
+    let merged: THREE.BufferGeometry | null = null;
+    try {
+      merged = mergeGeometries(prepared, false);
+    } catch {
+      merged = null;
+    }
     for (const pg of prepared) pg.dispose();
     if (!merged) continue;
 

@@ -26,8 +26,9 @@ export async function loadPolyHavenCc0Assets(
   pmremGenerator: THREE.PMREMGenerator,
   scene: THREE.Scene,
   onEnvReady?: (envTex: THREE.Texture) => void,
+  isCancelled?: () => boolean,
 ): Promise<Cc0AssetBundle> {
-  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
   const texLoader = new THREE.TextureLoader();
   const rgbeLoader = new RGBELoader();
 
@@ -102,25 +103,30 @@ export async function loadPolyHavenCc0Assets(
 
   // Gently pace CC0 streaming after initial paint so reloads never burst preview proxy rate limits
   const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-  await pause(900);
+  const waitAndCheck = async (ms: number): Promise<boolean> => {
+    await pause(ms);
+    return Boolean(isCancelled?.());
+  };
+
+  if (await waitAndCheck(2800)) return bundle;
   await loadHdr();
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.brickDiff = await loadTex('/assets/cc0/red_brick_diff_1k.jpg', true, 2, 2);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.brickNor = await loadTex('/assets/cc0/red_brick_nor_1k.jpg', false, 2, 2);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.brickRough = await loadTex('/assets/cc0/red_brick_rough_1k.jpg', false, 2, 2);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.dirtDiff = await loadTex('/assets/cc0/dirt_diff_1k.jpg', true, 8, 8);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.dirtNor = await loadTex('/assets/cc0/dirt_nor_1k.jpg', false, 8, 8);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.pavingDiff = await loadTex('/assets/cc0/paving_stones_diff_1k.jpg', true, 14, 1.8);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.pavingNor = await loadTex('/assets/cc0/paving_stones_nor_1k.jpg', false, 14, 1.8);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.pavingRough = await loadTex('/assets/cc0/paving_stones_rough_1k.jpg', false, 14, 1.8);
-  await pause(350);
+  if (await waitAndCheck(700)) return bundle;
   bundle.barkNor = await loadTex('/assets/cc0/tree_bark_nor_1k.jpg', false, 2, 3);
 
   return bundle;

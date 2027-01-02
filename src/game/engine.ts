@@ -799,7 +799,15 @@ export class SnowplowGameEngine {
   private cc0Assets: Cc0AssetBundle | null = null;
   private shaderRegistry: ShaderUniformHandles = createShaderUniformRegistry();
   private lodManager: WorldLodManager = new WorldLodManager();
-  private spatialChunks: SpatialChunkGrid = new SpatialChunkGrid(100, 2);
+  private spatialChunks: SpatialChunkGrid = new SpatialChunkGrid(96, 3);
+  private drsFrameCount = 0;
+  private drsDtAccum = 0;
+  private drsPixelRatio = 1.0;
+  private chunkMergeRunId = 0;
+  private lastPoolPlayerX = Number.NaN;
+  private lastPoolPlayerZ = Number.NaN;
+  private poolTravelDirX = 1;
+  private poolTravelDirZ = 0;
   private camPosSpring: CameraSpringState = createCameraSpring(-18, 5, 0);
   private camLookSpring: CameraSpringState = createCameraSpring(-8, 1.8, 0);
   private mirrorCubeRT: THREE.WebGLCubeRenderTarget | null = null;
@@ -841,20 +849,29 @@ export class SnowplowGameEngine {
     }
 
     if (gpuRenderer) {
+      let candidateEngine: SnowplowGameEngine | null = null;
       try {
-        const engine = new SnowplowGameEngine(container, onSnapshot, gpuRenderer, true);
+        candidateEngine = new SnowplowGameEngine(container, onSnapshot, gpuRenderer, true);
         // Verify first-frame shader compilation succeeds under WebGPU; otherwise fall back cleanly to WebGL2
-        engine.renderer.render(engine.scene, engine.camera);
-        return engine;
+        candidateEngine.renderer.render(candidateEngine.scene, candidateEngine.camera);
+        return candidateEngine;
       } catch {
         setWebGpuShaderMode(false);
-        try {
-          gpuRenderer.dispose();
-          if (gpuRenderer.domElement?.parentNode === container) {
-            container.removeChild(gpuRenderer.domElement);
+        if (candidateEngine) {
+          try {
+            candidateEngine.dispose();
+          } catch {
+            // ignore cleanup error during fallback
           }
-        } catch {
-          // ignore cleanup error during fallback
+        } else {
+          try {
+            gpuRenderer.dispose();
+            if (gpuRenderer.domElement?.parentNode === container) {
+              container.removeChild(gpuRenderer.domElement);
+            }
+          } catch {
+            // ignore cleanup error during fallback
+          }
         }
       }
     }
@@ -900,7 +917,7 @@ export class SnowplowGameEngine {
     const height = Math.max(1, container.clientHeight);
 
     this.qualityPreset = this.save.qualityPreset ?? 'medium';
-    const initialQuality = QUALITY_PRESETS[this.qualityPreset];
+    const initialQuality = QUALITY_PRESETS[this.qualityPreset] ?? QUALITY_PRESETS.medium;
     this.renderDistance = clampRenderDistance(
       this.save.renderDistance ?? initialQuality.defaultRenderDistance,
     );
@@ -963,24 +980,32 @@ export class SnowplowGameEngine {
       this.scene.environment = this.envRenderTarget.texture;
 
       // Stream real CC0 Poly Haven 1K HDRI + PBR maps asynchronously (instant RoomEnvironment fallback)
-      void loadPolyHavenCc0Assets(this.renderer, this.pmremGenerator, this.scene).then((bundle) => {
-        if (this.disposed) {
-          bundle.dispose();
-          return;
-        }
-        this.cc0Assets = bundle;
-        this.heroStreet?.applyCc0Maps(bundle);
-        if (bundle.barkNor && this.cityRefs) {
-          this.cityRefs.group.traverse((obj) => {
-            const mesh = obj as THREE.Mesh;
-            if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.color.getHex() === 0x4b3628) {
-              mesh.material.normalMap = bundle.barkNor;
-              mesh.material.normalScale.set(1.35, 1.35);
-              mesh.material.needsUpdate = true;
-            }
-          });
-        }
-      });
+      void loadPolyHavenCc0Assets(
+        this.renderer,
+        this.pmremGenerator,
+        this.scene,
+        undefined,
+        () => this.disposed,
+      )
+        .then((bundle) => {
+          if (this.disposed) {
+            bundle.dispose();
+            return;
+          }
+          this.cc0Assets = bundle;
+          this.heroStreet?.applyCc0Maps(bundle);
+          if (bundle.barkNor && this.cityRefs) {
+            this.cityRefs.group.traverse((obj) => {
+              const mesh = obj as THREE.Mesh;
+              if (mesh.isMesh && mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.color.getHex() === 0x4b3628) {
+                mesh.material.normalMap = bundle.barkNor;
+                mesh.material.normalScale.set(1.35, 1.35);
+                mesh.material.needsUpdate = true;
+              }
+            });
+          }
+        })
+        .catch(() => {});
 
       // Live CubeCamera for cockpit rear-view & side mirror reflections
       this.mirrorCubeRT = new THREE.WebGLCubeRenderTarget(128, {
@@ -1193,7 +1218,6 @@ export class SnowplowGameEngine {
     this.jcbRig = createPlowTruck(this.textures);
     this.jcbRig.updateUpgrades(this.save.upgrades);
     this.driverRig = createPersonCharacter(0xd99b1e, 0x1c2228, this.textures, true);
-    this.driverRig.root.add(createContactShadowDisc(this.textures.contactShadow, 0.62, 0.56, 0.62, 0.025));
     this.driverRig.root.visible = false;
     this.applyOutfit(this.outfit);
     this.scene.add(this.driverRig.root);
@@ -1239,7 +1263,11 @@ export class SnowplowGameEngine {
     this.loadStage(this.save.highestStage, false);
 
     if (!this.isSoftwareGl && !this.isWebGpu) {
-      this.renderer.compile(this.scene, this.camera);
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Fallback lazily compiles shaders per frame on unusual drivers
+      }
     }
 
     window.addEventListener('resize', this.handleResize);
@@ -1343,7 +1371,7 @@ export class SnowplowGameEngine {
         }
         }
       }
-      if (this.postPipeline && !this.isSoftwareGl && !this.insideBuilding) {
+      if (this.postPipeline && !this.isSoftwareGl && !this.insideBuilding && (q.id === 'high' || q.id === 'ultra')) {
         const aoEnabled = q.id === 'high' || q.id === 'ultra';
         this.postPipeline.setQuality(q.bloomEnabled, aoEnabled, q.id === 'ultra');
         const speedNorm =
@@ -1354,6 +1382,27 @@ export class SnowplowGameEngine {
         this.postPipeline.render();
       } else {
         this.renderer.render(this.scene, this.camera);
+      }
+
+      // Fortnite-style rolling 30-frame Auto Dynamic Resolution Scaling (DRS)
+      if (!this.isSoftwareGl && !this.computerOpen) {
+        this.drsFrameCount++;
+        this.drsDtAccum += rawDt;
+        if (this.drsFrameCount >= 30) {
+          const avgFps = this.drsFrameCount / Math.max(0.001, this.drsDtAccum);
+          this.drsFrameCount = 0;
+          this.drsDtAccum = 0;
+          const cap = Math.min(1.25, q.pixelRatioCap);
+          const nextRatio = avgFps < 35 ? 0.8 : avgFps > 52 ? Math.min(1.0, cap) : this.drsPixelRatio;
+          if (Math.abs(nextRatio - this.drsPixelRatio) > 0.01) {
+            this.drsPixelRatio = nextRatio;
+            this.renderer.setPixelRatio(nextRatio);
+            this.postPipeline?.setSize(
+              Math.max(1, this.container.clientWidth),
+              Math.max(1, this.container.clientHeight),
+            );
+          }
+        }
       }
     } else {
       this.snapshotAccum += Math.min(rawDt, 0.1);
@@ -1635,8 +1684,9 @@ export class SnowplowGameEngine {
     if (this.sorryCooldown > 0) this.sorryCooldown = Math.max(0, this.sorryCooldown - dt);
     if (this.indiaStatesRefs) {
       const activeSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
+      const qNow = QUALITY_PRESETS[this.qualityPreset];
       const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, this.renderTiers.tier3DynamicActor);
-      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, npcCull);
+      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, npcCull, qNow.maxActivePeds);
       if (this.phase !== 'playing' || Boolean(this.insideBuilding)) {
         if (this.activeAmbientTalk !== null) {
           this.ambientTalk.stop();
@@ -3385,6 +3435,19 @@ export class SnowplowGameEngine {
     this.updatePolicePursuitState(dt);
     const cur = this.getPlayerFocus();
     const estAltitudeM = this.currentStateId === 'jk' || this.currentStateId === 'la' ? 1620 : 120;
+    const maxTrafficPool = QUALITY_PRESETS[this.qualityPreset].maxActiveTraffic;
+    let activeTrafficCount = 0;
+    if (!Number.isNaN(this.lastPoolPlayerX)) {
+      const mdx = cur.x - this.lastPoolPlayerX;
+      const mdz = cur.z - this.lastPoolPlayerZ;
+      const mlen = Math.hypot(mdx, mdz);
+      if (mlen > 0.05) {
+        this.poolTravelDirX = mdx / mlen;
+        this.poolTravelDirZ = mdz / mlen;
+      }
+    }
+    this.lastPoolPlayerX = cur.x;
+    this.lastPoolPlayerZ = cur.z;
 
     for (const v of this.vehicles) {
       // Airborne AI Army Helicopter circling above Gulmarg Pass & Military Camp!
@@ -3433,13 +3496,30 @@ export class SnowplowGameEngine {
         v.accidentPauseTimer = Math.max(0, v.accidentPauseTimer - dt);
       }
 
-      // Strict BGMI / Free Fire 100m cutoff: hide & completely skip traffic physics/AI beyond 100m
-      const distToPlayer = Math.hypot(v.x - cur.x, v.z - cur.z);
-      const trafficCullDist = Math.min(100, WORLD_CONFIG.trafficActiveRadius, this.renderTiers.tier3DynamicActor);
+      // Free Fire active traffic pool cap (4 on Low 4GB, 8 on Medium) + 110m ring-buffer wrap
+      let dxVeh = v.x - cur.x;
+      let dzVeh = v.z - cur.z;
+      let distToPlayer = Math.hypot(dxVeh, dzVeh);
+      const trafficCullDist = Math.min(110, WORLD_CONFIG.trafficActiveRadius, Math.max(85, this.renderTiers.tier3DynamicActor));
+
       if (!isPolicePursuit && distToPlayer > trafficCullDist) {
-        v.root.visible = false;
+        // Wrap traffic vehicles that fell >110m behind smoothly ahead of travel direction
+        const behind = dxVeh * this.poolTravelDirX + dzVeh * this.poolTravelDirZ;
+        if (behind < -75 && v.routeAxis === 'x' && v.routeMin !== undefined && v.routeMax !== undefined) {
+          const wrapX = cur.x + this.poolTravelDirX * 72;
+          if (wrapX >= v.routeMin && wrapX <= v.routeMax) {
+            v.x = wrapX;
+            dxVeh = v.x - cur.x;
+            distToPlayer = Math.hypot(dxVeh, dzVeh);
+          }
+        }
+      }
+
+      if (!isPolicePursuit && (distToPlayer > trafficCullDist || activeTrafficCount >= maxTrafficPool)) {
+        if (v.root.visible) v.root.visible = false;
         continue;
       }
+      if (!isPolicePursuit) activeTrafficCount++;
       if (isPolicePursuit && distToPlayer > 280) {
         // Reposition distant pursuing patrol car onto a nearby perimeter road to maintain active chase!
         const angle = Math.atan2(cur.z, cur.x) + (v.id === 'police_car_1' ? 0.6 : -0.6);
@@ -3449,7 +3529,7 @@ export class SnowplowGameEngine {
         v.speed = 12;
         if (v.dynamics) v.dynamics.vzLocal = 12;
       }
-      v.root.visible = true;
+      if (!v.root.visible) v.root.visible = true;
 
       const dir = v.routeDir ?? 1;
       const laneAxis = v.routeAxis ?? 'x';
@@ -4418,9 +4498,8 @@ export class SnowplowGameEngine {
         this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, 2, Math.min(1, dt * 5.0));
         this.scene.fog.far = THREE.MathUtils.lerp(this.scene.fog.far, 38, Math.min(1, dt * 5.0));
       } else {
-        _fogTarget.setHex(st.fogHex)
-          .lerp(_fogDusk, duskFactor * 0.55)
-          .lerp(_fogNight, nightFactor);
+        // Sync GTA-style horizon fog wall directly to the active horizon sky color
+        _fogTarget.copy(targetSky).lerp(_fogDusk, duskFactor * 0.25).lerp(_fogNight, nightFactor * 0.25);
         this.scene.fog.color.lerp(_fogTarget, Math.min(1, dt * 2.2));
         this.scene.fog.near = THREE.MathUtils.lerp(this.scene.fog.near, this.renderTiers.fogNear, Math.min(1, dt * 3.0));
         this.scene.fog.far = THREE.MathUtils.lerp(this.scene.fog.far, this.renderTiers.fogFar, Math.min(1, dt * 3.0));
@@ -4477,16 +4556,24 @@ export class SnowplowGameEngine {
   private updatePedestrians(dt: number): void {
     const camF = this.getPlayerFocus();
     this.pedFrameCounter++;
-    const actorCull = Math.min(100, this.renderTiers.tier3DynamicActor);
+    const actorCull = Math.min(110, Math.max(85, this.renderTiers.tier3DynamicActor));
+    const maxPeds = QUALITY_PRESETS[this.qualityPreset].maxActivePeds;
+    let activePedCount = 0;
     for (let pi = 0; pi < this.pedestrians.length; pi++) {
       const p = this.pedestrians[pi];
       const st = p.state ?? 'walk';
       const distToPlayer = Math.hypot(p.x - camF.x, p.z - camF.z);
-      if (distToPlayer > actorCull) {
-        p.rig.root.visible = false;
+      if (distToPlayer > 110 || distToPlayer > actorCull || (st === 'walk' && activePedCount >= maxPeds)) {
+        if (p.rig.root.visible) p.rig.root.visible = false;
         continue;
       }
-      p.rig.root.visible = true;
+      if (!p.rig.root.visible) p.rig.root.visible = true;
+      activePedCount++;
+      // > 75m: freeze skeleton pose & skip AI/physics updates
+      if (distToPlayer > 75 && st === 'walk') {
+        p.animAccum = 0;
+        continue;
+      }
       if (st === 'airborne') {
         const gY = this.sampleGroundHeight(p.x, p.z);
         p.vy = (p.vy ?? 0) - 9.81 * dt;
@@ -4658,14 +4745,12 @@ export class SnowplowGameEngine {
       if (p.rig.updateAnimation) {
         const isSpeaking = this.nearbyPerson?.name === p.rig.root.name && this.talkingActive;
         const accum = (p.animAccum ?? 0) + dt;
-        const fullAnimDist = Math.min(45, actorCull * 0.35);
-        const midAnimDist = Math.min(110, actorCull * 0.92);
-        if (distToPlayer <= fullAnimDist) {
+        // Tiered CPU skeletal AnimationMixer throttling: 0-35m every frame, 35-75m every 3rd frame
+        if (distToPlayer <= 35) {
           p.rig.updateAnimation(accum, pedSpeed, isSpeaking);
           p.animAccum = 0;
-        } else if (distToPlayer <= midAnimDist) {
-          const stride = distToPlayer <= fullAnimDist + (midAnimDist - fullAnimDist) * 0.5 ? 2 : 3;
-          if ((this.pedFrameCounter + pi) % stride === 0) {
+        } else if (distToPlayer <= 75) {
+          if ((this.pedFrameCounter + pi) % 3 === 0) {
             p.rig.updateAnimation(accum, pedSpeed, isSpeaking);
             p.animAccum = 0;
           } else {
@@ -5410,10 +5495,8 @@ export class SnowplowGameEngine {
     // Clear previous signal poles
     const disposedMats = new Set<THREE.Material>();
     const disposedGeos = new Set<THREE.BufferGeometry>();
-    let sigGuard = 0;
-    while (this.signalGroup.children.length > 0 && sigGuard++ < 2000) {
-      const ch = this.signalGroup.children[0];
-      this.signalGroup.remove(ch);
+    for (let i = 0; i < this.signalGroup.children.length; i++) {
+      const ch = this.signalGroup.children[i];
       ch.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           if (obj.geometry && !disposedGeos.has(obj.geometry)) {
@@ -5427,6 +5510,7 @@ export class SnowplowGameEngine {
         }
       });
     }
+    this.signalGroup.clear();
     this.trafficSignalLamps.clear();
 
     // Clear previous ECS police & shopper rigs
@@ -5478,7 +5562,6 @@ export class SnowplowGameEngine {
     this.worldSystems.policeUnits.forEach((unit, id) => {
       const tf = this.worldSystems.transforms.get(id);
       const rig = createPersonCharacter(0x1e3a8a, 0x0f172a, this.textures, false, false);
-      rig.root.add(createContactShadowDisc(this.textures.contactShadow, 0.62, 0.56, 0.58, -0.02));
       if (tf) {
         rig.root.position.set(tf.x, 0.04, tf.z);
         rig.root.rotation.y = tf.yaw;
@@ -5492,7 +5575,6 @@ export class SnowplowGameEngine {
     this.worldSystems.shoppers.forEach((_s, id) => {
       const tf = this.worldSystems.transforms.get(id);
       const rig = createPersonCharacter(shopperPalettes[id % shopperPalettes.length], 0x1f2937, this.textures, false, false);
-      rig.root.add(createContactShadowDisc(this.textures.contactShadow, 0.58, 0.52, 0.54, -0.02));
       if (tf) {
         rig.root.position.set(tf.x, 0.04, tf.z);
         rig.root.rotation.y = tf.yaw;
@@ -5628,16 +5710,15 @@ export class SnowplowGameEngine {
     this.lastHeroLoaded = false;
 
     const disposedMats = new Set<THREE.Material>();
-    let roadGuard = 0;
-    while (this.roadGroup.children.length > 0 && roadGuard++ < 2000) {
-      const child = this.roadGroup.children[0] as THREE.Mesh;
-      this.roadGroup.remove(child);
+    for (let i = 0; i < this.roadGroup.children.length; i++) {
+      const child = this.roadGroup.children[i] as THREE.Mesh;
       if (child.geometry) child.geometry.dispose();
       if (child.material && !Array.isArray(child.material) && !disposedMats.has(child.material)) {
         disposedMats.add(child.material);
         child.material.dispose();
       }
     }
+    this.roadGroup.clear();
 
     // Apply atmospheric mood
     const m = this.layout.mood;
@@ -5914,7 +5995,17 @@ export class SnowplowGameEngine {
     this.spatialChunks.ingestStaticTree(this.streetDetails.group, skipChunkRoots, { forceSmallClutter: true });
     this.spatialChunks.ingestStaticTree(this.heroStreet.group, skipChunkRoots);
     this.spatialChunks.ingestStaticTree(this.indiaStatesRefs.group, skipChunkRoots);
+    this.spatialChunks.setRenderDistance(this.renderTiers.tier2Building);
     this.spatialChunks.update(this.layout.spawn.x, this.layout.spawn.z, this.renderTiers.tier4SmallClutter, true);
+
+    // Async time-sliced per-chunk BufferGeometry merging (yields 12ms every ~15ms so Chrome UI never hangs)
+    const runId = ++this.chunkMergeRunId;
+    void this.spatialChunks
+      .mergeChunksTimeSliced(
+        skipChunkRoots,
+        () => this.disposed || this.chunkMergeRunId !== runId,
+      )
+      .catch(() => {});
 
     this.lastCityLoaded = false;
     this.renderer.shadowMap.needsUpdate = true;
@@ -5953,10 +6044,7 @@ export class SnowplowGameEngine {
       jcbVehicle.yaw,
       getVehiclePhysicsProps('jcb'),
     );
-    if (!jcbVehicle.root.userData.hasContactShadow) {
-      jcbVehicle.root.add(createContactShadowDisc(this.textures.contactShadow, 2.35, 3.65, 0.64, -0.095));
-      jcbVehicle.root.userData.hasContactShadow = true;
-    }
+    jcbVehicle.root.userData.hasContactShadow = true;
     jcbVehicle.root.position.set(jcbVehicle.x, jcbVehicle.y, jcbVehicle.z);
     jcbVehicle.root.rotation.y = jcbVehicle.yaw;
     this.scene.add(jcbVehicle.root);
@@ -6055,17 +6143,6 @@ export class SnowplowGameEngine {
       };
       const props = getVehiclePhysicsProps(vs.kind);
       veh.rigidBody = createRigidBody(veh.id, veh.x, veh.y, veh.z, veh.yaw, props);
-      if (!vs.isAirPatrol) {
-        veh.root.add(
-          createContactShadowDisc(
-            this.textures.contactShadow,
-            props.halfW * 1.42,
-            props.halfD * 1.24,
-            0.58,
-            -0.095,
-          ),
-        );
-      }
       veh.root.position.set(veh.x, veh.y, veh.z);
       veh.root.rotation.y = veh.yaw;
       this.scene.add(veh.root);
@@ -6134,7 +6211,6 @@ export class SnowplowGameEngine {
         dispose: rig.dispose,
       };
       pVeh.rigidBody = createRigidBody(pVeh.id, pVeh.x, pVeh.y, pVeh.z, pVeh.yaw, props);
-      pVeh.root.add(createContactShadowDisc(this.textures.contactShadow, props.halfW * 1.42, props.halfD * 1.24, 0.58, -0.095));
       pVeh.root.position.set(pVeh.x, pVeh.y, pVeh.z);
       pVeh.root.rotation.y = pVeh.yaw;
       this.scene.add(pVeh.root);
@@ -6171,7 +6247,6 @@ export class SnowplowGameEngine {
               dispose: () => rig.dispose(),
             };
             veh.rigidBody = createRigidBody(veh.id, veh.x, veh.y, veh.z, veh.yaw, getVehiclePhysicsProps('jcb'));
-            veh.root.add(createContactShadowDisc(this.textures.contactShadow, 2.35, 3.65, 0.64, -0.095));
             veh.root.position.set(veh.x, veh.y, veh.z);
             veh.root.rotation.y = veh.yaw;
             this.scene.add(veh.root);
@@ -6220,15 +6295,6 @@ export class SnowplowGameEngine {
             };
             const props = getVehiclePhysicsProps(m.kind);
             veh.rigidBody = createRigidBody(veh.id, veh.x, veh.y, veh.z, veh.yaw, props);
-            veh.root.add(
-              createContactShadowDisc(
-                this.textures.contactShadow,
-                props.halfW * 1.42,
-                props.halfD * 1.24,
-                0.62,
-                -0.095,
-              ),
-            );
             veh.root.position.set(veh.x, veh.y, veh.z);
             veh.root.rotation.y = veh.yaw;
             this.scene.add(veh.root);
@@ -6255,10 +6321,9 @@ export class SnowplowGameEngine {
       });
     }
 
-    // Spawn Pedestrians & Military Camp Army Soldiers (with grounded AO contact shadows!)
+    // Spawn Pedestrians & Military Camp Army Soldiers (grounded blob shadow built into character rig)
     for (const ps of this.layout.pedestrians) {
       const rig = createPersonCharacter(ps.coatColor, ps.capColor, this.textures, false, Boolean(ps.isSoldier));
-      rig.root.add(createContactShadowDisc(this.textures.contactShadow, 0.58, 0.52, 0.55, -0.02));
       rig.root.position.set(ps.x, 0.04, ps.z);
       this.scene.add(rig.root);
       this.pedestrians.push({
@@ -9156,16 +9221,22 @@ export class SnowplowGameEngine {
       this.scene.fog.near = this.renderTiers.fogNear;
       this.scene.fog.far = this.renderTiers.fogFar;
     }
+    const focusNow = this.getPlayerFocus();
+    // Direct cached chunk array visibility update (zero scene.traverse stalls!)
+    this.spatialChunks.setRenderDistance(this.renderTiers.tier2Building);
+    this.spatialChunks.update(focusNow.x, focusNow.z, this.renderTiers.tier4SmallClutter, true);
     this.csm?.updateFrustums();
     this.lodManager.update(this.camera, this.renderTiers, performance.now(), true);
-    this.renderer.shadowMap.needsUpdate = true;
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.emitSnapshot();
   }
 
   public setQualityPreset(presetId: QualityPresetId): void {
     this.qualityPreset = presetId;
     this.save.qualityPreset = presetId;
-    const q = QUALITY_PRESETS[presetId];
+    const q = QUALITY_PRESETS[presetId] ?? QUALITY_PRESETS.medium;
     const shadowsOn = !this.isSoftwareGl && q.shadowsEnabled;
     this.renderer.setPixelRatio(1.0);
     this.renderer.toneMappingExposure = q.toneMappingExposure;

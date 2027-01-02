@@ -23,12 +23,14 @@ export interface QualityPreset {
   wetRoadReflection: boolean;
   defaultRenderDistance: number;
   shadowFrustumHalf: number;
+  maxActivePeds: number;
+  maxActiveTraffic: number;
 }
 
 export const RENDER_DISTANCE_MIN = 120;
 export const RENDER_DISTANCE_MAX = 700;
 export const RENDER_DISTANCE_STEP = 10;
-export const RENDER_DISTANCE_DEFAULT = 160;
+export const RENDER_DISTANCE_DEFAULT = 240;
 
 export interface RenderDistanceTiers {
   base: number;
@@ -49,16 +51,15 @@ export function clampRenderDistance(dist: number): number {
 
 export function computeRenderDistanceTiers(baseDistance: number): RenderDistanceTiers {
   const base = clampRenderDistance(baseDistance);
-  // Strict BGMI / Free Fire budgets at Low/Medium defaults (<= 300):
-  //   Small Clutter: 55m | Pedestrians & Traffic: 100m | Buildings/Trees: 160m | Fog: 85..165 | camera.far: 220
-  const isDefaultBand = base <= 300;
-  const tier1TerrainLandmark = isDefaultBand ? 200 : Math.round(base * 1.15);
-  const tier2Building = isDefaultBand ? 160 : Math.min(base, 360);
-  const tier3DynamicActor = 100;
-  const tier4SmallClutter = 55;
-  const cameraFar = isDefaultBand ? 220 : Math.min(480, Math.round(base * 1.15));
-  const fogNear = isDefaultBand ? 85 : Math.round(cameraFar * 0.42);
-  const fogFar = isDefaultBand ? 165 : Math.round(cameraFar * 0.85);
+  // Fortnite hierarchical LODs + GTA horizon fog wall
+  //   Landmarks & Mountains: 1.3x | Merged Buildings: 1.0x | Trees/Traffic/NPCs: 0.5x | Small Clutter: 0.22x
+  const tier1TerrainLandmark = Math.round(base * 1.3);
+  const tier2Building = base;
+  const tier3DynamicActor = Math.round(base * 0.5);
+  const tier4SmallClutter = Math.round(base * 0.22);
+  const fogNear = Math.round(base * 0.48);
+  const fogFar = base;
+  const cameraFar = Math.round(base * 1.15);
   return {
     base,
     tier1TerrainLandmark,
@@ -95,10 +96,10 @@ export const WORLD_CONFIG = {
   },
   // Km scale factor for realistic HUD distance readouts
   worldUnitsPerKm: 12,
-  // Physics / simulation culling distances (BGMI / Free Fire 100m strict budget)
-  trafficActiveRadius: 100,
-  npcActiveRadius: 100,
-  crowdCullDistance: 100,
+  // Physics / simulation culling distances (Free Fire ring-buffer 110m cutoff)
+  trafficActiveRadius: 110,
+  npcActiveRadius: 110,
+  crowdCullDistance: 110,
 } as const;
 
 export const NATIONAL_RAIL_END_X = WORLD_CONFIG.jammuStationX + 260;
@@ -185,91 +186,99 @@ export function getTotalSimulatedPopulation(): number {
 export const QUALITY_PRESETS: Record<QualityPresetId, QualityPreset> = {
   low: {
     id: 'low',
-    label: 'Low',
-    description: 'Smooth 30+ FPS on integrated GPUs & older laptops',
+    label: 'Ultra-Smooth 4GB',
+    description: 'Locked 60 FPS on 4 GB RAM laptops · blob shadows, 8 peds / 4 cars',
     pixelRatioCap: 1.0,
     shadowsEnabled: false,
     shadowMapSize: 512,
     anisotropy: 2,
     fogScale: 1.2,
-    crowdScale: 0.45,
+    crowdScale: 0.35,
     farCullDistance: 150,
-    particleScale: 0.45,
+    particleScale: 0.4,
     toneMappingExposure: 1.15,
     maxTextureSize: 256,
-    targetFps: 30,
+    targetFps: 60,
     bloomEnabled: false,
     mirrorRefreshHz: 0,
-    vramBudgetMb: 512,
+    vramBudgetMb: 350,
     wetRoadReflection: false,
     defaultRenderDistance: 150,
-    shadowFrustumHalf: 45,
+    shadowFrustumHalf: 40,
+    maxActivePeds: 8,
+    maxActiveTraffic: 4,
   },
   medium: {
     id: 'medium',
     label: 'Medium',
-    description: 'Balanced 60 FPS default (300m) with soft shadows & PBR detail',
+    description: 'Balanced 60 FPS default (240m) · blob shadows, 14 peds / 8 cars',
     pixelRatioCap: 1.0,
-    shadowsEnabled: true,
+    shadowsEnabled: false,
     shadowMapSize: 1024,
     anisotropy: 4,
-    fogScale: 0.95,
-    crowdScale: 0.72,
-    farCullDistance: 160,
-    particleScale: 0.75,
+    fogScale: 1.0,
+    crowdScale: 0.55,
+    farCullDistance: 240,
+    particleScale: 0.7,
     toneMappingExposure: 1.15,
     maxTextureSize: 512,
     targetFps: 60,
     bloomEnabled: false,
-    mirrorRefreshHz: 4,
-    vramBudgetMb: 1024,
+    mirrorRefreshHz: 0,
+    vramBudgetMb: 350,
     wetRoadReflection: true,
-    defaultRenderDistance: 160,
-    shadowFrustumHalf: 65,
+    defaultRenderDistance: 240,
+    shadowFrustumHalf: 40,
+    maxActivePeds: 14,
+    maxActiveTraffic: 8,
   },
   high: {
     id: 'high',
     label: 'High',
-    description: 'Extended 600m vista with crisp shadows, HDR lighting & subtle AO',
+    description: 'Extended 600m vista with optional directional shadows & subtle AO',
     pixelRatioCap: 1.25,
     shadowsEnabled: true,
     shadowMapSize: 1024,
-    anisotropy: 8,
-    fogScale: 0.68,
-    crowdScale: 1.0,
+    anisotropy: 4,
+    fogScale: 0.75,
+    crowdScale: 0.85,
     farCullDistance: 600,
     particleScale: 1.0,
     toneMappingExposure: 1.15,
     maxTextureSize: 512,
     targetFps: 60,
     bloomEnabled: true,
-    mirrorRefreshHz: 10,
-    vramBudgetMb: 2048,
+    mirrorRefreshHz: 6,
+    vramBudgetMb: 512,
     wetRoadReflection: true,
     defaultRenderDistance: 600,
-    shadowFrustumHalf: 90,
+    shadowFrustumHalf: 40,
+    maxActivePeds: 18,
+    maxActiveTraffic: 10,
   },
   ultra: {
     id: 'ultra',
     label: 'Ultra',
-    description: 'Max 700m draw distance, 1K shadows, 16× anisotropy & wet reflections',
+    description: 'Max 700m draw distance, crisp directional shadows & HDR bloom',
     pixelRatioCap: 1.25,
     shadowsEnabled: true,
     shadowMapSize: 1024,
-    anisotropy: 16,
-    fogScale: 0.54,
-    crowdScale: 1.25,
+    anisotropy: 4,
+    fogScale: 0.6,
+    crowdScale: 1.0,
     farCullDistance: 700,
-    particleScale: 1.25,
+    particleScale: 1.1,
     toneMappingExposure: 1.15,
-    maxTextureSize: 1024,
+    maxTextureSize: 512,
     targetFps: 60,
     bloomEnabled: true,
-    mirrorRefreshHz: 15,
-    vramBudgetMb: 2048,
+    mirrorRefreshHz: 10,
+    vramBudgetMb: 768,
     wetRoadReflection: true,
     defaultRenderDistance: 700,
-    shadowFrustumHalf: 90,
+    shadowFrustumHalf: 40,
+    maxActivePeds: 20,
+    maxActiveTraffic: 12,
   },
 };
 

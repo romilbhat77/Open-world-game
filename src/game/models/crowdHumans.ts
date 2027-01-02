@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { IndianStateDef } from '../indiaStates';
 import { WORLD_CONFIG } from '../worldConfig';
 import { modelAssetCache, ClonedHumanResult } from '../rendering/modelAssetCache';
+import { createBlobShadowMesh } from '../rendering/materialCache';
 
 export type TrackFn = <T extends THREE.BufferGeometry | THREE.Material>(x: T) => T;
 
@@ -62,6 +63,7 @@ export interface BuiltCrowdSystem {
     playerSpeed?: number,
     getGroundY?: (x: number, z: number) => number,
     actorCullDistance?: number,
+    maxActiveCount?: number,
   ) => void;
   dispose: () => void;
 }
@@ -102,26 +104,7 @@ export function buildRealHumanCrowd(
 
   const names = state.peopleNames.length > 0 ? state.peopleNames : ['Ramesh', 'Sunita', 'Vikram', 'Ananya', 'Rajesh', 'Pooja', 'Deepak'];
 
-  // Soft contact shadow texture for grounded depth under each human's feet
-  const sCanvas = document.createElement('canvas');
-  sCanvas.width = 64;
-  sCanvas.height = 64;
-  const sCtx = sCanvas.getContext('2d')!;
-  const sGrad = sCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  sGrad.addColorStop(0, 'rgba(12, 18, 28, 0.52)');
-  sGrad.addColorStop(0.55, 'rgba(12, 18, 28, 0.22)');
-  sGrad.addColorStop(1, 'rgba(12, 18, 28, 0)');
-  sCtx.fillStyle = sGrad;
-  sCtx.fillRect(0, 0, 64, 64);
-  const shadowTex = new THREE.CanvasTexture(sCanvas);
-  shadowTex.needsUpdate = true;
-  const shadowGeo = new THREE.PlaneGeometry(0.92, 0.92);
-  shadowGeo.rotateX(-Math.PI / 2);
-  const shadowMat = new THREE.MeshBasicMaterial({
-    map: shadowTex,
-    transparent: true,
-    depthWrite: false,
-  });
+  // Shared GTA-style blob shadow texture/material/geometry (zero per-crowd VRAM allocations)
 
   for (let i = 0; i < count; i++) {
     const roll = nextRand();
@@ -207,9 +190,8 @@ export function buildRealHumanCrowd(
       heightScale,
     });
 
-    // Add shadow disc to feet
-    const sh = new THREE.Mesh(shadowGeo, shadowMat);
-    sh.position.y = 0.02;
+    // Add shared GTA contact blob shadow decal flat at y + 0.03
+    const sh = createBlobShadowMesh(0.46, 0.46, 0.03, 0.5);
     clonedHuman.root.add(sh);
 
     // Keep root scale strictly at 1 so the normalized 1.72m clone is never double-scaled
@@ -264,6 +246,10 @@ export function buildRealHumanCrowd(
   }
 
   let crowdFrame = 0;
+  let lastPlayerX = Number.NaN;
+  let lastPlayerZ = Number.NaN;
+  let travelDirX = 1;
+  let travelDirZ = 0;
 
   const update = (
     dt: number,
@@ -271,13 +257,14 @@ export function buildRealHumanCrowd(
     playerX: number,
     playerZ: number,
     _timeOfDay = 12,
-    playerSpeed = 0,
+    _playerSpeed = 0,
     getGroundY?: (x: number, z: number) => number,
     actorCullDistance?: number,
+    maxActiveCount = 14,
   ) => {
-    const npcCull = Math.min(100, WORLD_CONFIG.npcActiveRadius, actorCullDistance ?? 100);
-    // Strict BGMI / Free Fire 100m cutoff: hide & skip all physics, AI & AnimationMixer updates
-    const cullDist = npcCull + 100;
+    const npcCull = Math.min(110, WORLD_CONFIG.npcActiveRadius, actorCullDistance ?? 110);
+    const hideDist = 110;
+    const cullDist = hideDist + 100;
     const dxCenter = Math.abs(playerX - centerX);
     if (dxCenter > cullDist) {
       group.visible = false;
@@ -285,18 +272,58 @@ export function buildRealHumanCrowd(
     }
     group.visible = true;
 
+    // Track travel direction for smooth ring-buffer recycling ahead of player
+    if (!Number.isNaN(lastPlayerX)) {
+      const mdx = playerX - lastPlayerX;
+      const mdz = playerZ - lastPlayerZ;
+      const mlen = Math.hypot(mdx, mdz);
+      if (mlen > 0.05) {
+        travelDirX = mdx / mlen;
+        travelDirZ = mdz / mlen;
+      }
+    }
+    lastPlayerX = playerX;
+    lastPlayerZ = playerZ;
+
     crowdFrame++;
+    let activeVisible = 0;
 
     for (let i = 0; i < agents.length; i++) {
       const a = agents[i];
-      const distToPlayer = Math.hypot(playerX - a.x, playerZ - a.z);
+      let dxToP = a.x - playerX;
+      let dzToP = a.z - playerZ;
+      let distToPlayer = Math.hypot(dxToP, dzToP);
 
-      // Distance culling & mixer pause beyond Tier 3 actor distance
-      if (distToPlayer > npcCull) {
-        a.model.root.visible = false;
+      // Ring-buffer recycling: actors > 110m behind player wrap smoothly ahead
+      if (distToPlayer > hideDist && a.state === 'normal') {
+        const dotBehind = dxToP * travelDirX + dzToP * travelDirZ;
+        if (dotBehind < -70) {
+          const sideOff = ((i % 5) - 2) * 8;
+          const aheadX = playerX + travelDirX * 58 - travelDirZ * sideOff;
+          const aheadZ = playerZ + travelDirZ * 58 + travelDirX * sideOff;
+          a.x = Math.max(centerX - 240, Math.min(centerX + 240, aheadX));
+          a.z = Math.max(-160, Math.min(140, aheadZ));
+          a.min = Math.min(a.min, a.x - 16);
+          a.max = Math.max(a.max, a.x + 16);
+          dxToP = a.x - playerX;
+          dzToP = a.z - playerZ;
+          distToPlayer = Math.hypot(dxToP, dzToP);
+        }
+      }
+
+      // Free Fire active actor pool cap + 110m strict hide cutoff
+      if (distToPlayer > hideDist || distToPlayer > npcCull + 30 || activeVisible >= maxActiveCount) {
+        if (a.model.root.visible) a.model.root.visible = false;
         continue;
       }
-      a.model.root.visible = true;
+      if (!a.model.root.visible) a.model.root.visible = true;
+      activeVisible++;
+
+      // > 75m: freeze skeleton pose & completely skip AI/physics updates
+      if (distToPlayer > 75 && a.state === 'normal') {
+        a.animAccum = 0;
+        continue;
+      }
 
       const groundY = getGroundY ? getGroundY(a.x, a.z) : 0.04;
 
@@ -450,17 +477,17 @@ export function buildRealHumanCrowd(
         a.model.head.rotation.y = a.headYaw;
       }
 
-      // Throttle AnimationMixer updates proportionally to active Tier 3 distance
+      // Tiered CPU skeletal AnimationMixer throttling:
+      //   0m – 35m: full update every frame
+      //   35m – 75m: step once every 3rd frame
+      //   > 75m: frozen pose (handled above)
       const curSpeed = Math.hypot(a.vx, a.vz);
       a.animAccum += dt;
-      const fullAnimDist = Math.min(45, npcCull * 0.35);
-      const midAnimDist = Math.min(110, npcCull * 0.92);
-      if (distToPlayer <= fullAnimDist) {
+      if (distToPlayer <= 35) {
         a.model.update(a.animAccum, curSpeed, a.isTalking);
         a.animAccum = 0;
-      } else if (distToPlayer <= midAnimDist) {
-        const stride = distToPlayer <= (fullAnimDist + midAnimDist) * 0.5 ? 2 : 3;
-        if ((crowdFrame + a.frameSlot) % stride === 0) {
+      } else if (distToPlayer <= 75) {
+        if ((crowdFrame + a.frameSlot) % 3 === 0) {
           a.model.update(a.animAccum, curSpeed, a.isTalking);
           a.animAccum = 0;
         }
@@ -471,9 +498,6 @@ export function buildRealHumanCrowd(
   };
 
   const dispose = () => {
-    shadowTex.dispose();
-    shadowGeo.dispose();
-    shadowMat.dispose();
     for (const a of agents) {
       a.model.mixer.stopAllAction();
     }
