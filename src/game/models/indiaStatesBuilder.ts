@@ -414,6 +414,9 @@ export function buildIndiaStatesWorld(
 
   // Moving Ocean anchored below player X so coastal states, Arabian Sea & Bay of Bengal ALWAYS teem with life!
   const oceanGroup = new THREE.Group();
+  oceanGroup.userData.noChunk = true;
+  oceanGroup.userData.noLodCull = true;
+  oceanGroup.userData.dynamic = true;
   const oceanMat = trackGlobal(
     new THREE.MeshStandardMaterial({
       color: 0x0284c7,
@@ -425,32 +428,41 @@ export function buildIndiaStatesWorld(
   );
   const oceanPlane = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 2800)), oceanMat);
   oceanPlane.rotation.x = -Math.PI / 2;
-  oceanPlane.position.set(0, -0.18, OCEAN_START_Z + 1400);
+  oceanPlane.position.set(0, -0.22, OCEAN_START_Z + 1400);
   oceanPlane.matrixAutoUpdate = false;
   oceanPlane.updateMatrix();
   oceanGroup.add(oceanPlane);
 
-  // Arabian Sea (West wing) and Bay of Bengal (East wing) sharing oceanMat (2 static draw calls total)
-  const sideOceanGeo = trackGlobal(new THREE.PlaneGeometry(6000, 7000));
-  const arabianSeaPlane = new THREE.Mesh(sideOceanGeo, oceanMat);
+  // Static far-coast Arabian Sea (West) and Bay of Bengal (East) strictly FAR OUTSIDE playable borders
+  // (world bounds: x = -1200..+2800, valley ends at x = ±2400) and strictly BELOW terrain (y = -1.2).
+  // Uses opaque MeshBasicMaterial so zero transparency fillrate cost or inland clipping!
+  const outerOceanGeo = trackGlobal(new THREE.PlaneGeometry(4200, 6200));
+  const outerOceanMat = trackGlobal(new THREE.MeshBasicMaterial({ color: 0x0b4f78 }));
+  const arabianSeaPlane = new THREE.Mesh(outerOceanGeo, outerOceanMat);
   arabianSeaPlane.rotation.x = -Math.PI / 2;
-  arabianSeaPlane.position.set(-1185 - 3000, -0.18, -1000);
+  arabianSeaPlane.position.set(-2800 - 2100, -1.2, -900);
+  arabianSeaPlane.userData.noChunk = true;
+  arabianSeaPlane.userData.noLodCull = true;
   arabianSeaPlane.matrixAutoUpdate = false;
   arabianSeaPlane.updateMatrix();
-  oceanGroup.add(arabianSeaPlane);
+  group.add(arabianSeaPlane);
 
-  const bayOfBengalPlane = new THREE.Mesh(sideOceanGeo, oceanMat);
+  const bayOfBengalPlane = new THREE.Mesh(outerOceanGeo, outerOceanMat);
   bayOfBengalPlane.rotation.x = -Math.PI / 2;
-  bayOfBengalPlane.position.set(2785 + 3000, -0.18, -1000);
+  bayOfBengalPlane.position.set(3200 + 2100, -1.2, -900);
+  bayOfBengalPlane.userData.noChunk = true;
+  bayOfBengalPlane.userData.noLodCull = true;
   bayOfBengalPlane.matrixAutoUpdate = false;
   bayOfBengalPlane.updateMatrix();
-  oceanGroup.add(bayOfBengalPlane);
+  group.add(bayOfBengalPlane);
 
   // Sandy Coastal Shoreline Strip
   const beachMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0xe9cfa0, roughness: 0.94 }));
   const beach = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 62)), beachMat);
   beach.rotation.x = -Math.PI / 2;
   beach.position.set(0, -0.25, OCEAN_START_Z - 14);
+  beach.matrixAutoUpdate = false;
+  beach.updateMatrix();
   oceanGroup.add(beach);
 
   // Deep Ocean Seabed Floor (visible when diving underwater!)
@@ -458,27 +470,40 @@ export function buildIndiaStatesWorld(
   const seabed = new THREE.Mesh(trackGlobal(new THREE.PlaneGeometry(18000, 2800)), seabedMat);
   seabed.rotation.x = -Math.PI / 2;
   seabed.position.set(0, -13.0, OCEAN_START_Z + 1400);
+  seabed.matrixAutoUpdate = false;
+  seabed.updateMatrix();
   oceanGroup.add(seabed);
 
-  // Underwater Coral Reefs & Swaying Kelp clusters across the seabed
+  // Underwater Coral Reefs & Swaying Kelp instanced into 2 draw calls total (down from 72!)
   const coralColors = [0xf43f5e, 0xf97316, 0xa855f7, 0x14b8a6, 0xfacc15];
   const coralGeo = trackGlobal(new THREE.DodecahedronGeometry(1.6, 0));
+  const coralInstMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72 }));
+  const coralInst = new THREE.InstancedMesh(coralGeo, coralInstMat, 36);
   const kelpGeo = trackGlobal(new THREE.BoxGeometry(0.35, 5.2, 0.14));
   const kelpMat = trackGlobal(new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.85 }));
+  const kelpInst = new THREE.InstancedMesh(kelpGeo, kelpMat, 36);
+  const reefDummy = new THREE.Object3D();
+  const reefCol = new THREE.Color();
   for (let ci = 0; ci < 36; ci++) {
     const cx = -380 + (ci % 9) * 95 + (Math.sin(ci * 3.1) * 18);
     const cz = OCEAN_START_Z + 48 + Math.floor(ci / 9) * 58;
-    const cMesh = new THREE.Mesh(
-      coralGeo,
-      trackGlobal(new THREE.MeshStandardMaterial({ color: coralColors[ci % coralColors.length], roughness: 0.72 })),
-    );
-    cMesh.scale.set(1.2 + (ci % 3) * 0.4, 0.7 + (ci % 2) * 0.5, 1.0);
-    cMesh.position.set(cx, -12.3, cz);
-    oceanGroup.add(cMesh);
-    const kMesh = new THREE.Mesh(kelpGeo, kelpMat);
-    kMesh.position.set(cx + 2.4, -10.4, cz + 1.5);
-    oceanGroup.add(kMesh);
+    reefDummy.position.set(cx, -12.3, cz);
+    reefDummy.rotation.set(0, 0, 0);
+    reefDummy.scale.set(1.2 + (ci % 3) * 0.4, 0.7 + (ci % 2) * 0.5, 1.0);
+    reefDummy.updateMatrix();
+    coralInst.setMatrixAt(ci, reefDummy.matrix);
+    reefCol.setHex(coralColors[ci % coralColors.length]);
+    coralInst.setColorAt(ci, reefCol);
+
+    reefDummy.position.set(cx + 2.4, -10.4, cz + 1.5);
+    reefDummy.scale.set(1, 1, 1);
+    reefDummy.updateMatrix();
+    kelpInst.setMatrixAt(ci, reefDummy.matrix);
   }
+  coralInst.instanceMatrix.needsUpdate = true;
+  if (coralInst.instanceColor) coralInst.instanceColor.needsUpdate = true;
+  kelpInst.instanceMatrix.needsUpdate = true;
+  oceanGroup.add(coralInst, kelpInst);
 
   // Ocean Entities: Ships, Deep Submarines, Dolphins, Whales, Sharks, Manta Rays, Turtles & Fish!
   const oceanEntities: OceanEntityRef[] = [];

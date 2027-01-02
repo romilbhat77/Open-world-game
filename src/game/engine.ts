@@ -215,6 +215,7 @@ const TRAIN_DWELL_SECONDS = 12;
 const TILE_STEP = 2.4;
 const MAX_SPRAY = 240;
 const MAX_SMOKE = 95;
+const MAX_SCARS = 32;
 const MAX_FLAKES = 420;
 
 const _vec3A = new THREE.Vector3();
@@ -595,6 +596,7 @@ export class SnowplowGameEngine {
   private policeDispatchDelaySec = 0;
   private policeDispatched = false;
   private witnessAlert: string | null = null;
+  private lastIncidentMs = 0;
   private lastChunkVersion = -1;
   private lastCityLoaded = false;
 
@@ -713,8 +715,8 @@ export class SnowplowGameEngine {
   private jungleWildlife: JungleWildlifeSystem;
   private coastalWorld: CoastalWorldSystem;
   private rescueCrowd: { group: THREE.Group; dispose: () => void } | null = null;
-  private scarGroup = new THREE.Group();
-  private impactScars: THREE.Mesh[] = [];
+  private scarMesh!: THREE.InstancedMesh;
+  private scarCursor = 0;
   private flashlightLight: THREE.SpotLight;
   private flashlightTarget = new THREE.Object3D();
   private flashlightOn = false;
@@ -1176,9 +1178,9 @@ export class SnowplowGameEngine {
       map: smokeTex,
       color: 0xffffff,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.52,
       depthWrite: false,
-      side: THREE.DoubleSide,
+      side: THREE.FrontSide,
     });
     this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE);
     this.smokeMesh.frustumCulled = false;
@@ -1236,7 +1238,25 @@ export class SnowplowGameEngine {
     this.scene.add(this.jungleWildlife.group);
     this.coastalWorld = buildCoastalWorld(OCEAN_START_Z);
     this.scene.add(this.coastalWorld.group);
-    this.scene.add(this.scarGroup);
+    // Single pooled InstancedMesh for impact scars (1 draw call total, zero runtime allocations on crash)
+    const scarGeo = new THREE.CircleGeometry(0.45, 8);
+    const scarMat = new THREE.MeshBasicMaterial({
+      color: 0x1c1917,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    this.scarMesh = new THREE.InstancedMesh(scarGeo, scarMat, MAX_SCARS);
+    this.scarMesh.frustumCulled = false;
+    for (let i = 0; i < MAX_SCARS; i++) {
+      _dummy.position.set(0, -500, 0);
+      _dummy.scale.setScalar(0);
+      _dummy.updateMatrix();
+      this.scarMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.scarMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.scarMesh);
 
     // Real 3D Phone Flashlight SpotLight cone
     this.flashlightLight = new THREE.SpotLight(0xfff6dd, 0, 58, Math.PI * 0.24, 0.45, 1.3);
@@ -1684,7 +1704,7 @@ export class SnowplowGameEngine {
           this.isBoosting,
           this.currentAltitudeM,
           this.lastSnowFactor > 0.3 ? 0.65 : 0.92,
-          Math.min(1, (this.activeVehicle?.dentLevel ?? 0) * 0.25),
+          0, // never visually tilt/warp vehicles on dent
           this.activeVehicle?.x,
           this.activeVehicle?.y,
           this.activeVehicle?.z,
@@ -2062,18 +2082,19 @@ export class SnowplowGameEngine {
           this.classroomNearbyLabel = cz.label;
         }
       }
+      const onGroundFloor = this.interiorPlayerY < 2.2;
       const macZ = this.activeInterior.macZone;
-      this.nearMacLaptop = Boolean(macZ && Math.hypot(macZ.x - this.interiorPlayerX, macZ.z - this.interiorPlayerZ) <= macZ.radius);
+      this.nearMacLaptop = Boolean(onGroundFloor && macZ && Math.hypot(macZ.x - this.interiorPlayerX, macZ.z - this.interiorPlayerZ) <= macZ.radius);
       const winZ = this.activeInterior.windowsPcZone;
-      this.nearWindowsPc = Boolean(winZ && Math.hypot(winZ.x - this.interiorPlayerX, winZ.z - this.interiorPlayerZ) <= winZ.radius);
+      this.nearWindowsPc = Boolean(onGroundFloor && winZ && Math.hypot(winZ.x - this.interiorPlayerX, winZ.z - this.interiorPlayerZ) <= winZ.radius);
       const dressZ = this.activeInterior.dressingZone;
-      this.nearDressingRoom = Boolean(dressZ && Math.hypot(dressZ.x - this.interiorPlayerX, dressZ.z - this.interiorPlayerZ) <= dressZ.radius);
+      this.nearDressingRoom = Boolean(onGroundFloor && dressZ && Math.hypot(dressZ.x - this.interiorPlayerX, dressZ.z - this.interiorPlayerZ) <= dressZ.radius);
       const bookZ = this.activeInterior.bookshelfZone;
-      this.nearBookshelf = Boolean(bookZ && Math.hypot(bookZ.x - this.interiorPlayerX, bookZ.z - this.interiorPlayerZ) <= bookZ.radius);
+      this.nearBookshelf = Boolean(onGroundFloor && bookZ && Math.hypot(bookZ.x - this.interiorPlayerX, bookZ.z - this.interiorPlayerZ) <= bookZ.radius);
       const chairZ = this.activeInterior.chairZone;
-      this.nearChair = Boolean(chairZ && Math.hypot(chairZ.x - this.interiorPlayerX, chairZ.z - this.interiorPlayerZ) <= chairZ.radius);
+      this.nearChair = Boolean(onGroundFloor && chairZ && Math.hypot(chairZ.x - this.interiorPlayerX, chairZ.z - this.interiorPlayerZ) <= chairZ.radius);
       const bedZ = this.activeInterior.bedZone;
-      this.nearBed = Boolean(bedZ && Math.hypot(bedZ.x - this.interiorPlayerX, bedZ.z - this.interiorPlayerZ) <= bedZ.radius);
+      this.nearBed = Boolean(onGroundFloor && bedZ && Math.hypot(bedZ.x - this.interiorPlayerX, bedZ.z - this.interiorPlayerZ) <= bedZ.radius);
 
       this.nearComputer = this.nearMacLaptop || this.nearWindowsPc;
 
@@ -2174,10 +2195,12 @@ export class SnowplowGameEngine {
         const nz = this.interiorPlayerZ + fwdZ * walkSpeed * throttle * dirMult * dt;
         const clampedX = THREE.MathUtils.clamp(nx, -this.activeInterior.halfW, this.activeInterior.halfW);
         const clampedZ = THREE.MathUtils.clamp(nz, -this.activeInterior.halfD, this.activeInterior.halfD);
-        // Solid collision against interior partition walls, counters & furniture!
+        // Floor-aware solid collision against interior walls, balcony railings & furniture!
+        const curFloor: 1 | 2 = this.interiorPlayerY > this.activeInterior.floorHeight * 0.45 ? 2 : 1;
+        const floorBoxes = this.activeInterior.obstacleBoxes.filter((b) => !b.floor || b.floor === curFloor);
         const intCol =
-          this.activeInterior.obstacleBoxes.length > 0
-            ? resolveCircleVsAabbs(clampedX, clampedZ, 0.42, this.activeInterior.obstacleBoxes)
+          floorBoxes.length > 0
+            ? resolveCircleVsAabbs(clampedX, clampedZ, 0.42, floorBoxes)
             : { x: clampedX, z: clampedZ, hit: false };
         this.interiorPlayerX = THREE.MathUtils.clamp(intCol.x, -this.activeInterior.halfW, this.activeInterior.halfW);
         this.interiorPlayerZ = THREE.MathUtils.clamp(intCol.z, -this.activeInterior.halfD, this.activeInterior.halfD);
@@ -2188,7 +2211,7 @@ export class SnowplowGameEngine {
         this.driverRig.rightLeg.rotation.x = -swing;
         this.driverRig.leftArm.rotation.x = -swing * 0.75;
         this.driverRig.rightArm.rotation.x = swing * 0.75;
-        const onBathTile = this.insideBuilding.kind === 'house' && this.interiorPlayerX > 7.4 && this.interiorPlayerZ < -5.2;
+        const onBathTile = this.insideBuilding.kind === 'house' && curFloor === 1 && this.interiorPlayerX > 18 && this.interiorPlayerZ < -14;
         this.audio.playFootstep(onBathTile ? 'tile' : 'wood', wantsBoost);
       } else {
         this.driverRig.leftLeg.rotation.x = THREE.MathUtils.damp(this.driverRig.leftLeg.rotation.x, 0, 12, dt);
@@ -2214,8 +2237,22 @@ export class SnowplowGameEngine {
           break;
         }
       }
-      if (targetY === 0 && this.activeInterior.totalFloors >= 2 && this.interiorPlayerZ < -this.activeInterior.halfD * 0.45 && this.interiorPlayerY > this.activeInterior.floorHeight * 0.5) {
-        targetY = this.activeInterior.floorHeight;
+      if (targetY === 0 && this.activeInterior.totalFloors >= 2 && this.interiorPlayerY > this.activeInterior.floorHeight * 0.5) {
+        if (this.activeInterior.upperFloorZones && this.activeInterior.upperFloorZones.length > 0) {
+          for (const uz of this.activeInterior.upperFloorZones) {
+            if (
+              this.interiorPlayerX >= uz.minX &&
+              this.interiorPlayerX <= uz.maxX &&
+              this.interiorPlayerZ >= uz.minZ &&
+              this.interiorPlayerZ <= uz.maxZ
+            ) {
+              targetY = this.activeInterior.floorHeight;
+              break;
+            }
+          }
+        } else if (this.interiorPlayerZ < -this.activeInterior.halfD * 0.45) {
+          targetY = this.activeInterior.floorHeight;
+        }
       }
       // Smooth physical climbing rate matching human step speed
       this.interiorPlayerY = THREE.MathUtils.damp(this.interiorPlayerY, targetY, 12, dt);
@@ -2807,7 +2844,6 @@ export class SnowplowGameEngine {
           }
           if (impact >= 5.0) {
             this.applyVehicleDamage(v, impact, res.x, res.z, res.nx, res.nz, true);
-            this.bodySquash = Math.max(0.84, 1.0 - Math.min(0.16, impact * 0.01));
             this.audio.playBump(Math.min(1, impact / 18));
             this.shakeIntensity = Math.min(0.35, this.shakeIntensity + Math.min(0.2, impact * 0.012));
           } else if (impact > 2.2) {
@@ -2914,14 +2950,9 @@ export class SnowplowGameEngine {
         const showLights = this.isNightTime && flickerMult > 0.15;
         v.headlightGlowLeft.visible = showLights;
         v.headlightGlowRight.visible = showLights && curHeadlightDmg < 72 && v.kind !== 'motorbike' && v.kind !== 'scooter';
-        const dentZ = THREE.MathUtils.clamp(Number.isFinite(v.dentLevel) ? (v.dentLevel as number) : 0, 0, 1);
-        v.bodyPivot.rotation.z = (isTwoWheeler ? -this.bodyRoll : this.bodyRoll) + dentZ * 0.08;
-        const invSq = 1 / Math.sqrt(this.bodySquash);
-        v.bodyPivot.scale.set(
-          invSq * (1 + dentZ * 0.04),
-          this.bodySquash * (1 - dentZ * 0.05),
-          invSq * (1 - dentZ * 0.06),
-        );
+        // Keep clean, undistorted 3D vehicle models & proportions (no dent warp or squash!)
+        v.bodyPivot.rotation.z = isTwoWheeler ? -this.bodyRoll : this.bodyRoll;
+        v.bodyPivot.scale.set(1, 1, 1);
         v.wheelSpin += (v.speed * dt) / (isTwoWheeler ? 0.32 : 0.46);
         for (const w of v.wheels) w.rotation.x = v.wheelSpin;
         for (const fp of v.frontWheelPivots) fp.rotation.y = v.steerAngle;
@@ -3335,9 +3366,13 @@ export class SnowplowGameEngine {
           -this.activeInterior.halfD + 0.4,
           this.activeInterior.halfD - 0.4,
         );
+        const ceilMax = this.activeInterior.ceilHeight
+          ? INTERIOR_ORIGIN_Y + this.activeInterior.ceilHeight - 0.35
+          : INTERIOR_ORIGIN_Y + 20;
+        const desiredCamY = Math.min(py + 2.45 + sy, ceilMax);
         const alphaPos = 1 - Math.exp(-10 * dt);
         const alphaRot = 1 - Math.exp(-12 * dt);
-        this.camPos.lerp(_vec3A.set(desiredX + sx, py + 2.45 + sy, desiredZ), alphaPos);
+        this.camPos.lerp(_vec3A.set(desiredX + sx, desiredCamY, desiredZ), alphaPos);
         this.camLook.lerp(_vec3B.set(this.interiorPlayerX + fwdX * 2.2, py + 1.55, this.interiorPlayerZ + fwdZ * 2.2), alphaRot);
         this.camera.position.copy(this.camPos);
         this.camera.lookAt(this.camLook);
@@ -3956,16 +3991,15 @@ export class SnowplowGameEngine {
       v.x = sat.x;
       v.z = sat.z;
 
-      if (aiDmgPct > 42 && Math.random() < dt * 3.0) {
-        this.spawnSmoke(v.x + vFwdX * 1.2, 0.9, v.z + vFwdZ * 1.2, 0.32, 1.15);
+      if (aiDmgPct >= 55 && Math.random() < dt * 2.5) {
+        this.spawnSmoke(v.x + vFwdX * 1.2, 0.95, v.z + vFwdZ * 1.2, 0.72, 1.5, true);
       }
 
-      const dentZ = v.dentLevel ?? 0;
       v.root.position.set(v.x, 0.125 + THREE.MathUtils.clamp(dyn.heaveM, -0.05, 0.05), v.z);
       v.root.rotation.y = v.yaw;
       v.bodyPivot.rotation.x = dyn.pitchRad;
-      v.bodyPivot.rotation.z = dyn.rollRad + dentZ * 0.08;
-      v.bodyPivot.scale.set(1 + dentZ * 0.04, 1 - dentZ * 0.05, 1 - dentZ * 0.06);
+      v.bodyPivot.rotation.z = dyn.rollRad;
+      v.bodyPivot.scale.set(1, 1, 1);
       v.wheelSpin += (v.speed * dt) / 0.36;
       for (const w of v.wheels) w.rotation.x = v.wheelSpin;
       for (const fp of v.frontWheelPivots) fp.rotation.y = v.steerAngle;
@@ -5118,7 +5152,7 @@ export class SnowplowGameEngine {
     const added = Math.max(1, Math.round(rawDmg * durability));
     const nextDmg = Math.min(100, prevDmg + added);
     this.vehicleDamage.set(v.id, nextDmg);
-    v.dentLevel = Math.min(1.0, nextDmg / 100);
+    v.dentLevel = 0;
 
     if (impactSpeedMs >= 10.5) {
       this.spawnImpactSparks(hitX, 0.85, hitZ, nx, nz, Math.min(5, Math.max(2, Math.round(impactSpeedMs * 0.28))));
@@ -5142,7 +5176,7 @@ export class SnowplowGameEngine {
     const added = kmh <= 40 ? 1 : Math.max(1, Math.round(2.5 * durability));
     const nextDmg = Math.min(100, (this.vehicleDamage.get(v.id) ?? 0) + added);
     this.vehicleDamage.set(v.id, nextDmg);
-    v.dentLevel = Math.min(1, nextDmg / 100);
+    v.dentLevel = 0;
   }
 
   private handleVehicleHitPedestrian(
@@ -5291,18 +5325,29 @@ export class SnowplowGameEngine {
   }
 
   private triggerCrowdIncident(ix: number, iz: number, severity: number, byPlayer: boolean, reason: string): void {
+    // Throttle incident sweeps so repeated pole/wall scrapes never stall the main thread
+    const nowMs = performance.now();
+    if (nowMs - this.lastIncidentMs < 750) return;
+    this.lastIncidentMs = nowMs;
+
     this.worldSystems.reportIncident(ix, iz, severity);
 
     let chosenWitness: PedestrianEntity | null = null;
-    let bestWitnessDist = 999;
-    for (const p of this.pedestrians) {
+    let bestWitnessDistSq = 40 * 40;
+    const minWitnessSq = 2.2 * 2.2;
+    const panicRadSq = 42 * 42;
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const p = this.pedestrians[i];
       if (p.state === 'airborne' || p.state === 'downed') continue;
-      const dist = Math.hypot(p.x - ix, p.z - iz);
-      if (dist <= 40 && dist > 2.2 && dist < bestWitnessDist) {
-        bestWitnessDist = dist;
+      const dx = p.x - ix;
+      const dz = p.z - iz;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > panicRadSq) continue;
+      if (distSq > minWitnessSq && distSq < bestWitnessDistSq) {
+        bestWitnessDistSq = distSq;
         chosenWitness = p;
       }
-      if (dist < 42 && p !== chosenWitness) {
+      if (p !== chosenWitness) {
         p.state = 'panic';
         p.stateTimer = 7.0 + Math.random() * 4.0;
         p.panicX = ix;
@@ -5310,10 +5355,14 @@ export class SnowplowGameEngine {
       }
     }
     if (this.indiaStatesRefs) {
-      for (const cp of this.indiaStatesRefs.crowdPeople) {
+      const cpList = this.indiaStatesRefs.crowdPeople;
+      const cpRadSq = 38 * 38;
+      for (let i = 0; i < cpList.length; i++) {
+        const cp = cpList[i];
         if (cp.state === 'airborne' || cp.state === 'downed') continue;
-        const dist = Math.hypot(cp.x - ix, cp.z - iz);
-        if (dist < 38) {
+        const dx = cp.x - ix;
+        const dz = cp.z - iz;
+        if (dx * dx + dz * dz < cpRadSq) {
           cp.state = 'panic';
           cp.stateTimer = 6.5 + Math.random() * 4.0;
           cp.panicX = ix;
@@ -5323,9 +5372,13 @@ export class SnowplowGameEngine {
     }
 
     // Pause nearby AI traffic smoothly for emergency scene
-    for (const tv of this.vehicles) {
+    const trafficRadSq = 28 * 28;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const tv = this.vehicles[i];
       if (!tv.isTraffic || tv.isPoliceCar || tv === this.activeVehicle) continue;
-      if (Math.hypot(tv.x - ix, tv.z - iz) < 28) {
+      const dx = tv.x - ix;
+      const dz = tv.z - iz;
+      if (dx * dx + dz * dz < trafficRadSq) {
         tv.accidentPauseTimer = Math.max(tv.accidentPauseTimer ?? 0, 5.0);
       }
     }
@@ -5744,27 +5797,15 @@ export class SnowplowGameEngine {
   }
 
   private spawnImpactScar(x: number, y: number, z: number, yaw: number): void {
-    const scarGeo = new THREE.CircleGeometry(0.45 + Math.random() * 0.25, 8);
-    const scarMat = new THREE.MeshBasicMaterial({
-      color: 0x1c1917,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const scar = new THREE.Mesh(scarGeo, scarMat);
-    scar.position.set(x, y, z);
-    scar.rotation.y = yaw;
-    this.scarGroup.add(scar);
-    this.impactScars.push(scar);
-    if (this.impactScars.length > 48) {
-      const oldest = this.impactScars.shift();
-      if (oldest) {
-        this.scarGroup.remove(oldest);
-        oldest.geometry.dispose();
-        (oldest.material as THREE.Material).dispose();
-      }
-    }
+    const idx = this.scarCursor;
+    this.scarCursor = (this.scarCursor + 1) % MAX_SCARS;
+    const sc = 0.85 + Math.random() * 0.45;
+    _dummy.position.set(x, y, z);
+    _dummy.rotation.set(0, yaw, 0);
+    _dummy.scale.setScalar(sc);
+    _dummy.updateMatrix();
+    this.scarMesh.setMatrixAt(idx, _dummy.matrix);
+    this.scarMesh.instanceMatrix.needsUpdate = true;
   }
 
   private resolveVehicleVsWorldSat(
@@ -7067,12 +7108,36 @@ export class SnowplowGameEngine {
     };
   }
 
+  private setOutdoorWorldVisible(visible: boolean): void {
+    if (this.cityRefs) this.cityRefs.group.visible = visible;
+    if (this.streetDetails) this.streetDetails.group.visible = visible;
+    if (this.heroStreet) this.heroStreet.group.visible = visible;
+    if (this.indiaStatesRefs) this.indiaStatesRefs.group.visible = visible;
+    if (this.constructionSys) this.constructionSys.group.visible = visible;
+    this.roadGroup.visible = visible;
+    this.spatialChunks.root.visible = visible;
+    this.coastalWorld.group.visible = visible;
+    this.tollPlazas.group.visible = visible;
+    this.jungleWildlife.group.visible = visible;
+    this.horizonGroundPlane.visible = visible;
+    this.skyCelestials.group.visible = visible;
+    this.smokeMesh.visible = visible;
+    this.sprayMesh.visible = visible;
+    this.scarMesh.visible = visible;
+    if (this.snowTileMesh) this.snowTileMesh.visible = visible;
+  }
+
   private enterBuilding(b: EnterableBuildingData): void {
     this.savedFog = this.scene.fog instanceof THREE.Fog ? this.scene.fog : null;
     this.savedSky = this.scene.background instanceof THREE.Color ? this.scene.background.clone() : null;
     this.scene.fog = null;
-    this.scene.background = new THREE.Color(0x1e1a16);
+    const isDayNow = this.timeOfDay >= 6.0 && this.timeOfDay <= 18.0;
+    this.scene.background = new THREE.Color(
+      b.kind === 'house' ? (isDayNow ? 0x9cc7e8 : 0x1b2842) : 0x1e1a16,
+    );
     this.flakePoints.visible = false;
+    // Hide outdoor city world while indoors so FPS jumps and outdoor draw calls drop to 0!
+    this.setOutdoorWorldVisible(false);
 
     this.returnOutdoorX = this.footX;
     this.returnOutdoorZ = this.footZ;
@@ -7221,9 +7286,6 @@ export class SnowplowGameEngine {
     this.footBody.vy = 0;
     this.footBody.vz = 0;
     this.footBody.grounded = true;
-    this.driverRig.root.position.set(this.footX, this.footBody.y, this.footZ);
-    this.driverRig.root.rotation.set(0, this.footYaw, 0);
-    this.driverRig.root.visible = this.isChaseCamera();
     this.insideShop = null;
     this.activeShopMenu = null;
     this.phase = 'playing';
@@ -7234,8 +7296,21 @@ export class SnowplowGameEngine {
     };
     saveHomeState(this.homeState);
 
-    this.spawnPopup('Residency Boulevard', this.footX, 2.6, this.footZ, '#38bdf8');
-    this.emitSnapshot();
+    // Spawn player DIRECTLY INSIDE the upgraded 5x Luxury 2-Story Villa foyer!
+    const existingHome = this.cityRefs?.enterableBuildings.find((b) => b.kind === 'house');
+    const villaData: EnterableBuildingData = existingHome
+      ? { ...existingHome, name: 'Luxury Estate Villa', totalFloors: 2, doorX: -6.0, doorZ: 10.6 }
+      : {
+          id: 'player_luxury_villa',
+          name: 'Luxury Estate Villa',
+          kind: 'house',
+          doorX: -6.0,
+          doorZ: 10.6,
+          doorYaw: 0,
+          totalFloors: 2,
+        };
+    this.enterBuilding(villaData);
+    this.spawnPopup('Luxury Estate Villa · Home', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.6, this.interiorPlayerZ, '#38bdf8');
   }
 
   public changeSkyscraperFloor(delta: number): void {
@@ -7327,6 +7402,7 @@ export class SnowplowGameEngine {
     if (this.savedFog) this.scene.fog = this.savedFog;
     if (this.savedSky) this.scene.background = this.savedSky;
     this.flakePoints.visible = true;
+    this.setOutdoorWorldVisible(true);
     this.footX = this.returnOutdoorX;
     this.footZ = this.returnOutdoorZ;
     this.footYaw = this.returnOutdoorYaw + Math.PI;
@@ -9118,7 +9194,8 @@ export class SnowplowGameEngine {
   }
 
   private spawnSmoke(x: number, y: number, z: number, size: number, life: number, dark = false): void {
-    const p = this.smokeParticles[this.smokeCursor];
+    const idx = this.smokeCursor;
+    const p = this.smokeParticles[idx];
     this.smokeCursor = (this.smokeCursor + 1) % MAX_SMOKE;
     p.active = true;
     p.x = x; p.y = y; p.z = z;
@@ -9129,6 +9206,14 @@ export class SnowplowGameEngine {
     p.life = life;
     p.size = size;
     p.dark = dark;
+    // Set instance color ONCE on spawn (avoids per-frame color buffer upload)
+    if (dark) {
+      _colorTmp.setRGB(0.32, 0.34, 0.37);
+    } else {
+      _colorTmp.setRGB(0.86, 0.88, 0.91);
+    }
+    this.smokeMesh.setColorAt(idx, _colorTmp);
+    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
   }
 
   private updateSmoke(dt: number): void {
@@ -9137,7 +9222,6 @@ export class SnowplowGameEngine {
       this.spawnSmoke(tip.x, tip.y, tip.z, 1.05, 2.8 + Math.random() * 0.9, false);
     }
     let dirty = false;
-    let colorDirty = false;
     for (let i = 0; i < MAX_SMOKE; i++) {
       const p = this.smokeParticles[i];
       if (!p.active) continue;
@@ -9155,8 +9239,7 @@ export class SnowplowGameEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      // Billboarding facing active camera with smooth expansion & gentle end-of-life shrink
-      const grow = 0.55 + prog * 1.85;
+      const grow = 0.55 + prog * 1.75;
       const fadeShrink = prog > 0.72 ? Math.max(0.05, 1 - (prog - 0.72) / 0.28) : 1.0;
       const scale = p.size * grow * fadeShrink;
       _dummy.position.set(p.x, p.y, p.z);
@@ -9164,20 +9247,9 @@ export class SnowplowGameEngine {
       _dummy.scale.setScalar(Math.max(0.01, scale));
       _dummy.updateMatrix();
       this.smokeMesh.setMatrixAt(i, _dummy.matrix);
-      // Soft gray/dark-gray engine smoke vs warm off-white chimney puffs
-      if (p.dark) {
-        const shade = THREE.MathUtils.lerp(0.26, 0.56, prog);
-        _colorTmp.setRGB(shade, shade * 1.02, shade * 1.06);
-      } else {
-        const shade = THREE.MathUtils.lerp(0.88, 0.72, prog);
-        _colorTmp.setRGB(shade, shade * 1.01, shade * 1.03);
-      }
-      this.smokeMesh.setColorAt(i, _colorTmp);
-      colorDirty = true;
     }
     _dummy.quaternion.identity();
     if (dirty) this.smokeMesh.instanceMatrix.needsUpdate = true;
-    if (colorDirty && this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
   }
 
   private updateBells(dt: number): void {
@@ -9373,7 +9445,7 @@ export class SnowplowGameEngine {
         const heal = held.templateId === 'toolkit' ? 65 : 35;
         const nextDmg = Math.max(0, curDmg - heal);
         this.vehicleDamage.set(nearestVeh.id, nextDmg);
-        nearestVeh.dentLevel = Math.max(0, (nearestVeh.dentLevel ?? 0) - 0.5);
+        nearestVeh.dentLevel = 0;
         this.audio.playUpgradeBuy();
         this.spawnPopup(`Repaired ${nearestVeh.name} (${Math.round(nextDmg)}% dmg)`, nearestVeh.x, 2.6, nearestVeh.z, '#4ade80');
       } else {
@@ -10642,6 +10714,8 @@ export class SnowplowGameEngine {
     const smokeMat = this.smokeMesh.material as THREE.MeshBasicMaterial;
     smokeMat.map?.dispose();
     smokeMat.dispose();
+    this.scarMesh.geometry.dispose();
+    (this.scarMesh.material as THREE.Material).dispose();
     this.flakePoints.geometry.dispose();
     (this.flakePoints.material as THREE.Material).dispose();
     this.envRenderTarget?.dispose();

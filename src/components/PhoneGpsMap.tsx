@@ -180,10 +180,15 @@ export function PhoneGpsMap({
     return list;
   }, [allEntries, activeState.id, zoom, categoryFilter, selectedEntry?.id, snap.gpsWaypoint?.id]);
 
-  // Draw interactive Canvas 2D map
+  const lastDrawRef = useRef(0);
+
+  // Draw interactive Canvas 2D map (throttled when auto-following so it never stalls the main thread)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const now = performance.now();
+    if (followPlayer && now - lastDrawRef.current < 180) return;
+    lastDrawRef.current = now;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const cssW = Math.max(160, canvas.clientWidth);
@@ -205,6 +210,27 @@ export function PhoneGpsMap({
 
     // 1. Real Indian Peninsula terrain, Himalayas/northern borders & surrounding seas
     drawPeninsulaBackdrop(ctx, cssW, cssH, toPxX, toPxY, true, true);
+
+    // 1b. Clear dashed outline of the playable world bounds against surrounding ocean
+    {
+      const bx1 = toPxX(-1200);
+      const bx2 = toPxX(2800);
+      const by1 = toPxY(-1180);
+      const by2 = toPxY(540);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
+      ctx.lineWidth = Math.max(1.2, Math.min(2.2, zoom * 6));
+      ctx.setLineDash([7, 5]);
+      ctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
+      ctx.setLineDash([]);
+      if (bx2 - bx1 > 70) {
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.85)';
+        ctx.font = '700 8px sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('PLAYABLE MAP BOUNDARY', Math.max(6, bx1 + 5), Math.max(12, by1 + 11));
+      }
+      ctx.restore();
+    }
 
     // 2. State territory blocks & labels
     for (const st of INDIAN_STATES) {

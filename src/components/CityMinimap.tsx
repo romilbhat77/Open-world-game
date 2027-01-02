@@ -22,7 +22,7 @@ interface CityMinimapProps {
 
 const LOGICAL_SIZE = 164;
 const RENDER_SCALE = 2; // crisp 328x328 backing buffer
-const REDRAW_INTERVAL_MS = 100; // strict 10 FPS max canvas redraw
+const REDRAW_INTERVAL_MS = 180; // match HUD snapshot cadence
 
 type ZoomMode = 'city' | 'valley' | 'india';
 
@@ -92,8 +92,8 @@ export const CityMinimap = memo(function CityMinimap({
     }
 
     // Snap static map cache key slightly so moving smoothly doesn't rebuild the offscreen map every tick
-    const snapCx = Math.round(centerX / 20) * 20;
-    const snapCz = Math.round(centerZ / 20) * 20;
+    const snapCx = Math.round(centerX / 30) * 30;
+    const snapCz = Math.round(centerZ / 30) * 30;
     const bg = inJammu && zMode === 'city' ? '#3a3022' : '#1b2833';
     const cacheKey = `${zMode}|${span}|${snapCx}|${snapCz}|${bg}`;
 

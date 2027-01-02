@@ -102,19 +102,23 @@ export function drawPeninsulaBackdrop(
   ctx.fillStyle = oceanGrad;
   ctx.fillRect(0, 0, cssW, cssH);
 
-  // Subtle latitude/longitude nautical grid lines on ocean
+  // Subtle latitude/longitude nautical grid lines on ocean (capped step count for fast redraws)
   if (detailed) {
     ctx.save();
     ctx.strokeStyle = 'rgba(125, 211, 252, 0.08)';
     ctx.lineWidth = 1;
-    const step = 40;
-    for (let x = step; x < cssW; x += step) {
+    const step = 48;
+    const maxCols = Math.min(40, Math.ceil(cssW / step));
+    for (let i = 1; i < maxCols; i++) {
+      const x = i * step;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, cssH);
       ctx.stroke();
     }
-    for (let y = step; y < cssH; y += step) {
+    const maxRows = Math.min(40, Math.ceil(cssH / step));
+    for (let j = 1; j < maxRows; j++) {
+      const y = j * step;
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(cssW, y);
@@ -214,9 +218,8 @@ export function drawPeninsulaBackdrop(
  */
 export function isOutsidePeninsulaCoast(x: number, z: number, oceanStartZ: number): boolean {
   if (z > oceanStartZ + 12) return true;
-  // West coast (Arabian Sea) outside playable western border
-  if (x < -1185) return true;
-  // East coast (Bay of Bengal) outside playable eastern border
-  if (x > 2785) return true;
+  // Strictly outside playable valley & mountain boundaries so inland streets never flood
+  if (x < -2500) return true;
+  if (x > 2900) return true;
   return false;
 }

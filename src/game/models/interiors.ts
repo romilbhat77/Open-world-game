@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { FURNITURE_THEME_PALETTES, HomeFurnitureTheme } from '../homeState';
 import { getFloorDescription, SCHOOL_SYLLABUS } from '../indiaStates';
 import { colorOf, makeStandardMat } from '../materialHelper';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 import { getIndiaClockParts } from '../rendering/sunCalc';
 import { GameTextures } from '../textures';
 import { BuildingKind } from '../types';
@@ -46,7 +47,9 @@ export interface InteriorSceneRef {
   totalFloors: number;
   floorHeight: number;
   ramps: InteriorRamp[];
-  obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; floor?: 1 | 2 }>;
+  upperFloorZones?: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
+  ceilHeight?: number;
   stairTopZone?: { minX: number; maxX: number; minZ: number; maxZ: number };
   npcCount: number;
   npcMeshes: THREE.Group[];
@@ -201,7 +204,7 @@ export function buildBuildingInterior(
     BuildingKind,
     { hw: number; hd: number; h: number; wall: number; floorTile?: boolean; floors?: number }
   > = {
-    house: { hw: 12.5, hd: 9.5, h: 5.0, wall: 0xede2d0 },
+    house: { hw: 28.0, hd: 22.0, h: 10.2, wall: 0xede2d0, floors: 2 },
     shop: { hw: 8.5, hd: 7.0, h: 4.8, wall: 0xe6d3bc },
     hardware_store: { hw: 11.0, hd: 9.0, h: 5.0, wall: 0xd9cdb8, floorTile: true },
     vegetable_shop: { hw: 8.5, hd: 7.0, h: 4.8, wall: 0xe6f0e4 },
@@ -313,13 +316,14 @@ export function buildBuildingInterior(
   let classroomSeatZone: { x: number; z: number; grade: number; label: string } | undefined;
   let stairTopZone: { minX: number; maxX: number; minZ: number; maxZ: number } | undefined;
 
-  const obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
-  const addSolid = (cx: number, cz: number, hwBox: number, hdBox: number) => {
+  const obstacleBoxes: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; floor?: 1 | 2 }> = [];
+  const addSolid = (cx: number, cz: number, hwBox: number, hdBox: number, floor?: 1 | 2) => {
     obstacleBoxes.push({
       minX: cx - hwBox,
       maxX: cx + hwBox,
       minZ: cz - hdBox,
       maxZ: cz + hdBox,
+      ...(floor ? { floor } : {}),
     });
   };
 
@@ -358,7 +362,9 @@ export function buildBuildingInterior(
   floorGeo.rotateX(-Math.PI / 2);
   const floor = new THREE.Mesh(floorGeo, floorMat);
   floor.receiveShadow = true;
-  group.add(floor);
+  if (kind !== 'house') {
+    group.add(floor);
+  }
 
   const wallMat = track(new THREE.MeshStandardMaterial({ color: cfg.wall, roughness: 0.85 }));
   const ceilMat = track(new THREE.MeshStandardMaterial({ color: 0xf5f2eb, roughness: 0.9 }));
@@ -375,60 +381,66 @@ export function buildBuildingInterior(
   );
   const rugMat = track(new THREE.MeshStandardMaterial({ map: textures.rugMap, roughness: 0.88 }));
 
-  // 4 Enclosed Outer Walls + Ceiling
-  const northW = new THREE.Mesh(track(new THREE.BoxGeometry(hw * 2, roomH, 0.4)), wallMat);
-  northW.position.set(0, roomH * 0.5, -hd);
-  const southW = new THREE.Mesh(track(new THREE.BoxGeometry(hw * 2, roomH, 0.4)), wallMat);
-  southW.position.set(0, roomH * 0.5, hd);
-  const westW = new THREE.Mesh(track(new THREE.BoxGeometry(0.4, roomH, hd * 2)), wallMat);
-  westW.position.set(-hw, roomH * 0.5, 0);
-  const eastW = new THREE.Mesh(track(new THREE.BoxGeometry(0.4, roomH, hd * 2)), wallMat);
-  eastW.position.set(hw, roomH * 0.5, 0);
-  const ceil = new THREE.Mesh(track(new THREE.BoxGeometry(hw * 2 + 0.8, 0.4, hd * 2 + 0.8)), ceilMat);
-  ceil.position.set(0, roomH + 0.2, 0);
-  group.add(northW, southW, westW, eastW, ceil);
-
   // Exit Door on South Wall (+Z)
   const exitX = 0;
   const exitZ = hd - 1.3;
-  const doorFrame = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 3.4, 0.26)), woodDark);
-  doorFrame.position.set(0, 1.7, hd - 0.24);
-  const doorPanel = new THREE.Mesh(
-    track(new THREE.BoxGeometry(2.5, 3.0, 0.14)),
-    track(new THREE.MeshStandardMaterial({ color: 0x6f4228, emissive: 0x3b2010, emissiveIntensity: 0.25, roughness: 0.65 })),
-  );
-  doorPanel.position.set(0, 1.5, hd - 0.28);
-  const exitSign = new THREE.Mesh(
-    track(new THREE.BoxGeometry(1.7, 0.45, 0.14)),
-    track(new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.5 })),
-  );
-  exitSign.position.set(0, 3.65, hd - 0.3);
-  const doorMat = new THREE.Mesh(
-    track(new THREE.BoxGeometry(2.8, 0.06, 1.4)),
-    track(new THREE.MeshStandardMaterial({ color: 0x8f2d2b, roughness: 0.9 })),
-  );
-  doorMat.position.set(0, 0.04, hd - 1.2);
-  group.add(doorFrame, doorPanel, exitSign, doorMat);
 
-  // Windows lining sides
-  const winGeo = track(new THREE.BoxGeometry(0.14, 2.2, 3.0));
-  for (const wz of [-hd * 0.5, 0, hd * 0.42]) {
-    const wl = new THREE.Mesh(winGeo, glassGlow);
-    wl.position.set(-hw + 0.22, Math.min(3.0, roomH * 0.45), wz);
-    const wr = new THREE.Mesh(winGeo, glassGlow);
-    wr.position.set(hw - 0.22, Math.min(3.0, roomH * 0.45), wz);
-    group.add(wl, wr);
+  if (kind !== 'house') {
+    // 4 Enclosed Outer Walls + Ceiling
+    const northW = new THREE.Mesh(track(new THREE.BoxGeometry(hw * 2, roomH, 0.4)), wallMat);
+    northW.position.set(0, roomH * 0.5, -hd);
+    const southW = new THREE.Mesh(track(new THREE.BoxGeometry(hw * 2, roomH, 0.4)), wallMat);
+    southW.position.set(0, roomH * 0.5, hd);
+    const westW = new THREE.Mesh(track(new THREE.BoxGeometry(0.4, roomH, hd * 2)), wallMat);
+    westW.position.set(-hw, roomH * 0.5, 0);
+    const eastW = new THREE.Mesh(track(new THREE.BoxGeometry(0.4, roomH, hd * 2)), wallMat);
+    eastW.position.set(hw, roomH * 0.5, 0);
+    const ceil = new THREE.Mesh(track(new THREE.BoxGeometry(hw * 2 + 0.8, 0.4, hd * 2 + 0.8)), ceilMat);
+    ceil.position.set(0, roomH + 0.2, 0);
+    group.add(northW, southW, westW, eastW, ceil);
+
+    const doorFrame = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 3.4, 0.26)), woodDark);
+    doorFrame.position.set(0, 1.7, hd - 0.24);
+    const doorPanel = new THREE.Mesh(
+      track(new THREE.BoxGeometry(2.5, 3.0, 0.14)),
+      track(new THREE.MeshStandardMaterial({ color: 0x6f4228, emissive: 0x3b2010, emissiveIntensity: 0.25, roughness: 0.65 })),
+    );
+    doorPanel.position.set(0, 1.5, hd - 0.28);
+    const exitSign = new THREE.Mesh(
+      track(new THREE.BoxGeometry(1.7, 0.45, 0.14)),
+      track(new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.5 })),
+    );
+    exitSign.position.set(0, 3.65, hd - 0.3);
+    const doorMat = new THREE.Mesh(
+      track(new THREE.BoxGeometry(2.8, 0.06, 1.4)),
+      track(new THREE.MeshStandardMaterial({ color: 0x8f2d2b, roughness: 0.9 })),
+    );
+    doorMat.position.set(0, 0.04, hd - 1.2);
+    group.add(doorFrame, doorPanel, exitSign, doorMat);
+
+    // Windows lining sides
+    const winGeo = track(new THREE.BoxGeometry(0.14, 2.2, 3.0));
+    for (const wz of [-hd * 0.5, 0, hd * 0.42]) {
+      const wl = new THREE.Mesh(winGeo, glassGlow);
+      wl.position.set(-hw + 0.22, Math.min(3.0, roomH * 0.45), wz);
+      const wr = new THREE.Mesh(winGeo, glassGlow);
+      wr.position.set(hw - 0.22, Math.min(3.0, roomH * 0.45), wz);
+      group.add(wl, wr);
+    }
+
+    // Warm Interior Lighting Rig
+    const hemi = new THREE.HemisphereLight(0xfff4e0, 0x8c7b6a, 1.35);
+    group.add(hemi);
+    const mainLamp = new THREE.PointLight(0xffe7be, 6.2, hw * 4.2, 1.0);
+    mainLamp.position.set(0, roomH - 1.0, 0);
+    group.add(mainLamp);
+    const sideLamp = new THREE.PointLight(0xffe0b2, 3.4, hw * 3.0, 1.1);
+    sideLamp.position.set(0, 4.2, -hd * 0.45);
+    group.add(sideLamp);
+  } else {
+    const villaHemi = new THREE.HemisphereLight(0xf6f9ff, 0x6f7b5c, 1.42);
+    group.add(villaHemi);
   }
-
-  // Warm Interior Lighting Rig
-  const hemi = new THREE.HemisphereLight(0xfff4e0, 0x8c7b6a, 1.35);
-  group.add(hemi);
-  const mainLamp = new THREE.PointLight(0xffe7be, 6.2, hw * 4.2, 1.0);
-  mainLamp.position.set(0, roomH - 1.0, 0);
-  group.add(mainLamp);
-  const sideLamp = new THREE.PointLight(0xffe0b2, 3.4, hw * 3.0, 1.1);
-  sideLamp.position.set(0, 4.2, -hd * 0.45);
-  group.add(sideLamp);
 
   // Helper to build a real walkable Floor-2 Mezzanine Balcony + Staircase Ramp!
   const addSecondFloorGallery = () => {
@@ -1270,452 +1282,460 @@ export function buildBuildingInterior(
   populateCommerceInterior(kind, group, hw, hd, roomH, track, addSolid, spawnNpc);
 
   if (kind === 'house') {
-    // Fully furnished Unruled Player Home:
-    // Living Room (Sofa/Chair + TV), Kitchen, Washroom/Bathroom, Sacred Mandir (with sculpted idols),
-    // Dressing Room (clothes rack + mirror), Bookshelf (1,200 books),
-    // Room 1 (Bedroom + Double Bed + Apple Mac Laptop desk), Room 2 (Study Room + Windows PC desk)!
+    // ==================================================================
+    // UPGRADED 5X LUXURY 2-STORY VILLA + PRIVATE ENCLOSED LAWN
+    // Plot: 56m x 44m (2,464 m², ~5.2x original 475 m² house!)
+    //   • Main Villa Ground Floor: x ∈ [-26.5, 26.5], z ∈ [-20.5, 6.5], y = 0..4.9
+    //   • Distinct Modern 2nd Floor: x ∈ [-26.5, 26.5], z ∈ [-20.5, 6.5], y = 4.9..9.9
+    //   • Panoramic Glass Balcony:   x ∈ [-15.5, 15.5], z ∈ [6.5, 11.4], y = 4.9
+    //   • Private Outdoor Lawn:      x ∈ [-26.8, 26.8], z ∈ [6.5, 21.0], y = 0
+    // ==================================================================
+    const villaW = 53.0; // half = 26.5
+    const villaHalfW = 26.5;
+    const villaBackZ = -20.5;
+    const villaFrontZ = 6.5;
+    const villaDepth = villaFrontZ - villaBackZ; // 27.0m
+    const villaCenterZ = (villaBackZ + villaFrontZ) * 0.5; // -7.0
+    const floor2Y = floorHeight; // 4.9
+    const upperCeilY = 9.95;
+
     const palette = FURNITURE_THEME_PALETTES[homeTheme] ?? FURNITURE_THEME_PALETTES.walnut;
-    const hWoodDark = track(makeStandardMat({ color: colorOf(palette.woodDark, 0x3b2618), roughness: 0.72 }));
-    const hWoodWarm = track(makeStandardMat({ color: colorOf(palette.woodWarm, 0x7c4d2c), roughness: 0.68 }));
-    const sofaMat = track(makeStandardMat({ color: colorOf(palette.sofa, 0x1e40af), roughness: 0.86 }));
+    const hWoodDark = track(makeStandardMat({ color: colorOf(palette.woodDark, 0x3b2618), roughness: 0.7 }));
+    const hWoodWarm = track(makeStandardMat({ color: colorOf(palette.woodWarm, 0x7c4d2c), roughness: 0.66 }));
+    const sofaMat = track(makeStandardMat({ color: colorOf(palette.sofa, 0x1e40af), roughness: 0.85 }));
     const bedSheetMat = track(makeStandardMat({ color: colorOf(palette.sheet, 0xb91c1c), roughness: 0.86 }));
     const pillowMat = track(makeStandardMat({ color: 0xf8fafc, roughness: 0.92 }));
-    const counterMat = track(makeStandardMat({ color: 0x334155, roughness: 0.45 }));
-    const steelMat = track(makeStandardMat({ color: 0xdbe3ec, roughness: 0.22, metalness: 0.9 }));
+    const counterMat = track(makeStandardMat({ color: 0x334155, roughness: 0.42 }));
+    const steelMat = track(makeStandardMat({ color: 0xdbe3ec, roughness: 0.22, metalness: 0.88 }));
     const goldMat = track(makeStandardMat({ color: 0xf4b942, roughness: 0.22, metalness: 0.9 }));
     const saffronMat = track(makeStandardMat({ color: 0xea580c, roughness: 0.7 }));
     const crimsonMat = track(makeStandardMat({ color: 0x991b1b, roughness: 0.78 }));
     const porcelainMat = track(makeStandardMat({ color: 0xf8fafc, roughness: 0.18, metalness: 0.05 }));
-    const tileFloorMat = track(makeStandardMat({ color: 0xe2e8f0, map: textures.interiorTileMap, roughness: 0.38 }));
-    const showerGlassMat = track(makeStandardMat({ color: 0x93c5fd, roughness: 0.08, transparent: true, opacity: 0.36 }));
+    const tileFloorMat = track(makeStandardMat({ color: 0xeaf0f5, map: textures.interiorTileMap, roughness: 0.34 }));
+    const showerGlassMat = track(makeStandardMat({ color: 0x93c5fd, roughness: 0.08, transparent: true, opacity: 0.34 }));
+    const balconyGlassMat = track(makeStandardMat({ color: 0xbae6fd, roughness: 0.08, metalness: 0.12, transparent: true, opacity: 0.28 }));
     const screenMat = track(makeStandardMat({ color: 0x0f172a, emissive: 0x1e3a5f, emissiveIntensity: 0.65, roughness: 0.14 }));
-    const partMat = track(makeStandardMat({ color: 0xe7dfd1, roughness: 0.88 }));
-    const lampShadeMat = track(makeStandardMat({ color: 0xfef3c7, emissive: 0xfbbf24, emissiveIntensity: homeLightsOn ? 1.4 : 0.1, roughness: 0.5 }));
+    const partMat = track(makeStandardMat({ color: 0xeae1d2, roughness: 0.86 }));
+    const gWallMat = track(makeStandardMat({ color: 0xf1e7d7, roughness: 0.84 }));
+    const lampShadeMat = track(makeStandardMat({ color: 0xfef3c7, emissive: 0xfbbf24, emissiveIntensity: homeLightsOn ? 1.4 : 0.1, roughness: 0.48 }));
     const curtainMat = track(makeStandardMat({ color: 0x475569, roughness: 0.92 }));
-    const marbleMat = track(makeStandardMat({ color: 0xf5f0e6, roughness: 0.25 }));
+    const marbleMat = track(makeStandardMat({ color: 0xf5f0e6, roughness: 0.24 }));
+    // Distinct modern luxury 2nd-floor materials!
+    const slateWallMat = track(makeStandardMat({ color: 0x222933, roughness: 0.78 }));
+    const slateAccentMat = track(makeStandardMat({ color: 0x334155, roughness: 0.65 }));
+    const upperFloorWoodMat = track(makeStandardMat({ color: 0x3e2a1e, map: textures.interiorWoodMap, roughness: 0.56 }));
+    const upperCeilMat = track(makeStandardMat({ color: 0xeceff3, roughness: 0.88 }));
+    const skylightMat = track(makeStandardMat({ color: 0xdbeafe, emissive: 0xbfdbfe, emissiveIntensity: 1.05, roughness: 0.15 }));
+    const velvetMat = track(makeStandardMat({ color: 0x0f766e, roughness: 0.82 }));
+    const emeraldBedMat = track(makeStandardMat({ color: 0x1e293b, roughness: 0.84 }));
+    // Outdoor lawn materials
+    const grassMat = track(makeStandardMat({ color: 0x3c7d3b, roughness: 0.95 }));
+    const stoneWallMat = track(makeStandardMat({ color: 0xd6cfc2, roughness: 0.88 }));
+    const stoneCapMat = track(makeStandardMat({ color: 0x78716c, roughness: 0.76 }));
+    const pathStoneMat = track(makeStandardMat({ color: 0xe7dfd1, roughness: 0.72 }));
+    const hedgeMat = track(makeStandardMat({ color: 0x285e2a, roughness: 0.92 }));
+    const trunkMat = track(makeStandardMat({ color: 0x5c3c24, roughness: 0.9 }));
+    const leafMat = track(makeStandardMat({ color: 0x2f7d32, roughness: 0.86 }));
+    const ironMat = track(makeStandardMat({ color: 0x1e293b, roughness: 0.42, metalness: 0.75 }));
+    const fountainWaterMat = track(makeStandardMat({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.35, roughness: 0.12, metalness: 0.25 }));
 
-    // Woven living room rug
-    const rug = new THREE.Mesh(track(new THREE.PlaneGeometry(5.6, 4.0)), rugMat);
+    const villaSkipRoots = new Set<THREE.Object3D>();
+    const addBox = (
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      mat: THREE.Material,
+      skipMerge = false,
+    ) => {
+      const m = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, d)), mat);
+      m.position.set(x, y, z);
+      group.add(m);
+      if (skipMerge) villaSkipRoots.add(m);
+      return m;
+    };
+
+    // ------------------------------------------------------------------
+    // A) GROUND FLOOR BASE + OUTER VILLA WALLS + GRAND ENTRY ARCHWAY
+    // ------------------------------------------------------------------
+    const gFloorGeo = track(new THREE.PlaneGeometry(villaW, villaDepth));
+    gFloorGeo.rotateX(-Math.PI / 2);
+    const gFloor = new THREE.Mesh(gFloorGeo, floorMat);
+    gFloor.position.set(0, 0, villaCenterZ);
+    gFloor.receiveShadow = true;
+    group.add(gFloor);
+
+    // Grand marble foyer strip leading straight from courtyard gate inside
+    const foyerStripGeo = track(new THREE.PlaneGeometry(8.5, 22.0));
+    foyerStripGeo.rotateX(-Math.PI / 2);
+    const foyerStrip = new THREE.Mesh(foyerStripGeo, marbleMat);
+    foyerStrip.position.set(0, 0.015, -4.5);
+    group.add(foyerStrip);
+
+    // Ground Floor Outer Walls (open 7.6m grand foyer archway at x ∈ [-3.8, 3.8], z = 6.5)
+    addBox(villaW, floor2Y, 0.45, 0, floor2Y * 0.5, villaBackZ, gWallMat);
+    addBox(0.45, floor2Y, villaDepth, -villaHalfW, floor2Y * 0.5, villaCenterZ, gWallMat);
+    addBox(0.45, floor2Y, villaDepth, villaHalfW, floor2Y * 0.5, villaCenterZ, gWallMat);
+    // Front wall left & right flanks + lintel above open archway
+    addBox(22.7, floor2Y, 0.45, -15.15, floor2Y * 0.5, villaFrontZ, gWallMat);
+    addBox(22.7, floor2Y, 0.45, 15.15, floor2Y * 0.5, villaFrontZ, gWallMat);
+    addBox(7.6, 1.35, 0.48, 0, floor2Y - 0.675, villaFrontZ, gWallMat);
+    addSolid(-15.15, villaFrontZ, 11.35, 0.35, 1);
+    addSolid(15.15, villaFrontZ, 11.35, 0.35, 1);
+    // Front glass panorama windows on Ground Floor facade
+    addBox(12.0, 2.9, 0.14, -14.5, 2.15, villaFrontZ + 0.16, balconyGlassMat, true);
+    addBox(12.0, 2.9, 0.14, 14.5, 2.15, villaFrontZ + 0.16, balconyGlassMat, true);
+    // Grand Entry Pillars
+    for (const px of [-3.9, 3.9]) {
+      addBox(0.65, floor2Y, 0.65, px, floor2Y * 0.5, villaFrontZ + 0.25, marbleMat);
+    }
+    // Decorative Grand Foyer Columns
+    for (const px of [-4.2, 4.2]) {
+      const col = new THREE.Mesh(track(new THREE.CylinderGeometry(0.32, 0.38, floor2Y, 12)), marbleMat);
+      col.position.set(px, floor2Y * 0.5, -1.5);
+      group.add(col);
+      addSolid(px, -1.5, 0.42, 0.42, 1);
+    }
+
+    // ------------------------------------------------------------------
+    // B) ALL EXISTING GROUND FLOOR ROOMS & INTERACTIONS (SPACIOUSLY LAID OUT!)
+    // ------------------------------------------------------------------
+    // Woven Living Room Rug (West-Center Lounge)
+    const rug = new THREE.Mesh(track(new THREE.PlaneGeometry(8.5, 6.2)), rugMat);
     rug.rotation.x = -Math.PI / 2;
-    rug.position.set(-2.2, 0.02, 2.4);
+    rug.position.set(-10.5, 0.02, 0.5);
     group.add(rug);
 
-    // LIVING ROOM: Sofa (sit spot!), Armchair, Coffee Table & TV
-    const sofaX = -4.2;
-    const sofaZ = 2.4;
-    const sofaBase = new THREE.Mesh(track(new THREE.BoxGeometry(1.05, 0.48, 3.2)), sofaMat);
-    sofaBase.position.set(sofaX, 0.24, sofaZ);
-    const sofaBack = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 0.92, 3.2)), sofaMat);
-    sofaBack.position.set(sofaX - 0.38, 0.62, sofaZ);
-    group.add(sofaBase, sofaBack);
-    addSolid(sofaX - 0.12, sofaZ, 0.45, 1.55);
-    chairZone = { x: sofaX + 0.8, z: sofaZ, radius: 2.3, seatX: sofaX + 0.25, seatZ: sofaZ, yaw: Math.PI / 2 };
+    // LIVING ROOM: Sofa (sit spot!), Coffee Table & Wide TV Unit
+    const sofaX = -12.6;
+    const sofaZ = 0.5;
+    addBox(1.2, 0.5, 4.4, sofaX, 0.25, sofaZ, sofaMat);
+    addBox(0.32, 0.98, 4.4, sofaX - 0.44, 0.64, sofaZ, sofaMat);
+    addBox(2.2, 0.5, 1.05, sofaX + 1.0, 0.25, sofaZ + 2.1, sofaMat);
+    addBox(2.2, 0.92, 0.3, sofaX + 1.0, 0.62, sofaZ + 2.55, sofaMat);
+    addSolid(sofaX - 0.12, sofaZ, 0.6, 2.2, 1);
+    addSolid(sofaX + 1.0, sofaZ + 2.2, 1.15, 0.55, 1);
+    chairZone = { x: sofaX + 1.1, z: sofaZ, radius: 2.8, seatX: sofaX + 0.3, seatZ: sofaZ, yaw: Math.PI / 2 };
 
-    const coffeeTable = new THREE.Mesh(track(new THREE.BoxGeometry(0.95, 0.44, 1.7)), hWoodWarm);
-    coffeeTable.position.set(sofaX + 1.75, 0.22, sofaZ);
-    group.add(coffeeTable);
-    addSolid(sofaX + 1.75, sofaZ, 0.52, 0.88);
+    addBox(1.25, 0.46, 2.2, sofaX + 2.2, 0.23, sofaZ, hWoodWarm);
+    addSolid(sofaX + 2.2, sofaZ, 0.68, 1.15, 1);
 
-    const tvUnit = new THREE.Mesh(track(new THREE.BoxGeometry(0.6, 0.68, 2.5)), hWoodDark);
-    tvUnit.position.set(sofaX + 3.45, 0.34, sofaZ);
-    const tvScreen = new THREE.Mesh(track(new THREE.BoxGeometry(0.08, 1.15, 2.0)), screenMat);
-    tvScreen.position.set(sofaX + 3.45, 1.32, sofaZ);
-    group.add(tvUnit, tvScreen);
-    addSolid(sofaX + 3.45, sofaZ, 0.38, 1.28);
+    addBox(0.68, 0.72, 3.6, sofaX + 4.5, 0.36, sofaZ, hWoodDark);
+    addBox(0.1, 1.55, 2.9, sofaX + 4.5, 1.65, sofaZ, screenMat);
+    addSolid(sofaX + 4.5, sofaZ, 0.42, 1.85, 1);
 
     // ------------------------------------------------------------------
-    // ROOM 1 (NW Quadrant): Bedroom + Double Bed + APPLE MAC LAPTOP Desk
+    // ROOM 1 (NW Suite): Master Bedroom + Double Bed + APPLE MAC LAPTOP Desk
     // ------------------------------------------------------------------
-    const partZ = -2.2;
-    const partW1 = new THREE.Mesh(track(new THREE.BoxGeometry(7.2, roomH * 0.92, 0.24)), partMat);
-    partW1.position.set(-hw + 3.6, roomH * 0.46, partZ);
-    group.add(partW1);
-    addSolid(-hw + 3.6, partZ, 3.6, 0.18);
+    const partZ = -8.2;
+    addBox(16.0, floor2Y - 0.3, 0.28, -18.5, (floor2Y - 0.3) * 0.5, partZ, partMat);
+    addSolid(-18.5, partZ, 8.0, 0.22, 1);
 
-    const bedX = -hw + 2.4;
-    const bedZ = -hd + 2.2;
-    const bedFrame = new THREE.Mesh(track(new THREE.BoxGeometry(2.3, 0.48, 2.7)), hWoodDark);
-    bedFrame.position.set(bedX, 0.24, bedZ);
-    const mattress = new THREE.Mesh(track(new THREE.BoxGeometry(2.12, 0.28, 2.52)), bedSheetMat);
-    mattress.position.set(bedX, 0.58, bedZ);
-    const headboard = new THREE.Mesh(track(new THREE.BoxGeometry(2.34, 1.12, 0.16)), hWoodDark);
-    headboard.position.set(bedX, 0.56, bedZ - 1.3);
-    for (const px of [-0.48, 0.48]) {
-      const pil = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 0.18, 0.44)), pillowMat);
-      pil.position.set(bedX + px, 0.78, bedZ - 0.86);
-      group.add(pil);
+    const bedX = -21.5;
+    const bedZ = -16.8;
+    addBox(2.8, 0.52, 3.1, bedX, 0.26, bedZ, hWoodDark);
+    addBox(2.58, 0.3, 2.88, bedX, 0.62, bedZ, bedSheetMat);
+    addBox(2.9, 1.25, 0.18, bedX, 0.62, bedZ - 1.48, hWoodDark);
+    for (const px of [-0.58, 0.58]) {
+      addBox(0.76, 0.2, 0.5, bedX + px, 0.84, bedZ - 1.0, pillowMat);
     }
-    const nightstand = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.58, 0.62)), hWoodWarm);
-    nightstand.position.set(bedX + 1.55, 0.29, bedZ - 0.85);
-    const lampShade = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.22, 0.28, 12)), lampShadeMat);
-    lampShade.position.set(bedX + 1.55, 0.82, bedZ - 0.85);
-    group.add(bedFrame, mattress, headboard, nightstand, lampShade);
-    addSolid(bedX, bedZ, 1.12, 1.3);
-    bedZone = { x: bedX + 1.55, z: bedZ + 0.5, radius: 2.6, lieX: bedX, lieY: 0.78, lieZ: bedZ, yaw: 0 };
+    addBox(0.72, 0.6, 0.72, bedX + 1.85, 0.3, bedZ - 1.0, hWoodWarm);
+    const lampShade = new THREE.Mesh(track(new THREE.CylinderGeometry(0.16, 0.25, 0.32, 10)), lampShadeMat);
+    lampShade.position.set(bedX + 1.85, 0.88, bedZ - 1.0);
+    group.add(lampShade);
+    villaSkipRoots.add(lampShade);
+    addSolid(bedX, bedZ, 1.45, 1.55, 1);
+    bedZone = { x: bedX + 1.85, z: bedZ + 0.65, radius: 2.8, lieX: bedX, lieY: 0.82, lieZ: bedZ, yaw: 0 };
 
-    // APPLE MACBOOK LAPTOP TABLE inside Room 1!
-    const macX = -hw + 5.8;
-    const macZ = -hd + 2.0;
-    const macDesk = new THREE.Mesh(track(new THREE.BoxGeometry(1.85, 0.08, 0.92)), hWoodWarm);
-    macDesk.position.set(macX, 0.82, macZ);
-    for (const lx of [-0.82, 0.82]) {
-      const leg = new THREE.Mesh(track(new THREE.BoxGeometry(0.08, 0.8, 0.8)), steelMat);
-      leg.position.set(macX + lx, 0.4, macZ);
-      group.add(leg);
+    // APPLE MACBOOK LAPTOP DESK inside Room 1!
+    const macX = -15.2;
+    const macZ = -17.0;
+    addBox(2.2, 0.09, 1.05, macX, 0.84, macZ, hWoodWarm);
+    for (const lx of [-0.95, 0.95]) {
+      addBox(0.09, 0.82, 0.86, macX + lx, 0.41, macZ, steelMat);
     }
     const macTex = track(createComputerScreenTexture('macOS · Room 1', '#7c3aed'));
-    const macBase = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.03, 0.42)), steelMat);
-    macBase.position.set(macX, 0.875, macZ + 0.08);
-    const macLid = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.38, 0.03)), steelMat);
-    macLid.position.set(macX, 1.07, macZ - 0.14);
+    const macBase = addBox(0.62, 0.03, 0.44, macX, 0.895, macZ + 0.08, steelMat, true);
+    const macLid = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.4, 0.03)), steelMat);
+    macLid.position.set(macX, 1.1, macZ - 0.14);
     macLid.rotation.x = -0.18;
     macLid.userData.isMacScreen = true;
     const macScreen = new THREE.Mesh(
-      track(new THREE.PlaneGeometry(0.53, 0.33)),
+      track(new THREE.PlaneGeometry(0.56, 0.35)),
       track(makeStandardMat({ map: macTex, emissive: 0xa78bfa, emissiveMap: macTex, emissiveIntensity: 0.72, roughness: 0.12 })),
     );
-    macScreen.position.set(macX, 1.07, macZ - 0.122);
+    macScreen.position.set(macX, 1.1, macZ - 0.122);
     macScreen.rotation.x = -0.18;
     macScreen.userData.isMacScreen = true;
-    const macChair = new THREE.Mesh(track(new THREE.BoxGeometry(0.58, 0.46, 0.58)), sofaMat);
-    macChair.position.set(macX, 0.23, macZ + 0.85);
-    group.add(macDesk, macBase, macLid, macScreen, macChair);
-    addSolid(macX, macZ, 0.95, 0.5);
-    macZone = { x: macX, z: macZ + 1.05, radius: 2.3 };
+    group.add(macLid, macScreen);
+    villaSkipRoots.add(macBase);
+    villaSkipRoots.add(macLid);
+    villaSkipRoots.add(macScreen);
+    addBox(0.64, 0.48, 0.64, macX, 0.24, macZ + 0.9, sofaMat);
+    addSolid(macX, macZ, 1.12, 0.56, 1);
+    macZone = { x: macX, z: macZ + 1.15, radius: 2.6 };
 
     // ------------------------------------------------------------------
     // SACRED MANDIR (Center North Wall): Carved Arch, Brass Idols & Diyas!
     // ------------------------------------------------------------------
-    const manX = -1.6;
-    const manZ = -hd + 1.15;
-    const mandirBase = new THREE.Mesh(track(new THREE.BoxGeometry(3.2, 0.92, 1.45)), marbleMat);
-    mandirBase.position.set(manX, 0.46, manZ);
-    const mandirBack = new THREE.Mesh(track(new THREE.BoxGeometry(3.0, 2.3, 0.18)), crimsonMat);
-    mandirBack.position.set(manX, 2.05, manZ - 0.58);
-    for (const sx of [-1.4, 1.4]) {
-      const pillar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.11, 0.13, 2.35, 10)), goldMat);
-      pillar.position.set(manX + sx, 2.08, manZ + 0.45);
+    const manX = -6.8;
+    const manZ = villaBackZ + 1.4;
+    addBox(4.0, 0.95, 1.75, manX, 0.475, manZ, marbleMat);
+    addBox(3.7, 2.5, 0.2, manX, 2.15, manZ - 0.68, crimsonMat);
+    for (const sx of [-1.72, 1.72]) {
+      const pillar = new THREE.Mesh(track(new THREE.CylinderGeometry(0.12, 0.15, 2.5, 10)), goldMat);
+      pillar.position.set(manX + sx, 2.18, manZ + 0.52);
       group.add(pillar);
     }
-    const shikhara = new THREE.Mesh(track(new THREE.ConeGeometry(1.85, 1.15, 8)), goldMat);
-    shikhara.position.set(manX, 3.65, manZ - 0.05);
-    const kalash = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 10, 10)), goldMat);
-    kalash.position.set(manX, 4.28, manZ - 0.05);
-    const backdropCloth = new THREE.Mesh(track(new THREE.BoxGeometry(2.6, 0.06, 1.25)), saffronMat);
-    backdropCloth.position.set(manX, 0.95, manZ);
-    group.add(mandirBase, mandirBack, shikhara, kalash, backdropCloth);
+    const shikhara = new THREE.Mesh(track(new THREE.ConeGeometry(2.15, 1.25, 8)), goldMat);
+    shikhara.position.set(manX, 3.85, manZ - 0.05);
+    const kalash = new THREE.Mesh(track(new THREE.SphereGeometry(0.18, 10, 10)), goldMat);
+    kalash.position.set(manX, 4.52, manZ - 0.05);
+    group.add(shikhara, kalash);
+    addBox(3.2, 0.06, 1.4, manX, 0.98, manZ, saffronMat);
 
-    // 3 Sculpted Golden/Brass Idols (Murti) with pedestals, torsos, heads, crowns & halos!
-    for (const [idx, ox] of [[-0.85, 0], [0, 1], [0.85, 2]] as Array<[number, number]>) {
+    // 3 Sculpted Golden/Brass Idols (Murtis)
+    for (const ox of [-1.05, 0, 1.05]) {
       const ix = manX + ox;
       const iz = manZ - 0.15;
-      const ped = new THREE.Mesh(track(new THREE.CylinderGeometry(0.24, 0.28, 0.18, 12)), marbleMat);
-      ped.position.set(ix, 1.04, iz);
-      const body = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.2, 0.48, 12)), goldMat);
-      body.position.set(ix, 1.36, iz);
-      const head = new THREE.Mesh(track(new THREE.SphereGeometry(0.12, 12, 10)), goldMat);
-      head.position.set(ix, 1.72, iz);
-      const crown = new THREE.Mesh(track(new THREE.ConeGeometry(0.1, 0.22, 8)), goldMat);
-      crown.position.set(ix, 1.92, iz);
-      const halo = new THREE.Mesh(track(new THREE.TorusGeometry(0.22, 0.02, 8, 18)), goldMat);
-      halo.position.set(ix, 1.72, iz - 0.1);
+      const ped = new THREE.Mesh(track(new THREE.CylinderGeometry(0.26, 0.3, 0.18, 10)), marbleMat);
+      ped.position.set(ix, 1.07, iz);
+      const body = new THREE.Mesh(track(new THREE.CylinderGeometry(0.15, 0.22, 0.5, 10)), goldMat);
+      body.position.set(ix, 1.4, iz);
+      const head = new THREE.Mesh(track(new THREE.SphereGeometry(0.13, 10, 8)), goldMat);
+      head.position.set(ix, 1.78, iz);
+      const crown = new THREE.Mesh(track(new THREE.ConeGeometry(0.11, 0.24, 8)), goldMat);
+      crown.position.set(ix, 2.0, iz);
+      const halo = new THREE.Mesh(track(new THREE.TorusGeometry(0.24, 0.022, 8, 16)), goldMat);
+      halo.position.set(ix, 1.78, iz - 0.1);
       group.add(ped, body, head, crown, halo);
-      void idx;
     }
-    // Glowing Diya oil lamps
     const diyaFlameMat = track(makeStandardMat({ color: 0xfef08a, emissive: 0xff8c00, emissiveIntensity: 3.0 }));
-    for (const dx of [-0.52, 0, 0.52]) {
-      const bowl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.08, 0.05, 0.06, 10)), goldMat);
-      bowl.position.set(manX + dx, 0.99, manZ + 0.46);
-      const flame = new THREE.Mesh(track(new THREE.ConeGeometry(0.035, 0.11, 6)), diyaFlameMat);
-      flame.position.set(manX + dx, 1.08, manZ + 0.46);
+    for (const dx of [-0.62, 0, 0.62]) {
+      const bowl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.085, 0.055, 0.06, 8)), goldMat);
+      bowl.position.set(manX + dx, 1.02, manZ + 0.52);
+      const flame = new THREE.Mesh(track(new THREE.ConeGeometry(0.038, 0.12, 6)), diyaFlameMat);
+      flame.position.set(manX + dx, 1.11, manZ + 0.52);
       group.add(bowl, flame);
     }
-    const diyaLight = new THREE.PointLight(0xff9f2e, 2.8, 11, 1.4);
-    diyaLight.position.set(manX, 1.85, manZ + 0.85);
+    const diyaLight = new THREE.PointLight(0xff9f2e, 2.6, 14, 1.4);
+    diyaLight.position.set(manX, 2.1, manZ + 1.0);
     group.add(diyaLight);
-    addSolid(manX, manZ, 1.65, 0.78);
+    addSolid(manX, manZ, 2.05, 0.92, 1);
 
     // ------------------------------------------------------------------
-    // ROOM 2 (SW Corner): Separate Study Room with WINDOWS PC!
+    // GRAND HOME LIBRARY & BOOKSHELF (1,200 readable books!)
     // ------------------------------------------------------------------
-    const pcX = -hw + 2.2;
-    const pcZ = 4.8;
-    const partRoom2 = new THREE.Mesh(track(new THREE.BoxGeometry(0.24, roomH * 0.9, 5.2)), partMat);
-    partRoom2.position.set(-hw + 4.8, roomH * 0.45, 5.6);
-    group.add(partRoom2);
-    addSolid(-hw + 4.8, 5.6, 0.18, 2.6);
+    const shelfX = 0.0;
+    const shelfZ = villaBackZ + 0.95;
+    addBox(6.2, 3.6, 0.72, shelfX, 1.8, shelfZ, hWoodDark);
+    const hBookCols = [0x9f1239, 0x1d4ed8, 0x15803d, 0xd97706, 0x6d28d9, 0x0f766e];
+    const hBookMats = hBookCols.map((c) => track(makeStandardMat({ color: c, roughness: 0.82 })));
+    for (let r = 0; r < 5; r++) {
+      for (let seg = -1; seg <= 1; seg++) {
+        addBox(1.82, 0.44, 0.5, shelfX + seg * 1.92, 0.55 + r * 0.62, shelfZ + 0.16, hBookMats[(r + seg + 3) % hBookMats.length]);
+      }
+    }
+    addSolid(shelfX, shelfZ, 3.15, 0.48, 1);
+    bookshelfZone = { x: shelfX, z: shelfZ + 1.6, radius: 3.2 };
 
-    const deskTop = new THREE.Mesh(track(new THREE.BoxGeometry(2.0, 0.08, 0.95)), hWoodWarm);
-    deskTop.position.set(pcX, 0.82, pcZ);
-    for (const lx of [-0.88, 0.88]) {
-      const leg = new THREE.Mesh(track(new THREE.BoxGeometry(0.08, 0.8, 0.8)), hWoodDark);
-      leg.position.set(pcX + lx, 0.4, pcZ);
-      group.add(leg);
+    // ------------------------------------------------------------------
+    // ROOM 2 (SW Corner): Dedicated Study Room with WINDOWS PC!
+    // ------------------------------------------------------------------
+    const pcX = -22.8;
+    const pcZ = 1.6;
+    addBox(0.26, floor2Y - 0.3, 9.2, -17.8, (floor2Y - 0.3) * 0.5, 1.8, partMat);
+    addSolid(-17.8, 1.8, 0.2, 4.6, 1);
+
+    addBox(2.4, 0.09, 1.05, pcX, 0.84, pcZ, hWoodWarm);
+    for (const lx of [-1.05, 1.05]) {
+      addBox(0.09, 0.82, 0.86, pcX + lx, 0.41, pcZ, hWoodDark);
     }
     const pcTex = track(createComputerScreenTexture('Windows PC · Room 2', '#0284c7'));
     const pcScreenMat = track(makeStandardMat({ map: pcTex, emissive: 0x38bdf8, emissiveMap: pcTex, emissiveIntensity: 0.72, roughness: 0.15 }));
-    const monitor = new THREE.Mesh(track(new THREE.BoxGeometry(1.12, 0.65, 0.06)), hWoodDark);
-    monitor.position.set(pcX, 1.25, pcZ - 0.18);
+    const monitor = new THREE.Mesh(track(new THREE.BoxGeometry(1.25, 0.72, 0.06)), hWoodDark);
+    monitor.position.set(pcX, 1.28, pcZ - 0.18);
     monitor.userData.isWindowsPc = true;
     monitor.userData.isComputerScreen = true;
-    const monitorFace = new THREE.Mesh(track(new THREE.PlaneGeometry(1.04, 0.56)), pcScreenMat);
-    monitorFace.position.set(pcX, 1.25, pcZ - 0.145);
+    const monitorFace = new THREE.Mesh(track(new THREE.PlaneGeometry(1.16, 0.62)), pcScreenMat);
+    monitorFace.position.set(pcX, 1.28, pcZ - 0.145);
     monitorFace.userData.isWindowsPc = true;
     monitorFace.userData.isComputerScreen = true;
-    const stand = new THREE.Mesh(track(new THREE.BoxGeometry(0.18, 0.18, 0.12)), steelMat);
-    stand.position.set(pcX, 0.92, pcZ - 0.2);
-    const keyboard = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.03, 0.2)), counterMat);
-    keyboard.position.set(pcX, 0.875, pcZ + 0.12);
-    const mouse = new THREE.Mesh(track(new THREE.BoxGeometry(0.09, 0.03, 0.13)), counterMat);
-    mouse.position.set(pcX + 0.42, 0.875, pcZ + 0.12);
-    const pcTower = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 0.58, 0.54)), counterMat);
-    pcTower.position.set(pcX + 0.78, 1.15, pcZ - 0.06);
-    const chairSeat = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.12, 0.62)), sofaMat);
-    chairSeat.position.set(pcX, 0.48, pcZ + 0.82);
-    const chairBack = new THREE.Mesh(track(new THREE.BoxGeometry(0.62, 0.72, 0.1)), sofaMat);
-    chairBack.position.set(pcX, 0.86, pcZ + 1.08);
-    group.add(deskTop, monitor, monitorFace, stand, keyboard, mouse, pcTower, chairSeat, chairBack);
-    addSolid(pcX, pcZ, 1.02, 0.52);
-    windowsPcZone = { x: pcX, z: pcZ + 1.0, radius: 2.4 };
+    group.add(monitor, monitorFace);
+    villaSkipRoots.add(monitor);
+    villaSkipRoots.add(monitorFace);
+    addBox(0.2, 0.18, 0.12, pcX, 0.94, pcZ - 0.2, steelMat);
+    addBox(0.6, 0.03, 0.22, pcX, 0.895, pcZ + 0.14, counterMat);
+    addBox(0.1, 0.03, 0.14, pcX + 0.46, 0.895, pcZ + 0.14, counterMat);
+    addBox(0.32, 0.62, 0.58, pcX + 0.86, 1.18, pcZ - 0.06, counterMat);
+    addBox(0.68, 0.12, 0.68, pcX, 0.48, pcZ + 0.88, sofaMat);
+    addBox(0.68, 0.78, 0.12, pcX, 0.88, pcZ + 1.16, sofaMat);
+    addSolid(pcX, pcZ, 1.22, 0.56, 1);
+    windowsPcZone = { x: pcX, z: pcZ + 1.15, radius: 2.7 };
     computerZone = windowsPcZone;
 
     // ------------------------------------------------------------------
-    // DRESSING ROOM (SE Corner): Hanging Clothes Rack, Mirror & Wardrobe!
+    // DRESSING ROOM (SE Corner): Wardrobe, Full Mirror & Clothes Rack!
     // ------------------------------------------------------------------
-    const dressX = hw - 3.6;
-    const dressZ = 6.2;
-    const wardrobe = new THREE.Mesh(track(new THREE.BoxGeometry(2.6, 2.5, 0.85)), hWoodWarm);
-    wardrobe.position.set(dressX + 1.4, 1.25, dressZ + 2.2);
-    const mirrorFrame = new THREE.Mesh(track(new THREE.BoxGeometry(1.15, 2.1, 0.1)), hWoodDark);
-    mirrorFrame.position.set(dressX + 2.75, 1.15, dressZ - 0.4);
+    const dressX = 21.0;
+    const dressZ = 2.6;
+    addBox(3.4, 2.8, 0.95, dressX + 1.8, 1.4, dressZ + 2.4, hWoodWarm);
+    const mirrorFrame = addBox(1.3, 2.35, 0.1, dressX + 4.8, 1.25, dressZ - 0.8, hWoodDark);
     mirrorFrame.rotation.y = -Math.PI / 2;
-    const mirrorGlass = new THREE.Mesh(track(new THREE.PlaneGeometry(0.95, 1.85)), steelMat);
-    mirrorGlass.position.set(dressX + 2.68, 1.15, dressZ - 0.4);
+    const mirrorGlass = new THREE.Mesh(track(new THREE.PlaneGeometry(1.1, 2.08)), steelMat);
+    mirrorGlass.position.set(dressX + 4.72, 1.25, dressZ - 0.8);
     mirrorGlass.rotation.y = -Math.PI / 2;
-    // Hanging clothes rack
-    const rackRod = new THREE.Mesh(track(new THREE.CylinderGeometry(0.03, 0.03, 2.2, 8)), steelMat);
+    group.add(mirrorGlass);
+    const rackRod = new THREE.Mesh(track(new THREE.CylinderGeometry(0.035, 0.035, 2.8, 8)), steelMat);
     rackRod.rotation.z = Math.PI / 2;
-    rackRod.position.set(dressX - 0.8, 1.85, dressZ + 1.8);
+    rackRod.position.set(dressX - 1.1, 1.92, dressZ + 1.9);
+    group.add(rackRod);
     const shirtCols = [0xd99b1e, 0x1e3a8a, 0xea580c, 0x15803d, 0x9f1239, 0x0d9488];
     for (let i = 0; i < shirtCols.length; i++) {
-      const shirt = new THREE.Mesh(
-        track(new THREE.BoxGeometry(0.24, 0.86, 0.48)),
-        track(makeStandardMat({ color: shirtCols[i], roughness: 0.85 })),
-      );
-      shirt.position.set(dressX - 1.6 + i * 0.32, 1.38, dressZ + 1.8);
-      group.add(shirt);
+      addBox(0.28, 0.92, 0.5, dressX - 2.1 + i * 0.4, 1.42, dressZ + 1.9, track(makeStandardMat({ color: shirtCols[i], roughness: 0.85 })));
     }
-    group.add(wardrobe, mirrorFrame, mirrorGlass, rackRod);
-    addSolid(dressX + 1.4, dressZ + 2.2, 1.32, 0.45);
-    dressingZone = { x: dressX + 0.6, z: dressZ, radius: 2.8 };
+    addSolid(dressX + 1.8, dressZ + 2.4, 1.72, 0.5, 1);
+    dressingZone = { x: dressX + 0.6, z: dressZ, radius: 3.1 };
 
-    // HOME BOOKSHELF (1,200 readable books accessible right at home!)
-    const shelfX = 2.6;
-    const shelfZ = -hd + 0.85;
-    const homeShelf = new THREE.Mesh(track(new THREE.BoxGeometry(2.8, 2.6, 0.65)), hWoodDark);
-    homeShelf.position.set(shelfX, 1.3, shelfZ);
-    group.add(homeShelf);
-    const hBookCols = [0x9f1239, 0x1d4ed8, 0x15803d, 0xd97706, 0x6d28d9, 0x0f766e];
-    for (let r = 0; r < 4; r++) {
-      const bRow = new THREE.Mesh(
-        track(new THREE.BoxGeometry(2.4, 0.42, 0.46)),
-        track(makeStandardMat({ color: hBookCols[r % hBookCols.length], roughness: 0.82 })),
-      );
-      bRow.position.set(shelfX, 0.48 + r * 0.56, shelfZ + 0.14);
-      group.add(bRow);
-    }
-    addSolid(shelfX, shelfZ, 1.45, 0.4);
-    bookshelfZone = { x: shelfX, z: shelfZ + 1.25, radius: 2.4 };
-
-    // Mountain-View Window on the North Wall
+    // Mountain-View Window on Ground Floor North Wall
     const winTex = track(createMountainWindowTexture());
     const winGlass = new THREE.Mesh(
-      track(new THREE.PlaneGeometry(4.0, 2.2)),
-      track(makeStandardMat({ map: winTex, emissive: 0xbfdbfe, emissiveMap: winTex, emissiveIntensity: 0.68, roughness: 0.1 })),
+      track(new THREE.PlaneGeometry(5.6, 2.8)),
+      track(makeStandardMat({ map: winTex, emissive: 0xbfdbfe, emissiveMap: winTex, emissiveIntensity: 0.7, roughness: 0.1 })),
     );
-    winGlass.position.set(-hw + 3.4, 2.5, -hd + 0.18);
-    const winFrame = new THREE.Mesh(track(new THREE.BoxGeometry(4.25, 2.42, 0.12)), hWoodDark);
-    winFrame.position.set(-hw + 3.4, 2.5, -hd + 0.12);
+    winGlass.position.set(-19.5, 2.55, villaBackZ + 0.25);
+    addBox(5.9, 3.05, 0.14, -19.5, 2.55, villaBackZ + 0.18, hWoodDark);
     for (const side of [-1, 1]) {
-      const curtain = new THREE.Mesh(track(new THREE.BoxGeometry(0.45, 2.65, 0.14)), curtainMat);
-      curtain.position.set(-hw + 3.4 + side * 2.18, 2.48, -hd + 0.24);
-      group.add(curtain);
+      addBox(0.55, 3.3, 0.16, -19.5 + side * 3.0, 2.5, villaBackZ + 0.3, curtainMat);
     }
-    group.add(winFrame, winGlass);
+    group.add(winGlass);
 
-    // Kitchen counter, stove, sink, upper cabinets & fridge on the East wall
-    const kitX = hw - 1.3;
-    const kitCounter = new THREE.Mesh(track(new THREE.BoxGeometry(1.15, 0.95, 4.4)), counterMat);
-    kitCounter.position.set(kitX, 0.475, -0.2);
-    const stoveTop = new THREE.Mesh(track(new THREE.BoxGeometry(0.8, 0.08, 1.15)), steelMat);
-    stoveTop.position.set(kitX, 0.98, -1.0);
-    const sinkBasin = new THREE.Mesh(track(new THREE.BoxGeometry(0.68, 0.06, 0.78)), steelMat);
-    sinkBasin.position.set(kitX, 0.97, 0.85);
-    const upperCab = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 0.95, 4.0)), hWoodWarm);
-    upperCab.position.set(kitX + 0.22, 2.55, -0.2);
-    const fridge = new THREE.Mesh(track(new THREE.BoxGeometry(0.95, 2.15, 0.95)), steelMat);
-    fridge.position.set(kitX, 1.075, 2.75);
-    group.add(kitCounter, stoveTop, sinkBasin, upperCab, fridge);
-    addSolid(kitX, -0.2, 0.65, 2.25);
-    addSolid(kitX, 2.75, 0.55, 0.55);
+    // Kitchen Counter, Stove, Sink, Cabinets, Openable Fridge & Dining (East Wing)
+    const kitX = 24.4;
+    addBox(1.35, 0.98, 5.4, kitX, 0.49, -5.0, counterMat);
+    addBox(0.88, 0.08, 1.3, kitX, 1.0, -6.2, steelMat);
+    addBox(0.75, 0.06, 0.9, kitX, 0.99, -4.0, steelMat);
+    addBox(0.72, 1.05, 5.0, kitX + 0.25, 2.68, -5.0, hWoodWarm);
+    addBox(1.05, 2.25, 1.05, kitX, 1.125, -1.6, steelMat);
+    addSolid(kitX, -5.0, 0.75, 2.75, 1);
+    addSolid(kitX, -1.6, 0.62, 0.62, 1);
 
-    // Dining table
-    const diningX = hw - 4.4;
-    const diningZ = 1.6;
-    const dTop = new THREE.Mesh(track(new THREE.BoxGeometry(1.8, 0.08, 1.2)), hWoodWarm);
-    dTop.position.set(diningX, 0.78, diningZ);
-    const dLeg = new THREE.Mesh(track(new THREE.BoxGeometry(0.28, 0.76, 0.62)), hWoodDark);
-    dLeg.position.set(diningX, 0.38, diningZ);
-    group.add(dTop, dLeg);
-    addSolid(diningX, diningZ, 0.92, 0.62);
+    // Grand Dining Table
+    const diningX = 16.5;
+    const diningZ = -3.8;
+    addBox(3.6, 0.1, 1.75, diningX, 0.82, diningZ, hWoodWarm);
+    for (const lx of [-1.35, 1.35]) {
+      addBox(0.28, 0.8, 0.95, diningX + lx, 0.4, diningZ, hWoodDark);
+    }
+    addSolid(diningX, diningZ, 1.85, 0.92, 1);
 
-    // WASHROOM / BATHROOM (NE quadrant): tiled floor, partition wall, toilet, sink vanity, mirror, shower stall!
-    const bathX = hw - 2.4;
-    const bathZ = -hd + 2.2;
-    const bathFloor = new THREE.Mesh(track(new THREE.PlaneGeometry(4.4, 4.2)), tileFloorMat);
+    // Washroom / Bathroom (NE Quadrant)
+    const bathX = 21.8;
+    const bathZ = villaBackZ + 3.2;
+    const bathFloor = new THREE.Mesh(track(new THREE.PlaneGeometry(7.2, 6.2)), tileFloorMat);
     bathFloor.rotation.x = -Math.PI / 2;
     bathFloor.position.set(bathX, 0.025, bathZ);
-    const bathPartW = new THREE.Mesh(track(new THREE.BoxGeometry(0.22, roomH * 0.92, 4.2)), partMat);
-    bathPartW.position.set(bathX - 2.2, roomH * 0.46, bathZ);
-    const toiletBase = new THREE.Mesh(track(new THREE.BoxGeometry(0.55, 0.48, 0.68)), porcelainMat);
-    toiletBase.position.set(bathX - 1.0, 0.24, bathZ - 1.2);
-    const toiletTank = new THREE.Mesh(track(new THREE.BoxGeometry(0.54, 0.62, 0.26)), porcelainMat);
-    toiletTank.position.set(bathX - 1.0, 0.62, bathZ - 1.48);
-    const vanity = new THREE.Mesh(track(new THREE.BoxGeometry(1.1, 0.86, 0.64)), hWoodWarm);
-    vanity.position.set(bathX + 0.15, 0.43, bathZ - 1.35);
-    const sinkBowl = new THREE.Mesh(track(new THREE.BoxGeometry(0.68, 0.12, 0.44)), porcelainMat);
-    sinkBowl.position.set(bathX + 0.15, 0.9, bathZ - 1.35);
-    const bathMirror = new THREE.Mesh(track(new THREE.PlaneGeometry(0.92, 0.88)), steelMat);
-    bathMirror.position.set(bathX + 0.15, 1.56, bathZ - 1.66);
-    const showerGlass = new THREE.Mesh(track(new THREE.BoxGeometry(1.5, 2.2, 0.08)), showerGlassMat);
-    showerGlass.position.set(bathX + 1.2, 1.1, bathZ - 0.15);
-    const showerHead = new THREE.Mesh(track(new THREE.CylinderGeometry(0.14, 0.14, 0.06, 10)), steelMat);
-    showerHead.position.set(bathX + 1.55, 2.35, bathZ - 1.15);
-    group.add(bathFloor, bathPartW, toiletBase, toiletTank, vanity, sinkBowl, bathMirror, showerGlass, showerHead);
-    addSolid(bathX - 2.2, bathZ, 0.18, 2.1);
-    addSolid(bathX + 0.15, bathZ - 1.35, 0.6, 0.36);
+    group.add(bathFloor);
+    addBox(0.24, floor2Y - 0.3, 6.2, bathX - 3.6, (floor2Y - 0.3) * 0.5, bathZ, partMat);
+    addBox(0.62, 0.5, 0.74, bathX - 1.6, 0.25, bathZ - 1.8, porcelainMat);
+    addBox(0.58, 0.66, 0.28, bathX - 1.6, 0.64, bathZ - 2.1, porcelainMat);
+    addBox(1.35, 0.88, 0.7, bathX + 0.2, 0.44, bathZ - 1.95, hWoodWarm);
+    addBox(0.82, 0.14, 0.5, bathX + 0.2, 0.92, bathZ - 1.95, porcelainMat);
+    const bathMirror = new THREE.Mesh(track(new THREE.PlaneGeometry(1.15, 0.96)), steelMat);
+    bathMirror.position.set(bathX + 0.2, 1.62, bathZ - 2.3);
+    group.add(bathMirror);
+    addBox(1.8, 2.35, 0.08, bathX + 1.85, 1.18, bathZ - 0.3, showerGlassMat, true);
+    const showerHead = new THREE.Mesh(track(new THREE.CylinderGeometry(0.16, 0.16, 0.06, 10)), steelMat);
+    showerHead.position.set(bathX + 2.3, 2.45, bathZ - 1.5);
+    group.add(showerHead);
+    addSolid(bathX - 3.6, bathZ, 0.2, 3.1, 1);
+    addSolid(bathX + 0.2, bathZ - 1.95, 0.72, 0.4, 1);
 
-    // Ceiling light fixtures + warm toggleable PointLights
-    for (const [lx, lz] of [[-4.2, 1.8], [3.2, 1.8], [-4.8, -hd + 2.8], [5.0, -hd + 2.8]]) {
-      const fixture = new THREE.Mesh(track(new THREE.CylinderGeometry(0.28, 0.36, 0.12, 12)), lampShadeMat);
-      fixture.position.set(lx, roomH - 0.12, lz);
-      group.add(fixture);
-      const pt = new THREE.PointLight(0xfff1d6, homeLightsOn ? 1.55 : 0.08, 22, 1.35);
-      pt.position.set(lx, roomH - 0.4, lz);
-      group.add(pt);
-      roomLights.push(pt);
-    }
-
-    // Cozy fireplace accent
-    fireLight = addFireplace(group, 4.9, -hd + 0.65, track);
-
-    // ------------------------------------------------------------------
-    // EVERYDAY CLUTTER: dishes, books, shoes at door, clothes on chair,
-    // food inside openable fridge, sliding drawer, running tap & kettle!
-    // ------------------------------------------------------------------
+    // Everyday Clutter & Interactive Props (Drawer, Openable Fridge, Running Tap, Boiling Kettle, Clock, Calendar)
     const dishMat = track(makeStandardMat({ color: 0xf8fafc, roughness: 0.22 }));
     for (let d = 0; d < 4; d++) {
-      const plate = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18 - d * 0.01, 0.16, 0.03, 14)), dishMat);
-      plate.position.set(kitX - 0.12, 0.97 + d * 0.032, 0.18);
+      const plate = new THREE.Mesh(track(new THREE.CylinderGeometry(0.19 - d * 0.01, 0.16, 0.03, 12)), dishMat);
+      plate.position.set(kitX - 0.12, 1.0 + d * 0.032, -4.6);
       group.add(plate);
     }
-    const bowl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.13, 0.08, 0.11, 12)), track(makeStandardMat({ color: 0xe07a5f, roughness: 0.4 })));
-    bowl.position.set(diningX + 0.35, 0.87, diningZ - 0.18);
-    const pot = new THREE.Mesh(track(new THREE.CylinderGeometry(0.19, 0.17, 0.22, 12)), steelMat);
-    pot.position.set(kitX, 1.11, -1.18);
-    const kettle = new THREE.Mesh(track(new THREE.CylinderGeometry(0.1, 0.14, 0.22, 10)), track(makeStandardMat({ color: 0xb91c1c, roughness: 0.28, metalness: 0.45 })));
-    kettle.position.set(kitX - 0.05, 1.11, -0.78);
+    const bowl = new THREE.Mesh(track(new THREE.CylinderGeometry(0.15, 0.09, 0.12, 10)), track(makeStandardMat({ color: 0xe07a5f, roughness: 0.4 })));
+    bowl.position.set(diningX + 0.55, 0.92, diningZ - 0.22);
+    const pot = new THREE.Mesh(track(new THREE.CylinderGeometry(0.2, 0.18, 0.24, 10)), steelMat);
+    pot.position.set(kitX, 1.14, -6.35);
+    const kettle = new THREE.Mesh(track(new THREE.CylinderGeometry(0.11, 0.15, 0.24, 10)), track(makeStandardMat({ color: 0xb91c1c, roughness: 0.28, metalness: 0.45 })));
+    kettle.position.set(kitX - 0.05, 1.14, -5.8);
     const kettleSteamMat = track(new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.45, depthWrite: false }));
-    const kettleSteam = new THREE.Mesh(track(new THREE.SphereGeometry(0.12, 8, 8)), kettleSteamMat);
-    kettleSteam.position.set(kitX - 0.05, 1.38, -0.78);
+    const kettleSteam = new THREE.Mesh(track(new THREE.SphereGeometry(0.13, 8, 8)), kettleSteamMat);
+    kettleSteam.position.set(kitX - 0.05, 1.4, -5.8);
     kettleSteam.visible = false;
     group.add(bowl, pot, kettle, kettleSteam);
+    villaSkipRoots.add(kettleSteam);
 
-    // Scattered books & coffee mug on coffee table
-    const bookCols = [0x1d4ed8, 0xb91c1c, 0x15803d, 0x7c3aed];
+    // Books & mug on living room coffee table
+    const bookCols = [0x1d4ed8, 0xb91c1c, 0x15803d];
     for (let bi = 0; bi < 3; bi++) {
-      const bk = new THREE.Mesh(track(new THREE.BoxGeometry(0.32, 0.05, 0.24)), track(makeStandardMat({ color: bookCols[bi], roughness: 0.78 })));
-      bk.position.set(sofaX + 1.62 + (bi % 2) * 0.04, 0.47 + bi * 0.052, sofaZ - 0.32);
+      const bk = addBox(0.36, 0.05, 0.26, sofaX + 2.0 + (bi % 2) * 0.04, 0.49 + bi * 0.052, sofaZ - 0.4, track(makeStandardMat({ color: bookCols[bi], roughness: 0.78 })));
       bk.rotation.y = (bi - 1) * 0.22;
-      group.add(bk);
     }
-    const mug = new THREE.Mesh(track(new THREE.CylinderGeometry(0.06, 0.055, 0.12, 10)), dishMat);
-    mug.position.set(sofaX + 1.85, 0.5, sofaZ + 0.34);
+    const mug = new THREE.Mesh(track(new THREE.CylinderGeometry(0.065, 0.06, 0.13, 8)), dishMat);
+    mug.position.set(sofaX + 2.35, 0.52, sofaZ + 0.36);
     group.add(mug);
 
-    // Shoes neatly lined up at the front entrance door
-    const shoePairs = [
-      { x: -1.4, z: hd - 1.15, c: 0x3b2314 },
-      { x: -0.92, z: hd - 1.2, c: 0x1e293b },
-      { x: 1.05, z: hd - 1.18, c: 0x7f1d1d },
-    ];
-    for (const sp of shoePairs) {
+    // Shoes near front entrance foyer
+    for (const sp of [{ x: -2.2, z: villaFrontZ - 1.3, c: 0x3b2314 }, { x: -1.6, z: villaFrontZ - 1.35, c: 0x1e293b }, { x: 1.9, z: villaFrontZ - 1.32, c: 0x7f1d1d }]) {
       const sMat = track(makeStandardMat({ color: sp.c, roughness: 0.78 }));
       for (const sx of [-0.09, 0.09]) {
-        const sMesh = new THREE.Mesh(track(new THREE.BoxGeometry(0.11, 0.08, 0.26)), sMat);
-        sMesh.position.set(sp.x + sx, 0.045, sp.z);
-        sMesh.rotation.y = (sx > 0 ? -0.08 : 0.06);
-        group.add(sMesh);
+        const sMesh = addBox(0.12, 0.08, 0.28, sp.x + sx, 0.045, sp.z, sMat);
+        sMesh.rotation.y = sx > 0 ? -0.08 : 0.06;
       }
     }
 
-    // Folded clothes draped over the Mac room chair
-    const drapedCloth = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.42, 0.22, 0.38)),
-      track(makeStandardMat({ color: 0x0284c7, roughness: 0.9 })),
-    );
-    drapedCloth.position.set(macX + 0.06, 0.56, macZ + 0.85);
+    // Draped cloth on Mac room chair
+    const drapedCloth = addBox(0.45, 0.22, 0.4, macX + 0.06, 0.58, macZ + 0.9, track(makeStandardMat({ color: 0x0284c7, roughness: 0.9 })));
     drapedCloth.rotation.set(0.15, 0.28, -0.1);
-    group.add(drapedCloth);
 
-    // Interactive dining chair / nightstand sliding drawer
-    const drawerMesh = new THREE.Mesh(track(new THREE.BoxGeometry(0.54, 0.18, 0.52)), hWoodDark);
-    drawerMesh.position.set(bedX + 1.55, 0.36, bedZ - 0.82);
-    const drawerKnob = new THREE.Mesh(track(new THREE.SphereGeometry(0.035, 6, 6)), goldMat);
-    drawerKnob.position.set(0, 0, 0.27);
+    // Interactive sliding nightstand drawer
+    const drawerMesh = addBox(0.62, 0.2, 0.58, bedX + 1.85, 0.38, bedZ - 0.96, hWoodDark, true);
+    const drawerKnob = new THREE.Mesh(track(new THREE.SphereGeometry(0.04, 6, 6)), goldMat);
+    drawerKnob.position.set(0, 0, 0.3);
     drawerMesh.add(drawerKnob);
-    group.add(drawerMesh);
 
-    // Openable Fridge Door + Stocked Interior Food!
+    // Openable Fridge Door + Stocked Interior Food
     const fridgeFoodGrp = new THREE.Group();
-    fridgeFoodGrp.position.set(kitX, 1.075, 2.75);
+    fridgeFoodGrp.position.set(kitX, 1.125, -1.6);
     const milk = new THREE.Mesh(track(new THREE.BoxGeometry(0.16, 0.34, 0.14)), dishMat);
     milk.position.set(-0.08, 0.25, -0.2);
     const juice = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.3, 0.14)), track(makeStandardMat({ color: 0xf97316, roughness: 0.5 })));
     juice.position.set(-0.08, 0.23, 0.02);
     const cheese = new THREE.Mesh(track(new THREE.BoxGeometry(0.2, 0.1, 0.18)), track(makeStandardMat({ color: 0xfacc15, roughness: 0.72 })));
     cheese.position.set(-0.04, -0.18, -0.1);
-    for (const az of [0.12, 0.24]) {
-      const apple = new THREE.Mesh(track(new THREE.SphereGeometry(0.07, 8, 8)), track(makeStandardMat({ color: 0xdc2626, roughness: 0.42 })));
-      apple.position.set(-0.08, -0.2, az);
-      fridgeFoodGrp.add(apple);
-    }
-    const fridgeLight = new THREE.PointLight(0xe0f2fe, 0, 4.5, 1.6);
+    const fridgeLight = new THREE.PointLight(0xe0f2fe, 0, 5.5, 1.6);
     fridgeLight.position.set(-0.35, 0.35, 0);
     fridgeFoodGrp.add(milk, juice, cheese, fridgeLight);
     const fridgeDoorPivot = new THREE.Group();
-    fridgeDoorPivot.position.set(kitX - 0.49, 1.075, 2.28);
-    const fridgeDoorMesh = new THREE.Mesh(track(new THREE.BoxGeometry(0.08, 2.1, 0.94)), steelMat);
-    fridgeDoorMesh.position.set(0, 0, 0.47);
-    const fHandle = new THREE.Mesh(track(new THREE.BoxGeometry(0.06, 0.52, 0.05)), track(makeStandardMat({ color: 0x334155, metalness: 0.8, roughness: 0.3 })));
-    fHandle.position.set(-0.06, 0.1, 0.84);
-    fridgeDoorMesh.add(fHandle);
+    fridgeDoorPivot.position.set(kitX - 0.54, 1.125, -2.12);
+    const fridgeDoorMesh = new THREE.Mesh(track(new THREE.BoxGeometry(0.08, 2.2, 1.04)), steelMat);
+    fridgeDoorMesh.position.set(0, 0, 0.52);
     fridgeDoorPivot.add(fridgeDoorMesh);
     group.add(fridgeFoodGrp, fridgeDoorPivot);
+    villaSkipRoots.add(fridgeFoodGrp);
+    villaSkipRoots.add(fridgeDoorPivot);
 
     // Interactive Kitchen Tap & Animated Water Stream
-    const faucet = new THREE.Mesh(track(new THREE.CylinderGeometry(0.028, 0.032, 0.34, 8)), steelMat);
-    faucet.position.set(kitX + 0.28, 1.18, 0.85);
+    const faucet = new THREE.Mesh(track(new THREE.CylinderGeometry(0.03, 0.034, 0.36, 8)), steelMat);
+    faucet.position.set(kitX + 0.3, 1.2, -4.0);
     const waterStream = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.022, 0.035, 0.32, 8)),
+      track(new THREE.CylinderGeometry(0.024, 0.036, 0.34, 8)),
       track(new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.72 })),
     );
-    waterStream.position.set(kitX + 0.15, 1.08, 0.85);
+    waterStream.position.set(kitX + 0.15, 1.1, -4.0);
     waterStream.visible = false;
     group.add(faucet, waterStream);
+    villaSkipRoots.add(waterStream);
 
-    // Real-time Analog Wall Clock synced to live system Date()
+    // Live IST Analog Wall Clock
     const clockCanvas = document.createElement('canvas');
     clockCanvas.width = 256;
     clockCanvas.height = 256;
@@ -1768,13 +1788,14 @@ export function buildBuildingInterior(
     };
     drawLiveClock();
     const wallClock = new THREE.Mesh(
-      track(new THREE.CircleGeometry(0.55, 24)),
+      track(new THREE.CircleGeometry(0.68, 20)),
       track(makeStandardMat({ map: clockTex, roughness: 0.35 })),
     );
-    wallClock.position.set(1.2, 2.95, -hd + 0.24);
+    wallClock.position.set(6.4, 3.25, villaBackZ + 0.32);
     group.add(wallClock);
+    villaSkipRoots.add(wallClock);
 
-    // Real-Date Wall Calendar synced to IST (UTC+5:30)
+    // Live IST Wall Calendar
     const calCanvas = document.createElement('canvas');
     calCanvas.width = 256;
     calCanvas.height = 320;
@@ -1800,21 +1821,357 @@ export function buildBuildingInterior(
     const calTex = track(new THREE.CanvasTexture(calCanvas));
     calTex.colorSpace = THREE.SRGBColorSpace;
     const wallCal = new THREE.Mesh(
-      track(new THREE.PlaneGeometry(0.76, 0.95)),
+      track(new THREE.PlaneGeometry(0.88, 1.1)),
       track(makeStandardMat({ map: calTex, roughness: 0.65 })),
     );
-    wallCal.position.set(2.8, 2.55, -hd + 0.24);
+    wallCal.position.set(8.6, 2.75, villaBackZ + 0.32);
     group.add(wallCal);
+    villaSkipRoots.add(wallCal);
 
-    // Light switch plate near entrance
-    const switchPlate = new THREE.Mesh(
-      track(new THREE.BoxGeometry(0.22, 0.3, 0.04)),
-      track(makeStandardMat({ color: 0xf1f5f9, roughness: 0.3 })),
+    // Light switch plate near entrance foyer archway
+    addBox(0.24, 0.32, 0.05, 4.65, 1.38, villaFrontZ - 0.25, track(makeStandardMat({ color: 0xf1f5f9, roughness: 0.3 })), true);
+
+    // Cozy Ground Floor Fireplace
+    fireLight = addFireplace(group, 13.8, villaBackZ + 0.8, track);
+
+    // ------------------------------------------------------------------
+    // C) WALKABLE GRAND INTERIOR STAIRCASE (y = 0 → 4.9, Instanced Treads!)
+    //    x ∈ [4.2, 8.6], z ∈ [-10.0, 2.0] — walk NORTH to climb smoothly to Floor 2!
+    // ------------------------------------------------------------------
+    const stX = 6.4; // center
+    const stW = 4.4;
+    const stMinZ = -10.0;
+    const stMaxZ = 2.0;
+    const stepCount = 18;
+    const treadGeo = track(new THREE.BoxGeometry(stW, 0.24, (stMaxZ - stMinZ) / stepCount + 0.08));
+    const treadInst = new THREE.InstancedMesh(treadGeo, marbleMat, stepCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < stepCount; i++) {
+      const t = (i + 0.5) / stepCount;
+      const sz = THREE.MathUtils.lerp(stMaxZ, stMinZ, t);
+      const sy = t * floor2Y;
+      dummy.position.set(stX, sy - 0.12, sz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      treadInst.setMatrixAt(i, dummy.matrix);
+    }
+    treadInst.instanceMatrix.needsUpdate = true;
+    group.add(treadInst);
+    villaSkipRoots.add(treadInst);
+
+    // Sleek angled brass handrails & glass side guards (solid on Floor 1)
+    const stairLen = Math.hypot(stMaxZ - stMinZ, floor2Y);
+    const stairPitch = Math.atan2(floor2Y, stMaxZ - stMinZ);
+    for (const side of [-1, 1]) {
+      const rx = stX + side * (stW * 0.5 + 0.1);
+      const rail = addBox(0.14, 0.14, stairLen, rx, floor2Y * 0.5 + 0.98, (stMinZ + stMaxZ) * 0.5, goldMat);
+      rail.rotation.x = stairPitch;
+      const glassGuard = addBox(0.08, 0.85, stairLen, rx, floor2Y * 0.5 + 0.48, (stMinZ + stMaxZ) * 0.5, balconyGlassMat, true);
+      glassGuard.rotation.x = stairPitch;
+      // Keep stair side walls solid on Ground Floor so player smoothly walks straight up the center
+      addSolid(rx, (stMinZ + stMaxZ) * 0.5, 0.22, (stMaxZ - stMinZ) * 0.5, 1);
+    }
+    // Ramp formula in engine.ts lerps from yStart (at minZ) to yEnd (at maxZ)
+    ramps.push({
+      minX: stX - stW * 0.48,
+      maxX: stX + stW * 0.48,
+      minZ: stMinZ,
+      maxZ: stMaxZ,
+      yStart: floor2Y,
+      yEnd: 0,
+      axis: 'z',
+    });
+
+    // ------------------------------------------------------------------
+    // D) BRAND-NEW SECOND FLOOR (DISTINCT MODERN LUXURY ARCHITECTURE!)
+    //    Dark slate & walnut palette, skylight ceiling, atrium cutout,
+    //    Master Presidential Suite, Sky Lounge OLED Cinema & Glass Balcony!
+    // ------------------------------------------------------------------
+    // Floor-2 slab built around the open stairwell cutout x ∈ [4.1, 8.7], z ∈ [-10.0, 2.0]
+    addBox(30.6, 0.36, villaDepth, -11.2, floor2Y - 0.18, villaCenterZ, upperFloorWoodMat); // West wing (-26.5..4.1)
+    addBox(17.8, 0.36, villaDepth, 17.6, floor2Y - 0.18, villaCenterZ, upperFloorWoodMat); // East wing (8.7..26.5)
+    addBox(4.6, 0.36, 10.5, stX, floor2Y - 0.18, -15.25, upperFloorWoodMat); // North landing (-20.5..-10.0)
+    addBox(4.6, 0.36, 4.5, stX, floor2Y - 0.18, 4.25, upperFloorWoodMat); // South bridge (2.0..6.5)
+
+    // Upper Floor Exterior Walls (Modern Charcoal Slate + Brushed Brass Trim)
+    const uH = upperCeilY - floor2Y;
+    addBox(villaW, uH, 0.45, 0, floor2Y + uH * 0.5, villaBackZ, slateWallMat);
+    addBox(0.45, uH, villaDepth, -villaHalfW, floor2Y + uH * 0.5, villaCenterZ, slateWallMat);
+    addBox(0.45, uH, villaDepth, villaHalfW, floor2Y + uH * 0.5, villaCenterZ, slateWallMat);
+    // Front wall with HUGE 8.4m sliding-glass doorway opening onto the Glass Balcony!
+    addBox(22.3, uH, 0.45, -15.35, floor2Y + uH * 0.5, villaFrontZ, slateWallMat);
+    addBox(22.3, uH, 0.45, 15.35, floor2Y + uH * 0.5, villaFrontZ, slateWallMat);
+    addBox(8.4, 1.3, 0.46, 0, upperCeilY - 0.65, villaFrontZ, slateWallMat);
+    addSolid(-15.35, villaFrontZ, 11.15, 0.35, 2);
+    addSolid(15.35, villaFrontZ, 11.15, 0.35, 2);
+    // Floor-to-ceiling tinted panoramic windows on Floor 2 facade
+    addBox(12.5, 3.6, 0.14, -14.8, floor2Y + 2.1, villaFrontZ + 0.18, balconyGlassMat, true);
+    addBox(12.5, 3.6, 0.14, 14.8, floor2Y + 2.1, villaFrontZ + 0.18, balconyGlassMat, true);
+
+    // Modern Coffered Ceiling + Illuminated Center Skylight Strip
+    addBox(villaW + 0.6, 0.35, villaDepth + 0.6, 0, upperCeilY + 0.18, villaCenterZ, upperCeilMat);
+    addBox(18.0, 0.12, 3.2, 0, upperCeilY - 0.04, -5.5, skylightMat);
+    // Instanced modern ceiling beams across 2nd floor (1 draw call!)
+    const beamGeo = track(new THREE.BoxGeometry(villaW - 1.2, 0.28, 0.38));
+    const beamInst = new THREE.InstancedMesh(beamGeo, slateAccentMat, 6);
+    for (let bi = 0; bi < 6; bi++) {
+      dummy.position.set(0, upperCeilY - 0.14, villaBackZ + 2.8 + bi * 4.2);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      beamInst.setMatrixAt(bi, dummy.matrix);
+    }
+    beamInst.instanceMatrix.needsUpdate = true;
+    group.add(beamInst);
+    villaSkipRoots.add(beamInst);
+
+    // Glass Mezzanine Balustrades enclosing the stairwell cutout (open on NORTH top landing z < -10.0!)
+    addBox(0.1, 1.15, 12.0, 4.1, floor2Y + 0.58, -4.0, balconyGlassMat, true);
+    addBox(0.1, 1.15, 12.0, 8.7, floor2Y + 0.58, -4.0, balconyGlassMat, true);
+    addBox(4.7, 1.15, 0.1, stX, floor2Y + 0.58, 2.0, balconyGlassMat, true);
+    addBox(0.14, 0.08, 12.0, 4.1, floor2Y + 1.18, -4.0, goldMat);
+    addBox(0.14, 0.08, 12.0, 8.7, floor2Y + 1.18, -4.0, goldMat);
+    addBox(4.7, 0.08, 0.14, stX, floor2Y + 1.18, 2.0, goldMat);
+    addSolid(4.1, -4.0, 0.2, 6.0, 2);
+    addSolid(8.7, -4.0, 0.2, 6.0, 2);
+    addSolid(stX, 2.0, 2.35, 0.2, 2);
+
+    // PANORAMIC GLASS BALCONY overlooking the private lawn & fountain below!
+    const balcW = 31.0;
+    const balcMinZ = villaFrontZ; // 6.5
+    const balcMaxZ = 11.4;
+    const balcDepth = balcMaxZ - balcMinZ; // 4.9
+    addBox(balcW, 0.34, balcDepth, 0, floor2Y - 0.17, (balcMinZ + balcMaxZ) * 0.5, marbleMat);
+    addBox(balcW, 1.18, 0.1, 0, floor2Y + 0.59, balcMaxZ - 0.08, balconyGlassMat, true);
+    addBox(0.1, 1.18, balcDepth, -balcW * 0.5 + 0.08, floor2Y + 0.59, (balcMinZ + balcMaxZ) * 0.5, balconyGlassMat, true);
+    addBox(0.1, 1.18, balcDepth, balcW * 0.5 - 0.08, floor2Y + 0.59, (balcMinZ + balcMaxZ) * 0.5, balconyGlassMat, true);
+    addBox(balcW + 0.2, 0.09, 0.14, 0, floor2Y + 1.2, balcMaxZ - 0.08, goldMat);
+    addBox(0.14, 0.09, balcDepth, -balcW * 0.5 + 0.08, floor2Y + 1.2, (balcMinZ + balcMaxZ) * 0.5, goldMat);
+    addBox(0.14, 0.09, balcDepth, balcW * 0.5 - 0.08, floor2Y + 1.2, (balcMinZ + balcMaxZ) * 0.5, goldMat);
+    // Balcony guardrails solid on Floor 2
+    addSolid(0, balcMaxZ, balcW * 0.5 + 0.2, 0.35, 2);
+    addSolid(-balcW * 0.5, (balcMinZ + balcMaxZ) * 0.5, 0.35, balcDepth * 0.5, 2);
+    addSolid(balcW * 0.5, (balcMinZ + balcMaxZ) * 0.5, 0.35, balcDepth * 0.5, 2);
+    // Teak balcony lounge chairs overlooking the lawn!
+    for (const bx of [-8.5, 8.5]) {
+      addBox(1.8, 0.45, 0.95, bx, floor2Y + 0.225, 9.2, hWoodWarm);
+      addBox(0.55, 0.95, 0.95, bx + (bx < 0 ? -0.68 : 0.68), floor2Y + 0.62, 9.2, velvetMat);
+      addSolid(bx, 9.2, 0.95, 0.52, 2);
+    }
+
+    // FLOOR 2 — PRESIDENTIAL MASTER SUITE (West Wing)
+    addBox(0.28, uH, 16.0, -4.5, floor2Y + uH * 0.5, -12.0, slateAccentMat);
+    addSolid(-4.5, -12.0, 0.22, 8.0, 2);
+    const kBedX = -16.5;
+    const kBedZ = -13.5;
+    addBox(4.2, 0.42, 4.0, kBedX, floor2Y + 0.21, kBedZ, hWoodDark);
+    addBox(3.8, 0.34, 3.6, kBedX, floor2Y + 0.56, kBedZ, emeraldBedMat);
+    addBox(4.4, 2.2, 0.24, kBedX, floor2Y + 1.1, kBedZ - 1.92, slateAccentMat);
+    for (const px of [-0.95, 0.95]) {
+      addBox(1.05, 0.24, 0.58, kBedX + px, floor2Y + 0.82, kBedZ - 1.35, pillowMat);
+    }
+    // Modern canopy pillars + brass top frame
+    for (const cx of [-1.95, 1.95]) {
+      for (const cz of [-1.85, 1.85]) {
+        addBox(0.1, 2.8, 0.1, kBedX + cx, floor2Y + 1.4, kBedZ + cz, goldMat);
+      }
+    }
+    addSolid(kBedX, kBedZ, 2.1, 2.0, 2);
+    // Designer velvet lounge chair + coffee table in Master Suite
+    addBox(3.6, 0.5, 1.25, -16.5, floor2Y + 0.25, -2.5, velvetMat);
+    addBox(3.6, 1.02, 0.3, -16.5, floor2Y + 0.65, -2.0, velvetMat);
+    addBox(1.6, 0.42, 1.0, -16.5, floor2Y + 0.21, -4.5, glassGlow);
+    addSolid(-16.5, -2.5, 1.85, 0.72, 2);
+    addSolid(-16.5, -4.5, 0.85, 0.55, 2);
+
+    // FLOOR 2 — EXECUTIVE SKY LOUNGE & OLED CINEMA (East Wing)
+    addBox(0.32, 3.2, 6.6, 25.4, floor2Y + 1.8, -6.5, slateAccentMat);
+    addBox(0.1, 2.2, 5.2, 25.18, floor2Y + 1.85, -6.5, screenMat);
+    addBox(1.4, 0.52, 6.2, 16.5, floor2Y + 0.26, -6.5, sofaMat);
+    addBox(0.35, 1.05, 6.2, 15.95, floor2Y + 0.68, -6.5, sofaMat);
+    addBox(1.3, 0.44, 3.2, 19.6, floor2Y + 0.22, -6.5, marbleMat);
+    addSolid(16.5, -6.5, 0.8, 3.15, 2);
+    addSolid(19.6, -6.5, 0.7, 1.65, 2);
+
+    // ------------------------------------------------------------------
+    // E) PRIVATE ENCLOSED OUTDOOR LAWN / GARDEN (z ∈ [6.5, 21.0])
+    //    Manicured grass, marble patio, limestone path, perimeter stone walls,
+    //    open entrance gate, sparkling fountain, pergola & instanced trees/lamps!
+    // ------------------------------------------------------------------
+    const lawnGeo = track(new THREE.PlaneGeometry(villaW + 1.4, 14.8));
+    lawnGeo.rotateX(-Math.PI / 2);
+    const lawn = new THREE.Mesh(lawnGeo, grassMat);
+    lawn.position.set(0, 0.02, 13.8);
+    lawn.receiveShadow = true;
+    group.add(lawn);
+
+    // Elevated marble front porch patio under balcony
+    addBox(31.2, 0.08, 3.8, 0, 0.04, 8.4, marbleMat);
+    // Limestone walkway from patio to estate front gate
+    addBox(5.6, 0.07, 11.8, 0, 0.035, 15.6, pathStoneMat);
+
+    // Stone Perimeter Boundary Walls (open front gate x ∈ [-3.6, 3.6], z = 21.0)
+    const wallH = 2.4;
+    addBox(0.65, wallH, 15.0, -26.7, wallH * 0.5, 13.8, stoneWallMat);
+    addBox(0.65, wallH, 15.0, 26.7, wallH * 0.5, 13.8, stoneWallMat);
+    addBox(23.1, wallH, 0.65, -15.2, wallH * 0.5, 21.0, stoneWallMat);
+    addBox(23.1, wallH, 0.65, 15.2, wallH * 0.5, 21.0, stoneWallMat);
+    // Wall capstones
+    addBox(0.85, 0.22, 15.2, -26.7, wallH + 0.11, 13.8, stoneCapMat);
+    addBox(0.85, 0.22, 15.2, 26.7, wallH + 0.11, 13.8, stoneCapMat);
+    addBox(23.3, 0.22, 0.85, -15.2, wallH + 0.11, 21.0, stoneCapMat);
+    addBox(23.3, 0.22, 0.85, 15.2, wallH + 0.11, 21.0, stoneCapMat);
+    // Gate Pillars + Open Wrought-Iron Leaves + Brass Exit Beacon
+    for (const gx of [-3.9, 3.9]) {
+      addBox(0.95, 3.4, 0.95, gx, 1.7, 21.0, stoneCapMat);
+      const orb = new THREE.Mesh(track(new THREE.SphereGeometry(0.28, 10, 8)), lampShadeMat);
+      orb.position.set(gx, 3.68, 21.0);
+      group.add(orb);
+      villaSkipRoots.add(orb);
+      const leaf = addBox(2.6, 2.3, 0.12, gx + (gx < 0 ? -1.45 : 1.45), 1.15, 20.6, ironMat);
+      leaf.rotation.y = gx < 0 ? 0.55 : -0.55;
+      addSolid(gx, 21.0, 0.55, 0.55, 1);
+    }
+    const exitSign = new THREE.Mesh(
+      track(new THREE.BoxGeometry(2.2, 0.48, 0.16)),
+      track(makeStandardMat({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.45 })),
     );
-    switchPlate.position.set(2.4, 1.35, hd - 0.24);
-    group.add(switchPlate);
+    exitSign.position.set(0, 3.25, 20.85);
+    group.add(exitSign);
+    villaSkipRoots.add(exitSign);
+    addSolid(-26.7, 13.8, 0.45, 7.5, 1);
+    addSolid(26.7, 13.8, 0.45, 7.5, 1);
+    addSolid(-15.2, 21.0, 11.6, 0.45, 1);
+    addSolid(15.2, 21.0, 11.6, 0.45, 1);
 
-    // Interactive states
+    // Sparkling Circular Fountain (West Lawn)
+    const fX = -13.5;
+    const fZ = 14.8;
+    const fRim = new THREE.Mesh(track(new THREE.TorusGeometry(2.8, 0.36, 8, 24)), stoneWallMat);
+    fRim.rotation.x = Math.PI / 2;
+    fRim.position.set(fX, 0.35, fZ);
+    const fWater = new THREE.Mesh(track(new THREE.CircleGeometry(2.65, 20)), fountainWaterMat);
+    fWater.rotation.x = -Math.PI / 2;
+    fWater.position.set(fX, 0.46, fZ);
+    const fSpire = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18, 0.45, 1.8, 10)), marbleMat);
+    fSpire.position.set(fX, 0.9, fZ);
+    group.add(fRim, fWater, fSpire);
+    addSolid(fX, fZ, 3.0, 3.0, 1);
+
+    // Luxury Outdoor Garden Pergola & Teak Seating (East Lawn)
+    const pX = 13.5;
+    const pZ = 14.8;
+    for (const px of [-2.4, 2.4]) {
+      for (const pz of [-2.0, 2.0]) {
+        addBox(0.28, 3.0, 0.28, pX + px, 1.5, pZ + pz, hWoodDark);
+      }
+    }
+    addBox(5.6, 0.22, 4.8, pX, 3.08, pZ, hWoodWarm);
+    addBox(3.4, 0.46, 0.9, pX, 0.23, pZ, hWoodWarm);
+    addBox(3.4, 0.9, 0.22, pX, 0.62, pZ - 0.38, sofaMat);
+    addSolid(pX, pZ, 1.8, 0.6, 1);
+
+    // Instanced Lawn Trees (2 draw calls total!), Clipped Hedges & Garden Bollard Lamps!
+    const treeCoords: Array<[number, number, number]> = [
+      [-23.5, 10.5, 1.15],
+      [-23.5, 18.2, 1.05],
+      [-7.2, 18.2, 0.92],
+      [7.2, 18.2, 0.92],
+      [23.5, 10.5, 1.15],
+      [23.5, 18.2, 1.05],
+      [-18.8, 14.8, 0.85],
+      [19.2, 14.8, 0.85],
+    ];
+    const trunkInst = new THREE.InstancedMesh(track(new THREE.CylinderGeometry(0.22, 0.32, 3.2, 8)), trunkMat, treeCoords.length);
+    const leafInst = new THREE.InstancedMesh(track(new THREE.DodecahedronGeometry(1.75, 1)), leafMat, treeCoords.length);
+    treeCoords.forEach(([tx, tz, sc], i) => {
+      dummy.position.set(tx, 1.6 * sc, tz);
+      dummy.rotation.set(0, i * 0.8, 0);
+      dummy.scale.setScalar(sc);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(tx, 3.7 * sc, tz);
+      dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.15);
+      dummy.updateMatrix();
+      leafInst.setMatrixAt(i, dummy.matrix);
+    });
+    trunkInst.instanceMatrix.needsUpdate = true;
+    leafInst.instanceMatrix.needsUpdate = true;
+    group.add(trunkInst, leafInst);
+    villaSkipRoots.add(trunkInst);
+    villaSkipRoots.add(leafInst);
+
+    // Clipped Hedges along lawn borders (1 draw call!)
+    const hedgeSpots: Array<[number, number, number, number]> = [
+      [-15.2, 19.9, 14.0, 1.0],
+      [15.2, 19.9, 14.0, 1.0],
+      [-25.5, 14.0, 1.1, 11.5],
+      [25.5, 14.0, 1.1, 11.5],
+    ];
+    const hedgeInst = new THREE.InstancedMesh(track(new THREE.BoxGeometry(1, 0.95, 1)), hedgeMat, hedgeSpots.length);
+    hedgeSpots.forEach(([hx, hz, sx, sz], i) => {
+      dummy.position.set(hx, 0.48, hz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(sx, 1, sz);
+      dummy.updateMatrix();
+      hedgeInst.setMatrixAt(i, dummy.matrix);
+    });
+    hedgeInst.instanceMatrix.needsUpdate = true;
+    group.add(hedgeInst);
+    villaSkipRoots.add(hedgeInst);
+
+    // Warm Garden Bollard Lamps lining the limestone walkway (1 draw call!)
+    const bollardPts: Array<[number, number]> = [
+      [-3.3, 10.6], [3.3, 10.6],
+      [-3.3, 14.4], [3.3, 14.4],
+      [-3.3, 18.2], [3.3, 18.2],
+    ];
+    const bollardInst = new THREE.InstancedMesh(track(new THREE.CylinderGeometry(0.11, 0.14, 0.85, 8)), lampShadeMat, bollardPts.length);
+    bollardPts.forEach(([bx, bz], i) => {
+      dummy.position.set(bx, 0.425, bz);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      bollardInst.setMatrixAt(i, dummy.matrix);
+    });
+    bollardInst.instanceMatrix.needsUpdate = true;
+    group.add(bollardInst);
+    villaSkipRoots.add(bollardInst);
+
+    // ------------------------------------------------------------------
+    // F) TOGGLEABLE WARM LIGHTING RIG (Ground Floor + 2nd Floor + Lawn)
+    // ------------------------------------------------------------------
+    for (const [lx, ly, lz] of [
+      [-10.5, floor2Y - 0.35, -1.5],
+      [15.5, floor2Y - 0.35, -2.5],
+      [-16.5, floor2Y - 0.35, -14.5],
+      [0.0, floor2Y - 0.35, -12.5],
+      [-14.0, upperCeilY - 0.45, -8.0],
+      [16.5, upperCeilY - 0.45, -6.5],
+    ]) {
+      const fixture = new THREE.Mesh(track(new THREE.CylinderGeometry(0.32, 0.42, 0.14, 10)), lampShadeMat);
+      fixture.position.set(lx, ly + 0.22, lz);
+      group.add(fixture);
+      villaSkipRoots.add(fixture);
+      const pt = new THREE.PointLight(0xfff1d6, homeLightsOn ? 1.55 : 0.08, 28, 1.3);
+      pt.position.set(lx, ly, lz);
+      group.add(pt);
+      roomLights.push(pt);
+    }
+
+    // ------------------------------------------------------------------
+    // G) MERGE STATIC VILLA & LAWN GEOMETRIES BY SHARED MATERIAL!
+    //    Drives the entire 5x 2-story mansion + lawn down to minimal draw calls.
+    // ------------------------------------------------------------------
+    const mergedVillaGeos = mergeStaticByMaterial(group, {
+      sectorSize: 120,
+      skipRoots: villaSkipRoots,
+      namePrefix: 'villa_merged',
+    });
+    disposables.push(...mergedVillaGeos);
+
+    // Interactive States
     const propState = {
       drawerOpen: false,
       fridgeOpen: false,
@@ -1825,11 +2182,11 @@ export function buildBuildingInterior(
     };
 
     const interactiveZones: InteriorSceneRef['interactiveZones'] = [
-      { id: 'drawer', label: 'Open/Close Drawer', x: bedX + 1.55, z: bedZ - 0.1, radius: 1.9 },
-      { id: 'fridge', label: 'Open/Close Fridge', x: kitX - 1.35, z: 2.75, radius: 2.2 },
-      { id: 'tap', label: 'Turn Tap On/Off', x: kitX - 1.25, z: 0.85, radius: 2.0 },
-      { id: 'kettle', label: 'Switch Kettle On/Off', x: kitX - 1.25, z: -0.9, radius: 2.0 },
-      { id: 'lights', label: 'Flip Light Switch', x: 2.4, z: hd - 1.2, radius: 2.1 },
+      { id: 'drawer', label: 'Open/Close Drawer', x: bedX + 1.85, z: bedZ - 0.15, radius: 2.2 },
+      { id: 'fridge', label: 'Open/Close Fridge', x: kitX - 1.5, z: -1.6, radius: 2.4 },
+      { id: 'tap', label: 'Turn Tap On/Off', x: kitX - 1.4, z: -4.0, radius: 2.2 },
+      { id: 'kettle', label: 'Switch Kettle On/Off', x: kitX - 1.4, z: -5.8, radius: 2.2 },
+      { id: 'lights', label: 'Flip Light Switch', x: 4.65, z: villaFrontZ - 1.2, radius: 2.4 },
     ];
 
     const toggleProp: NonNullable<InteriorSceneRef['toggleProp']> = (id) => {
@@ -1862,7 +2219,7 @@ export function buildBuildingInterior(
     };
 
     const updateInteriorLive: NonNullable<InteriorSceneRef['updateInteriorLive']> = (elapsed) => {
-      const targetDrawerZ = propState.drawerOpen ? bedZ - 0.5 : bedZ - 0.82;
+      const targetDrawerZ = propState.drawerOpen ? bedZ - 0.62 : bedZ - 0.96;
       drawerMesh.position.z = THREE.MathUtils.lerp(drawerMesh.position.z, targetDrawerZ, 0.14);
       const targetFridgeYaw = propState.fridgeOpen ? -1.45 : 0;
       fridgeDoorPivot.rotation.y = THREE.MathUtils.lerp(fridgeDoorPivot.rotation.y, targetFridgeYaw, 0.12);
@@ -1870,7 +2227,7 @@ export function buildBuildingInterior(
         waterStream.scale.set(1 + Math.sin(elapsed * 22) * 0.15, 1, 1 + Math.cos(elapsed * 19) * 0.15);
       }
       if (propState.kettleOn) {
-        kettleSteam.position.y = 1.32 + ((elapsed * 0.45) % 0.55);
+        kettleSteam.position.y = 1.38 + ((elapsed * 0.45) % 0.55);
         kettleSteam.scale.setScalar(0.8 + ((elapsed * 0.45) % 0.55) * 1.4);
       }
       const sec = new Date().getSeconds();
@@ -1884,16 +2241,21 @@ export function buildBuildingInterior(
 
     return {
       group,
-      halfW: hw - 0.9,
-      halfD: hd - 0.9,
+      halfW: villaHalfW - 0.85,
+      halfD: 21.1,
       spawnX: 0,
-      spawnZ: hd - 2.4,
-      exitX,
-      exitZ,
-      totalFloors,
-      floorHeight,
+      spawnZ: 3.4,
+      exitX: 0,
+      exitZ: 19.8,
+      totalFloors: 2,
+      floorHeight: floor2Y,
       ramps,
       obstacleBoxes,
+      upperFloorZones: [
+        { minX: -villaHalfW, maxX: villaHalfW, minZ: villaBackZ, maxZ: villaFrontZ + 0.4 },
+        { minX: -15.5, maxX: 15.5, minZ: villaFrontZ, maxZ: balcMaxZ },
+      ],
+      ceilHeight: upperCeilY,
       stairTopZone,
       npcCount: npcMeshes.length,
       npcMeshes,

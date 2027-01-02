@@ -832,7 +832,7 @@ export function buildStreetDetailsSystem(
     skidMat.opacity = 0.44 + 0.12 * (0.5 + 0.5 * Math.cos(elapsed * 0.03));
 
     if (puddleMesh) {
-      puddleMesh.visible = wetness > 0.08;
+      puddleMesh.visible = wetness > 0.35;
     }
 
     // 2. Balcony/ledge snow fades smoothly during spring melt
