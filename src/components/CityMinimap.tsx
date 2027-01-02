@@ -55,8 +55,8 @@ export function CityMinimap({
   let centerX = 0;
   let centerZ = 0;
   if (zoom === 'india') {
-    span = 47000;
-    centerX = 22000;
+    span = 32000;
+    centerX = 14600;
     centerZ = 0;
   } else if (zoom === 'valley') {
     span = 2600;
@@ -249,7 +249,7 @@ export function CityMinimap({
                 </g>
               ))}
 
-            {/* Ocean strip & All 36 Indian States + UTs markers when zoomed to India */}
+            {/* Ocean strip & 20 Indian States + UTs markers when zoomed to India */}
             {zoom === 'india' && (
               <>
                 <rect x={0} y={SIZE * 0.62} width={SIZE} height={SIZE * 0.38} fill="#0c4a6e" opacity={0.85} />
@@ -267,7 +267,7 @@ export function CityMinimap({
                       stroke="#0f172a"
                       strokeWidth={0.5}
                     />
-                    {idx % 6 === 0 && (
+                    {idx % 3 === 0 && (
                       <text
                         x={toSvgX(st.centerX)}
                         y={toSvgZ(idx % 2 === 0 ? -4200 : 4200) - 6}

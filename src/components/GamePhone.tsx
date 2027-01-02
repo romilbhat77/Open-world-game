@@ -798,7 +798,7 @@ export function GamePhone({
               <span className="text-xs font-bold text-[#38bdf8]">
                 {t('India Air · Airport Tickets', 'हवाई टिकट बुकिंग')}
               </span>
-              <span className="text-[9px] font-semibold text-[#4ade80]">36 States &amp; UTs</span>
+              <span className="text-[9px] font-semibold text-[#4ade80]">20 States &amp; UTs</span>
             </div>
             <TravelBookingPanel
               initialMode="flight"

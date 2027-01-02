@@ -83,10 +83,10 @@ export const WORLD_CONFIG = {
   nationalRailStartX: 240,
   // Only stream nearby state hubs + one neighbor buffer on each side
   streamRadius: 2250,
-  // World boundary including J&K + 35 other States/UTs (+20 km each) + coast
+  // World boundary including J&K + 19 other States/UTs (+20 km each) + coast
   worldBounds: {
     minX: -1200,
-    maxX: 3440 + 35 * 1440 + 1200,
+    maxX: 3440 + 19 * 1440 + 1200,
     minZ: -1180,
     maxZ: 1400,
   },
@@ -99,7 +99,7 @@ export const WORLD_CONFIG = {
 } as const;
 
 export const NATIONAL_RAIL_END_X =
-  WORLD_CONFIG.firstOtherStateX + 34 * WORLD_CONFIG.stateSpacing;
+  WORLD_CONFIG.firstOtherStateX + 18 * WORLD_CONFIG.stateSpacing;
 
 // ---------------------------------------------------------------------------
 // Single source of truth for simulated population: EXACTLY 0.44 Billion (440M)
@@ -109,25 +109,19 @@ export const NATIONAL_RAIL_END_X =
 // ---------------------------------------------------------------------------
 export const TOTAL_SIMULATED_POPULATION = 440_000_000;
 export const TOTAL_POPULATION_SHORT = '0.44 Billion';
-export const TOTAL_POPULATION_LABEL = '0.44 Billion Citizens · 28 States & 8 UTs';
+export const TOTAL_POPULATION_LABEL = '0.44 Billion Citizens · 20 States & UTs';
 
-// Real-world reference population weights (in millions, ~1,440M baseline)
+// Real-world reference population weights (in millions, northern/central/west/east baseline)
 const REAL_WORLD_POPULATION_WEIGHTS_M: Record<StateId, number> = {
   up: 237.9,
   bihar: 130.7,
   maharashtra: 127.3,
   wb: 99.6,
   mp: 87.7,
-  tn: 77.2,
   rajasthan: 81.9,
-  karnataka: 68.1,
   gujarat: 72.4,
-  ap: 53.4,
   odisha: 46.7,
-  telangana: 38.5,
-  kerala: 35.9,
   jharkhand: 40.1,
-  assam: 36.1,
   punjab: 31.0,
   chhattisgarh: 30.6,
   haryana: 30.7,
@@ -135,20 +129,10 @@ const REAL_WORLD_POPULATION_WEIGHTS_M: Record<StateId, number> = {
   jk: 13.7,
   uttarakhand: 11.8,
   hp: 7.5,
-  tripura: 4.2,
-  meghalaya: 3.4,
-  manipur: 3.2,
-  nagaland: 2.2,
   goa: 1.58,
-  arunachal: 1.57,
-  puducherry: 1.68,
-  mizoram: 1.25,
   chandigarh: 1.24,
-  sikkim: 0.69,
   daman_diu: 0.64,
-  andaman: 0.41,
   ladakh: 0.30,
-  lakshadweep: 0.07,
 };
 
 function computeExactStatePopulations(): Record<StateId, number> {

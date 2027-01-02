@@ -226,21 +226,6 @@ export function getConstructionSites(): ConstructionSiteDef[] {
         { kind: 'dump_truck', dx: 14, dz: 11, yaw: -Math.PI / 2 },
       ],
     },
-    {
-      id: 'ka_blr',
-      name: 'Bengaluru Tech Block',
-      stateName: 'Karnataka',
-      cityName: 'Bengaluru',
-      cx: getStateCenterX('karnataka') + 215,
-      cz: -96,
-      w: 44,
-      d: 38,
-      machines: [
-        { kind: 'jcb', dx: -14, dz: -11, yaw: Math.PI / 2 },
-        { kind: 'road_roller', dx: 14, dz: -11, yaw: -Math.PI / 2 },
-        { kind: 'concrete_mixer', dx: -14, dz: 11, yaw: Math.PI / 2 },
-      ],
-    },
   ];
 
   return raw.map((r) => ({

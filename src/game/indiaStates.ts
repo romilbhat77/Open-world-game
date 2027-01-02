@@ -12,29 +12,13 @@ export type StateId =
   | 'bihar'
   | 'jharkhand'
   | 'wb'
-  | 'sikkim'
-  | 'assam'
-  | 'arunachal'
-  | 'meghalaya'
-  | 'nagaland'
-  | 'manipur'
-  | 'mizoram'
-  | 'tripura'
   | 'odisha'
   | 'chhattisgarh'
   | 'mp'
   | 'gujarat'
   | 'daman_diu'
   | 'maharashtra'
-  | 'goa'
-  | 'telangana'
-  | 'ap'
-  | 'karnataka'
-  | 'kerala'
-  | 'tn'
-  | 'puducherry'
-  | 'lakshadweep'
-  | 'andaman';
+  | 'goa';
 
 export interface DistrictDef {
   id: string;
@@ -52,7 +36,7 @@ export interface IndianStateDef {
   name: string;
   hindiName: string;
   kind: 'state' | 'ut';
-  region: 'North' | 'West' | 'Central' | 'East' | 'North-East' | 'South' | 'Islands';
+  region: 'North' | 'West' | 'Central' | 'East';
   capital: string;
   stationName: string;
   airportName: string;
@@ -368,142 +352,6 @@ const RAW_STATES: RawStateEntry[] = [
     ],
   },
   {
-    id: 'sikkim', name: 'Sikkim', hindiName: 'सिक्किम', kind: 'state', region: 'North-East',
-    capital: 'Gangtok', stationName: 'Gangtok Sky Hub', airportName: 'Pakyong Airport',
-    temperatureC: 11, climateLabel: 'Alpine Cloud Mist', snowFactor: 0.4, hasCoast: false,
-    skyHex: 0xaad0e6, fogHex: 0xd5e3eb, fogDensity: 0.00062, sunIntensity: 1.9,
-    groundHex: 0x4f7d4d, wallHex: 0xf4eee4, roofHex: 0x991b1b, accentHex: 0xef4444, mapColor: '#f87171',
-    landmarkName: 'Rumtek Golden Pagoda', landmarkStyle: 'pagoda',
-    summary: 'Organic mountain state ringed by orchids, misty prayer wheels, and dramatic Himalayan peaks.',
-    famousFood: 'Thukpa, Gundruk & Steamed Momos', fruits: ['Sikkim Mandarin', 'Kiwi', 'Cardamom'],
-    shops: ['Organic Tea House', 'Thangka Art Gallery', 'Trek Supply Shop'],
-    peopleNames: ['Tenzing', 'Diki', 'Karma', 'Pema', 'Norden'],
-    coatPalette: [0xb91c1c, 0xd97706, 0x15803d, 0x1e3a8a], language: 'Nepali, Sikkimese, Lepcha, English',
-    districts: [
-      { name: 'Gangtok', places: ['MG Marg', 'Enchey Ridge', 'Tsomgo Rd'], style: 'Pagoda-roofed terraces' },
-      { name: 'Namchi', places: ['Temi Tea Garden', 'Samdruptse', 'Ravangla'], style: 'Orchid slope cottages' },
-    ],
-  },
-  {
-    id: 'assam', name: 'Assam', hindiName: 'असम', kind: 'state', region: 'North-East',
-    capital: 'Dispur', stationName: 'Guwahati Jn', airportName: 'Lokpriya Gopinath Intl',
-    temperatureC: 27, climateLabel: 'Lush Monsoon Valley', snowFactor: 0, hasCoast: false,
-    skyHex: 0x9cc7db, fogHex: 0xcbdcd6, fogDensity: 0.00056, sunIntensity: 2.05,
-    groundHex: 0x4c8044, wallHex: 0xf1ebd8, roofHex: 0x6b4226, accentHex: 0x10b981, mapColor: '#34d399',
-    landmarkName: 'Brahmaputra River Gate', landmarkStyle: 'temple',
-    summary: 'Emerald valley of the Brahmaputra famed for rolling tea gardens, silk looms, and wildlife reserves.',
-    famousFood: 'Assam Laksa, Pitha & Masala Chai', fruits: ['Assam Lemons', 'Pineapples', 'Bananas', 'Jackfruit'],
-    shops: ['Muga Silk Loom', 'Fresh Tea Factory', 'Bamboo Craft Stall'],
-    peopleNames: ['Bhaskar', 'Priyanka', 'Dipankar', 'Bornali', 'Partha'],
-    coatPalette: [0x15803d, 0xdc2626, 0xeab308, 0x0f766e], language: 'Assamese, Bodo, Hindi',
-    districts: [
-      { name: 'Guwahati', places: ['Fancy Bazaar', 'Brahmaputra Wharf', 'Dispur'], style: 'Sloped Assam-type homes' },
-      { name: 'Jorhat', places: ['Tea Estates', 'Majuli Ferry', 'Gar Ali'], style: 'Timber veranda bungalows' },
-    ],
-  },
-  {
-    id: 'arunachal', name: 'Arunachal Pradesh', hindiName: 'अरुणाचल प्रदेश', kind: 'state', region: 'North-East',
-    capital: 'Itanagar', stationName: 'Naharlagun Jn', airportName: 'Donyi Polo Airport',
-    temperatureC: 15, climateLabel: 'Sunrise Mountain Mist', snowFactor: 0.3, hasCoast: false,
-    skyHex: 0xf5d6bc, fogHex: 0xd9e1e6, fogDensity: 0.00056, sunIntensity: 2.15,
-    groundHex: 0x528250, wallHex: 0xe6dac5, roofHex: 0x7c2d12, accentHex: 0xf97316, mapColor: '#fdba74',
-    landmarkName: 'Tawang Sunrise Monastery', landmarkStyle: 'pagoda',
-    summary: 'Land of the rising sun filled with orchid ridges, bamboo bridges, and golden monasteries.',
-    famousFood: 'Thukpa, Bamboo Shoot Curry', fruits: ['Oranges', 'Kiwis', 'Persimmons', 'Apples'],
-    shops: ['Tribal Handloom', 'Orchid Nursery', 'Mountain Cafe'],
-    peopleNames: ['Tamo', 'Yani', 'Nabam', 'Kime', 'Joram'],
-    coatPalette: [0xd97706, 0x991b1b, 0x15803d, 0x334155], language: 'Nyishi, Adi, Monpa, Hindi, English',
-    districts: [
-      { name: 'Itanagar', places: ['Ganga Lake', 'Ita Fort', 'Naharlagun'], style: 'Bamboo-gable hill buildings' },
-      { name: 'Tawang', places: ['Monastery Ridge', 'Sela Pass', 'Bumla Rd'], style: 'Stone alpine sanctuaries' },
-    ],
-  },
-  {
-    id: 'meghalaya', name: 'Meghalaya', hindiName: 'मेघालय', kind: 'state', region: 'North-East',
-    capital: 'Shillong', stationName: 'Shillong Ridge Hub', airportName: 'Umroi Airport',
-    temperatureC: 18, climateLabel: 'Cloudy Rain Hills', snowFactor: 0, hasCoast: false,
-    skyHex: 0x8ea9ba, fogHex: 0xbacbd4, fogDensity: 0.00072, sunIntensity: 1.75,
-    groundHex: 0x3f7546, wallHex: 0xede6dc, roofHex: 0x2c4c3b, accentHex: 0x14b8a6, mapColor: '#2dd4bf',
-    landmarkName: 'Living Root Falls Pavilion', landmarkStyle: 'temple',
-    summary: 'Abode of clouds offering misty pine hills, crystal waterfalls, music cafes, and limestone caves.',
-    famousFood: 'Jadoh, Dohneiiong & Hot Tea', fruits: ['Khasi Mandarins', 'Pineapples', 'Jackfruit', 'Plums'],
-    shops: ['Vinyl & Guitar Café', 'Bamboo Basket Mart', 'Wild Honey Shop'],
-    peopleNames: ['Banshan', 'Wanri', 'Pynsuk', 'Ibankhraw', 'Dapbiang'],
-    coatPalette: [0x0f766e, 0x334155, 0xd97706, 0x7c3aed], language: 'Khasi, Garo, English',
-    districts: [
-      { name: 'Shillong', places: ['Police Bazaar', 'Umiam Lake', 'Laitumkhrah'], style: 'Tin-roof pine cottages' },
-      { name: 'Cherrapunji', places: ['Sohra Falls', 'Mawsynram', 'Nohkalikai'], style: 'Rain-swept cliff lodges' },
-    ],
-  },
-  {
-    id: 'nagaland', name: 'Nagaland', hindiName: 'नागालैंड', kind: 'state', region: 'North-East',
-    capital: 'Kohima', stationName: 'Dimapur Jn', airportName: 'Dimapur Airport',
-    temperatureC: 20, climateLabel: 'Crisp Festival Hills', snowFactor: 0, hasCoast: false,
-    skyHex: 0xa2c8de, fogHex: 0xd0dce0, fogDensity: 0.00052, sunIntensity: 2.05,
-    groundHex: 0x568249, wallHex: 0xdfd3c0, roofHex: 0x7f1d1d, accentHex: 0xdc2626, mapColor: '#ef4444',
-    landmarkName: 'Hornbill Festival Pavilion', landmarkStyle: 'pagoda',
-    summary: 'Picturesque hill state celebrated for Hornbill heritage festivals, terraced valleys, and vibrant shawls.',
-    famousFood: 'Smoked Pork Curry & Bamboo Rice', fruits: ['Passion Fruit', 'Naga Oranges', 'Pineapples'],
-    shops: ['Naga Shawl Emporium', 'Wood Carving Studio', 'Coffee Roastery'],
-    peopleNames: ['Kevil', 'Alem', 'Imkong', 'Temsu', 'Khuvi'],
-    coatPalette: [0xdc2626, 0x111827, 0xd97706, 0x15803d], language: 'English, Nagamese, Ao',
-    districts: [
-      { name: 'Kohima', places: ['Kisama Village', 'Main Town', 'Dzukou Trail'], style: 'Carved timber peak halls' },
-      { name: 'Dimapur', places: ['Hong Kong Market', 'Kachari Ruins', 'Dhansiri'], style: 'Warm market arcades' },
-    ],
-  },
-  {
-    id: 'manipur', name: 'Manipur', hindiName: 'मणिपुर', kind: 'state', region: 'North-East',
-    capital: 'Imphal', stationName: 'Imphal Valley Jn', airportName: 'Bir Tikendrajit Intl',
-    temperatureC: 23, climateLabel: 'Floating Lake Breeze', snowFactor: 0, hasCoast: false,
-    skyHex: 0xa9d2e8, fogHex: 0xd4e2e0, fogDensity: 0.00048, sunIntensity: 2.15,
-    groundHex: 0x5c9154, wallHex: 0xf4eee2, roofHex: 0x0f766e, accentHex: 0x06b6d4, mapColor: '#38bdf8',
-    landmarkName: 'Loktak Floating Isles', landmarkStyle: 'pagoda',
-    summary: 'Jewel of India cradled in lush valleys around Loktak Lake’s floating green phumdis.',
-    famousFood: 'Eromba, Singju & Chakhao Kheer', fruits: ['Queen Pineapples', 'Black Rice Cakes', 'Plums'],
-    shops: ['Ima Keithel Market', 'Handloom Silk Store', 'Pottery Bazaar'],
-    peopleNames: ['Thoiba', 'Sanatombi', 'Biren', 'Linthoi', 'Premjit'],
-    coatPalette: [0x0284c7, 0xe11d48, 0x15803d, 0xd97706], language: 'Meitei, English',
-    districts: [
-      { name: 'Imphal', places: ['Ima Market', 'Kangla Gate', 'Paona Bazaar'], style: 'Graceful arched white halls' },
-      { name: 'Bishnupur', places: ['Loktak Lake', 'Moirang', 'Sendra'], style: 'Floating lake boardwalks' },
-    ],
-  },
-  {
-    id: 'mizoram', name: 'Mizoram', hindiName: 'मिज़ोरम', kind: 'state', region: 'North-East',
-    capital: 'Aizawl', stationName: 'Bairabi Rail Hub', airportName: 'Lengpui Airport',
-    temperatureC: 21, climateLabel: 'Cool Rolling Hills', snowFactor: 0, hasCoast: false,
-    skyHex: 0xa3cce3, fogHex: 0xd0e0de, fogDensity: 0.0005, sunIntensity: 2.05,
-    groundHex: 0x4d8252, wallHex: 0xeef2f6, roofHex: 0x2563eb, accentHex: 0x3b82f6, mapColor: '#60a5fa',
-    landmarkName: 'Aizawl Hilltop Observatory', landmarkStyle: 'tower',
-    summary: 'Clean hilltop cities cascading along green mountain ridges filled with song and bamboo crafts.',
-    famousFood: 'Bai, Misa Mach Poora & Tea', fruits: ['Mizo Oranges', 'Passion Fruit', 'Bananas'],
-    shops: ['Puan Loom Store', 'Hilltop Coffee House', 'Bamboo Craft Shop'],
-    peopleNames: ['Lalhmangaiha', 'Zodin', 'Rema', 'Mawii', 'Fela'],
-    coatPalette: [0x2563eb, 0x0f766e, 0xdc2626, 0xeab308], language: 'Mizo, English',
-    districts: [
-      { name: 'Aizawl', places: ['Bara Bazaar', 'Durtlang Hills', 'Chaltlang'], style: 'Tiered cliffside towers' },
-      { name: 'Lunglei', places: ['Zobawk', 'Serkawn', 'Bridge Point'], style: 'Misty valley cottages' },
-    ],
-  },
-  {
-    id: 'tripura', name: 'Tripura', hindiName: 'त्रिपुरा', kind: 'state', region: 'North-East',
-    capital: 'Agartala', stationName: 'Agartala Jn', airportName: 'Maharaja Bir Bikram Airport',
-    temperatureC: 29, climateLabel: 'Warm Tropical Plains', snowFactor: 0, hasCoast: false,
-    skyHex: 0xb2d6e8, fogHex: 0xdbe2d8, fogDensity: 0.00046, sunIntensity: 2.2,
-    groundHex: 0x62964a, wallHex: 0xfaf5ee, roofHex: 0xb45309, accentHex: 0xf59e0b, mapColor: '#fbbf24',
-    landmarkName: 'Neermahal Water Palace', landmarkStyle: 'palace',
-    summary: 'Lush royal kingdom of floating white palaces, bamboo art, and sunlit tea slopes.',
-    famousFood: 'Mui Borok, Wahan & Sweet Pitha', fruits: ['Queen Pineapples', 'Jackfruit', 'Oranges'],
-    shops: ['Cane & Bamboo Hub', 'Silk Handloom', 'Sweet Corner'],
-    peopleNames: ['Sujit', 'Rupa', 'Bikram', 'Mita', 'Subrata'],
-    coatPalette: [0xf59e0b, 0x0f766e, 0x991b1b, 0x2563eb], language: 'Bengali, Kokborok, Hindi',
-    districts: [
-      { name: 'Agartala', places: ['Ujjayanta Sq', 'Battala', 'Kunjaban'], style: 'White royal domed villas' },
-      { name: 'Gomati', places: ['Udaipur', 'Neermahal', 'Melaghar'], style: 'Lakeside palace porches' },
-    ],
-  },
-  {
     id: 'odisha', name: 'Odisha', hindiName: 'ओडिशा', kind: 'state', region: 'East',
     capital: 'Bhubaneswar', stationName: 'Bhubaneswar Jn', airportName: 'Biju Patnaik Intl Airport',
     temperatureC: 33, climateLabel: 'Coastal Bay Breeze', snowFactor: 0, hasCoast: true,
@@ -625,151 +473,10 @@ const RAW_STATES: RawStateEntry[] = [
       { name: 'South Goa', places: ['Palolem Bay', 'Colva Shore', 'Madgaon'], style: 'Palm-shaded beach shacks' },
     ],
   },
-  {
-    id: 'telangana', name: 'Telangana', hindiName: 'तेलंगाना', kind: 'state', region: 'South',
-    capital: 'Hyderabad', stationName: 'Secunderabad Jn', airportName: 'Rajiv Gandhi Intl Airport',
-    temperatureC: 36, climateLabel: 'Warm Deccan Sun', snowFactor: 0, hasCoast: false,
-    skyHex: 0xb5d6ea, fogHex: 0xe2dad0, fogDensity: 0.00043, sunIntensity: 2.45,
-    groundHex: 0xb09f6c, wallHex: 0xf4ead8, roofHex: 0x475569, accentHex: 0x8b5cf6, mapColor: '#a78bfa',
-    landmarkName: 'Four-Minaret Royal Arch', landmarkStyle: 'gate',
-    summary: 'Deccan tech & heritage hub blending pearl bazaars, grand minarets, and gleaming HITEC towers.',
-    famousFood: 'Hyderabadi Biryani & Irani Chai', fruits: ['Banganapalli Mangoes', 'Custard Apples', 'Guavas'],
-    shops: ['Pearl Bazaar', 'HITEC Gadget Store', 'Biryani Royal Hall'],
-    peopleNames: ['Srinivas', 'Harika', 'Pranav', 'Divya', 'Rakesh'],
-    coatPalette: [0x7c3aed, 0x0f766e, 0xd97706, 0x1e3a8a], language: 'Telugu, Urdu, Hindi, English',
-    districts: [
-      { name: 'Hyderabad', places: ['HITEC City', 'Banjara Hills', 'Old Bazaar'], style: 'Marble domes & glass towers' },
-      { name: 'Warangal', places: ['Thousand Pillar', 'Kakatiya Gate', 'Kazipet'], style: 'Carved granite gateways' },
-    ],
-  },
-  {
-    id: 'ap', name: 'Andhra Pradesh', hindiName: 'आंध्र प्रदेश', kind: 'state', region: 'South',
-    capital: 'Amaravati', stationName: 'Visakhapatnam Jn', airportName: 'Visakhapatnam Intl Airport',
-    temperatureC: 35, climateLabel: 'Warm Coastal Sun', snowFactor: 0, hasCoast: true,
-    skyHex: 0x9cd2f0, fogHex: 0xdce4e0, fogDensity: 0.00042, sunIntensity: 2.45,
-    groundHex: 0x94a85c, wallHex: 0xf4eee0, roofHex: 0x9a3412, accentHex: 0x0ea5e9, mapColor: '#38bdf8',
-    landmarkName: 'Vizag Submarine Bay Pier', landmarkStyle: 'lighthouse',
-    summary: 'Sunny coastal state of naval harbors, submarine museums, temple hills, and lush rice deltas.',
-    famousFood: 'Pulihora, Gongura & Pesarattu', fruits: ['Banganapalli Mangoes', 'Coconuts', 'Bananas', 'Cashews'],
-    shops: ['Kalamkari Art Store', 'Harbor Fish Market', 'Pearl Craft Shop'],
-    peopleNames: ['Venkat', 'Lakshmi', 'Karthik', 'Padma', 'Raju'],
-    coatPalette: [0x0284c7, 0xeab308, 0x15803d, 0xbe123c], language: 'Telugu, Hindi, English',
-    districts: [
-      { name: 'Visakhapatnam', places: ['RK Beach', 'Submarine Quay', 'Araku Hills'], style: 'Coastal terraced towers' },
-      { name: 'Vijayawada', places: ['Krishna Bank', 'MG Road', 'Amaravati'], style: 'Bright concrete river hubs' },
-      { name: 'Tirupati', places: ['Hill Gate', 'Renigunta', 'Temple Town'], style: 'Gopuram-inspired stonework' },
-    ],
-  },
-  {
-    id: 'karnataka', name: 'Karnataka', hindiName: 'कर्नाटक', kind: 'state', region: 'South',
-    capital: 'Bengaluru', stationName: 'KSR Bengaluru Jn', airportName: 'Kempegowda Intl Airport',
-    temperatureC: 26, climateLabel: 'Pleasant Garden City', snowFactor: 0, hasCoast: true,
-    skyHex: 0x9fd4f2, fogHex: 0xd5e4df, fogDensity: 0.0004, sunIntensity: 2.25,
-    groundHex: 0x629656, wallHex: 0xf2ebe0, roofHex: 0x8b3a2e, accentHex: 0x10b981, mapColor: '#34d399',
-    landmarkName: 'Vidhana Stone Dome & Tech Park', landmarkStyle: 'dome',
-    summary: 'Garden tech capital uniting lush parks, craft breweries, royal Mysuru palaces, and coffee hills.',
-    famousFood: 'Masala Dosa, Bisi Bele Bath & Filter Coffee', fruits: ['Coorg Oranges', 'Coconuts', 'Mangoes', 'Jackfruit'],
-    shops: ['Silk Saree Palace', 'Tech Startup Hub', 'Filter Coffee Roaster'],
-    peopleNames: ['Karthik', 'Ananya', 'Rohan', 'Shruti', 'Manjunath'],
-    coatPalette: [0x10b981, 0x1e3a8a, 0xd97706, 0xe11d48], language: 'Kannada, English, Hindi',
-    districts: [
-      { name: 'Bengaluru', places: ['MG Road', 'Indiranagar', 'Electronic City'], style: 'Tree-lined glass & pubs' },
-      { name: 'Mysuru', places: ['Royal Palace Rd', 'Chamundi', 'Brindavan'], style: 'Ivory domes & gardens' },
-      { name: 'Mangaluru', places: ['Panambur Beach', 'Coastal Pier', 'Hampankatta'], style: 'Tiled coastal roofs' },
-    ],
-  },
-  {
-    id: 'kerala', name: 'Kerala', hindiName: 'केरल', kind: 'state', region: 'South',
-    capital: 'Thiruvananthapuram', stationName: 'Ernakulam Kochi Jn', airportName: 'Cochin Intl Airport',
-    temperatureC: 30, climateLabel: 'Lush Backwater Breeze', snowFactor: 0, hasCoast: true,
-    skyHex: 0x8ccbe8, fogHex: 0xcbe0da, fogDensity: 0.00048, sunIntensity: 2.2,
-    groundHex: 0x3f8246, wallHex: 0xf7f2e8, roofHex: 0x8b3222, accentHex: 0x22c55e, mapColor: '#4ade80',
-    landmarkName: 'Backwater Houseboat Harbor', landmarkStyle: 'lighthouse',
-    summary: 'God’s Own Country draped in coconut palms, emerald lagoons, spice markets, and serene houseboats.',
-    famousFood: 'Appam, Puttu & Kerala Sadya', fruits: ['Coconuts', 'Nendran Bananas', 'Jackfruit', 'Mangoes'],
-    shops: ['Ayurveda Spice Store', 'Coir & Craft Market', 'Harbor Boat Tours'],
-    peopleNames: ['Arjun', 'Meera', 'Akhil', 'Devika', 'Nithin'],
-    coatPalette: [0x15803d, 0xf8fafc, 0xd97706, 0x0284c7], language: 'Malayalam, English, Hindi',
-    districts: [
-      { name: 'Kochi', places: ['Fort Kochi', 'Marine Drive', 'Ernakulam'], style: 'Tiled tropical coastal homes' },
-      { name: 'Alappuzha', places: ['Backwaters', 'Beach Pier', 'Kuttanad'], style: 'Floating lagoon boats' },
-      { name: 'Munnar', places: ['Tea Hills', 'Top Station', 'Eravikulam'], style: 'Mist hillside bungalows' },
-    ],
-  },
-  {
-    id: 'tn', name: 'Tamil Nadu', hindiName: 'तमिलनाडु', kind: 'state', region: 'South',
-    capital: 'Chennai', stationName: 'Chennai Central Jn', airportName: 'Chennai Intl Airport',
-    temperatureC: 35, climateLabel: 'Warm Bay Coast', snowFactor: 0, hasCoast: true,
-    skyHex: 0x97d0f0, fogHex: 0xd9e2e0, fogDensity: 0.00042, sunIntensity: 2.45,
-    groundHex: 0xb8a368, wallHex: 0xf5efe6, roofHex: 0x9a3412, accentHex: 0xf43f5e, mapColor: '#fb7185',
-    landmarkName: 'Dravidian Gopuram & Marina', landmarkStyle: 'temple',
-    summary: 'Historic coastal powerhouse of towering painted temple spires, Marina Beach, silk weavers, and music.',
-    famousFood: 'Idli Sambar, Chettinad Curry & Filter Coffee', fruits: ['Mangoes', 'Coconuts', 'Bananas', 'Guavas'],
-    shops: ['Kanchipuram Silk Hall', 'Carnatic Music Store', 'Marina Snack Stall'],
-    peopleNames: ['Surya', 'Keerthi', 'Vignesh', 'Priya', 'Karthik'],
-    coatPalette: [0xe11d48, 0xeab308, 0x0f766e, 0x2563eb], language: 'Tamil, English',
-    districts: [
-      { name: 'Chennai', places: ['Marina Beach', 'T. Nagar', 'Adyar'], style: 'Dravidian domes & tech hubs' },
-      { name: 'Madurai', places: ['Meenakshi Lane', 'West Masi', 'Teppakulam'], style: 'Colorful stepped towers' },
-      { name: 'Coimbatore', places: ['RS Puram', 'Gandhipuram', 'Ooty Rd'], style: 'Textiles & foothill estates' },
-    ],
-  },
-  {
-    id: 'puducherry', name: 'Puducherry', hindiName: 'पुडुचेरी', kind: 'ut', region: 'South',
-    capital: 'Puducherry', stationName: 'Puducherry Jn', airportName: 'Puducherry Airport',
-    temperatureC: 32, climateLabel: 'Breezy French Coast', snowFactor: 0, hasCoast: true,
-    skyHex: 0x8fd0f2, fogHex: 0xd6e6ec, fogDensity: 0.0004, sunIntensity: 2.38,
-    groundHex: 0xd6c28e, wallHex: 0xfef08a, roofHex: 0x0284c7, accentHex: 0x06b6d4, mapColor: '#67e8f9',
-    landmarkName: 'White Town Promenade Lighthouse', landmarkStyle: 'lighthouse',
-    summary: 'Charming seaside union territory with mustard-yellow French villas, bike boulevards, and bakeries.',
-    famousFood: 'Croissants, Coastal Curry & Filter Coffee', fruits: ['Coconuts', 'Mangoes', 'Sapota'],
-    shops: ['French Bakery Café', 'Bougainvillea Boutique', 'Cycle Rental Shop'],
-    peopleNames: ['Sathish', 'Claire', 'Aravind', 'Kavya', 'Jean'],
-    coatPalette: [0xeab308, 0x0284c7, 0xbe123c, 0x15803d], language: 'Tamil, French, English',
-    districts: [
-      { name: 'White Town', places: ['Rock Beach', 'Rue Romain', 'Promenade'], style: 'Mustard colonial villas' },
-      { name: 'Auroville', places: ['Matri Lane', 'Beach Rd', 'Craft Zone'], style: 'Eco terracotta domes' },
-    ],
-  },
-  {
-    id: 'lakshadweep', name: 'Lakshadweep', hindiName: 'लक्षद्वीप', kind: 'ut', region: 'Islands',
-    capital: 'Kavaratti', stationName: 'Kavaratti Ferry Jetty', airportName: 'Agatti Island Airport',
-    temperatureC: 29, climateLabel: 'Turquoise Coral Breeze', snowFactor: 0, hasCoast: true, isIsland: true,
-    skyHex: 0x5cc3f2, fogHex: 0xc2ebfa, fogDensity: 0.00032, sunIntensity: 2.45,
-    groundHex: 0xf5deb3, wallHex: 0xf8fafc, roofHex: 0x0284c7, accentHex: 0x06b6d4, mapColor: '#22d3ee',
-    landmarkName: 'Kavaratti Coral Lagoon & Reef', landmarkStyle: 'lighthouse',
-    summary: 'Pristine Arabian Sea coral islands surrounded by crystal lagoons, dolphins, manta rays, and dive boats.',
-    famousFood: 'Tuna Curry, Coconut Rice & Bonda', fruits: ['Fresh Coconuts', 'Breadfruit', 'Bananas'],
-    shops: ['Scuba & Kayak Dock', 'Coral Souvenir Hut', 'Coconut Juice Bar'],
-    peopleNames: ['Riyas', 'Amina', 'Faisal', 'Noor', 'Hameed'],
-    coatPalette: [0x06b6d4, 0xf8fafc, 0x0f766e, 0xf59e0b], language: 'Malayalam, Jeseri, Mahl',
-    districts: [
-      { name: 'Kavaratti', places: ['Lagoon Beach', 'Marine Aquarium', 'Jetty Pier'], style: 'White coral island huts' },
-      { name: 'Agatti', places: ['Runway Reef', 'Sunset Spit', 'Dive Bay'], style: 'Palm thatched villas' },
-    ],
-  },
-  {
-    id: 'andaman', name: 'Andaman & Nicobar', hindiName: 'अंडमान और निकोबार', kind: 'ut', region: 'Islands',
-    capital: 'Sri Vijaya Puram', stationName: 'Port Blair Jetty', airportName: 'Veer Savarkar Intl Airport',
-    temperatureC: 30, climateLabel: 'Emerald Island Tropics', snowFactor: 0, hasCoast: true, isIsland: true,
-    skyHex: 0x62c5f0, fogHex: 0xc8eaf2, fogDensity: 0.00036, sunIntensity: 2.4,
-    groundHex: 0x548f50, wallHex: 0xf4eee0, roofHex: 0x0f766e, accentHex: 0x10b981, mapColor: '#34d399',
-    landmarkName: 'Ross Island Naval Beacon', landmarkStyle: 'lighthouse',
-    summary: 'Tropical archipelago where naval ships, submarines, sea turtles, and whales glide past coral bays.',
-    famousFood: 'Grilled Snapper & Coconut Prawn Curry', fruits: ['Coconuts', 'Mangoes', 'Pineapples', 'Papayas'],
-    shops: ['Pearl & Shell Market', 'Submarine Tour Desk', 'Tropical Fruit Shack'],
-    peopleNames: ['Raju', 'Ankita', 'Suman', 'Deepa', 'Vikash'],
-    coatPalette: [0x0f766e, 0x0284c7, 0xeab308, 0xf43f5e], language: 'Hindi, Bengali, Tamil, Nicobarese, English',
-    districts: [
-      { name: 'Port Blair', places: ['Aberdeen Bazaar', 'Marina Park', 'Cellular Pier'], style: 'Coastal naval quarters' },
-      { name: 'Swaraj Dweep', places: ['Radhanagar Beach', 'Elephant Reef', 'Jetty'], style: 'Emerald jungle cottages' },
-    ],
-  },
 ];
 
 const METRO_STATE_IDS = new Set<StateId>([
-  'delhi', 'wb', 'maharashtra', 'karnataka', 'telangana', 'tn',
-  'kerala', 'gujarat', 'rajasthan', 'up', 'haryana', 'mp', 'bihar',
+  'delhi', 'wb', 'maharashtra', 'gujarat', 'rajasthan', 'up', 'haryana', 'mp', 'bihar',
 ]);
 
 export const INDIAN_STATES: IndianStateDef[] = RAW_STATES.map((raw, idx) => {
@@ -899,7 +606,7 @@ export function computeRouteComparison(currentX: number, targetState: IndianStat
         durationMin: trainMin,
         fareRs: 220 + Math.round(distanceKm * 0.4),
         fastest: false,
-        note: 'Scenic railway linking all 36 states & UTs',
+        note: 'Scenic railway linking all 20 states & UTs',
       },
       {
         mode: 'sawari',

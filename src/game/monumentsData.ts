@@ -156,70 +156,6 @@ const SIGNATURE_MONUMENTS: Record<StateId, RawMonumentSeed[]> = {
     { name: 'Hazarduari Palace', city: 'Murshidabad', style: 'palace', primaryHex: 0xf8fafc, accentHex: 0x991b1b, scale: 1.25 },
     { name: 'Darjeeling Peace Pagoda', city: 'Darjeeling', style: 'stupa', primaryHex: 0xf8fafc, accentHex: 0xfacc15, scale: 1.2 },
   ],
-  sikkim: [
-    { name: 'Rumtek Monastery', city: 'Gangtok', style: 'monastery', primaryHex: 0xdc2626, accentHex: 0xfacc15, scale: 1.35 },
-    { name: 'Enchey Monastery', city: 'Gangtok', style: 'pagoda', primaryHex: 0xf8fafc, accentHex: 0xb91c1c, scale: 1.2 },
-    { name: 'Do Drul Chorten', city: 'Gangtok', style: 'stupa', primaryHex: 0xf8fafc, accentHex: 0xfacc15, scale: 1.25 },
-    { name: 'Buddha Park Statue', city: 'Ravangla', style: 'statue_unity', primaryHex: 0xfacc15, accentHex: 0x16a34a, scale: 1.35 },
-    { name: 'Pemayangtse Monastery', city: 'Pelling', style: 'monastery', primaryHex: 0xfef3c7, accentHex: 0xdc2626, scale: 1.2 },
-    { name: 'Tashiding Chorten', city: 'West Sikkim', style: 'stupa', primaryHex: 0xf1f5f9, accentHex: 0xd97706, scale: 1.1 },
-  ],
-  assam: [
-    { name: 'Kamakhya Temple', city: 'Guwahati', style: 'shrine', primaryHex: 0xf97316, accentHex: 0xf8fafc, scale: 1.35 },
-    { name: 'Rang Ghar Amphitheatre', city: 'Sivasagar', style: 'palace', primaryHex: 0xb91c1c, accentHex: 0xfde68a, scale: 1.25 },
-    { name: 'Talatal Ghar Fort', city: 'Sivasagar', style: 'fort', primaryHex: 0xc2410c, accentHex: 0x16a34a, scale: 1.2 },
-    { name: 'Umananda Temple', city: 'Guwahati', style: 'pagoda', primaryHex: 0xfef3c7, accentHex: 0xdc2626, scale: 1.15 },
-    { name: 'Siva Dol Spire', city: 'Sivasagar', style: 'gopuram', primaryHex: 0xfde68a, accentHex: 0xf97316, scale: 1.3 },
-    { name: 'Saraighat Bridge', city: 'Guwahati', style: 'howrah_bridge', primaryHex: 0x475569, accentHex: 0x10b981, scale: 1.25 },
-  ],
-  arunachal: [
-    { name: 'Tawang Monastery', city: 'Tawang', style: 'monastery', primaryHex: 0xf8fafc, accentHex: 0xdc2626, scale: 1.45 },
-    { name: 'Sela Pass Gate', city: 'Tawang', style: 'india_gate', primaryHex: 0xfacc15, accentHex: 0xb91c1c, scale: 1.25 },
-    { name: 'Golden Pagoda', city: 'Namsai', style: 'pagoda', primaryHex: 0xfacc15, accentHex: 0x16a34a, scale: 1.35 },
-    { name: 'Ita Fort', city: 'Itanagar', style: 'fort', primaryHex: 0x9a3412, accentHex: 0xfde68a, scale: 1.2 },
-    { name: 'Bomdila Monastery', city: 'West Kameng', style: 'monastery', primaryHex: 0xfef3c7, accentHex: 0x991b1b, scale: 1.15 },
-    { name: 'Giant Buddha Tawang', city: 'Tawang', style: 'statue_unity', primaryHex: 0xf59e0b, accentHex: 0xf8fafc, scale: 1.2 },
-  ],
-  meghalaya: [
-    { name: 'Cathedral of Mary Help', city: 'Shillong', style: 'church', primaryHex: 0x38bdf8, accentHex: 0xf8fafc, scale: 1.3 },
-    { name: 'Umiam Bridge', city: 'Shillong', style: 'howrah_bridge', primaryHex: 0x64748b, accentHex: 0x0ea5e9, scale: 1.2 },
-    { name: 'Living Root Pavilion', city: 'Cherrapunji', style: 'stepwell', primaryHex: 0x16a34a, accentHex: 0x78350f, scale: 1.15 },
-    { name: 'Nartiang Monoliths', city: 'Jaintia Hills', style: 'qutub_minar', primaryHex: 0x78716c, accentHex: 0x15803d, scale: 1.15 },
-    { name: 'All Saints Church', city: 'Shillong', style: 'church', primaryHex: 0xfef3c7, accentHex: 0x78350f, scale: 1.15 },
-    { name: 'Don Bosco Tower', city: 'Shillong', style: 'memorial', primaryHex: 0xe2e8f0, accentHex: 0x0284c7, scale: 1.2 },
-  ],
-  nagaland: [
-    { name: 'Kisama Heritage Gate', city: 'Kohima', style: 'india_gate', primaryHex: 0x78350f, accentHex: 0xdc2626, scale: 1.3 },
-    { name: 'Kohima Cathedral', city: 'Kohima', style: 'church', primaryHex: 0xb91c1c, accentHex: 0xf8fafc, scale: 1.3 },
-    { name: 'War Cemetery Memorial', city: 'Kohima', style: 'memorial', primaryHex: 0xd6d3d1, accentHex: 0x16a34a, scale: 1.2 },
-    { name: 'Kachari Ruins Pillars', city: 'Dimapur', style: 'qutub_minar', primaryHex: 0xa8a29e, accentHex: 0x78350f, scale: 1.15 },
-    { name: 'Naga Morung Hall', city: 'Mokokchung', style: 'pagoda', primaryHex: 0x92400e, accentHex: 0xfacc15, scale: 1.15 },
-    { name: 'Khonoma Fort Tower', city: 'Kohima', style: 'fort', primaryHex: 0x64748b, accentHex: 0x15803d, scale: 1.1 },
-  ],
-  manipur: [
-    { name: 'Kangla Fort Gate', city: 'Imphal', style: 'india_gate', primaryHex: 0xf8fafc, accentHex: 0xdc2626, scale: 1.35 },
-    { name: 'Govindajee Temple', city: 'Imphal', style: 'golden_temple', primaryHex: 0xfacc15, accentHex: 0xf8fafc, scale: 1.25 },
-    { name: 'INA War Memorial', city: 'Moirang', style: 'statue_unity', primaryHex: 0x92400e, accentHex: 0xf97316, scale: 1.2 },
-    { name: 'Loktak Pavilion', city: 'Bishnupur', style: 'pagoda', primaryHex: 0x10b981, accentHex: 0xf8fafc, scale: 1.2 },
-    { name: 'Vishnu Temple', city: 'Bishnupur', style: 'gopuram', primaryHex: 0xb91c1c, accentHex: 0xfde68a, scale: 1.1 },
-    { name: 'Shaheed Minar', city: 'Imphal', style: 'qutub_minar', primaryHex: 0xf8fafc, accentHex: 0xdc2626, scale: 1.15 },
-  ],
-  mizoram: [
-    { name: 'Solomon Temple', city: 'Aizawl', style: 'palace', primaryHex: 0xf8fafc, accentHex: 0x38bdf8, scale: 1.35 },
-    { name: 'Reiek Heritage Tower', city: 'Mamit', style: 'lighthouse', primaryHex: 0xe2e8f0, accentHex: 0x16a34a, scale: 1.15 },
-    { name: 'KV Paradise Palace', city: 'Aizawl', style: 'taj_mahal', primaryHex: 0xf8fafc, accentHex: 0xf59e0b, scale: 1.2 },
-    { name: 'Falkawn Village Hall', city: 'Aizawl', style: 'pagoda', primaryHex: 0x78350f, accentHex: 0x10b981, scale: 1.1 },
-    { name: 'Mission Veng Church', city: 'Aizawl', style: 'church', primaryHex: 0xf8fafc, accentHex: 0x0284c7, scale: 1.2 },
-    { name: 'Baktawng Pavilion', city: 'Serchhip', style: 'monastery', primaryHex: 0xfef3c7, accentHex: 0x0d9488, scale: 1.15 },
-  ],
-  tripura: [
-    { name: 'Ujjayanta Palace', city: 'Agartala', style: 'taj_mahal', primaryHex: 0xf8fafc, accentHex: 0xf97316, scale: 1.4 },
-    { name: 'Neermahal Water Palace', city: 'Melaghar', style: 'palace', primaryHex: 0xf8fafc, accentHex: 0xb91c1c, scale: 1.3 },
-    { name: 'Tripura Sundari Temple', city: 'Udaipur', style: 'gopuram', primaryHex: 0xf97316, accentHex: 0xfef3c7, scale: 1.25 },
-    { name: 'Unakoti Rock Reliefs', city: 'Kailashahar', style: 'statue_unity', primaryHex: 0xa8a29e, accentHex: 0x16a34a, scale: 1.2 },
-    { name: 'Jagannath Bari', city: 'Agartala', style: 'shrine', primaryHex: 0xf8fafc, accentHex: 0xf97316, scale: 1.2 },
-    { name: 'Chaturdasha Temple', city: 'Old Agartala', style: 'pagoda', primaryHex: 0xfef3c7, accentHex: 0xdc2626, scale: 1.15 },
-  ],
   odisha: [
     { name: 'Konark Sun Temple', city: 'Konark', style: 'sun_temple', primaryHex: 0xb45309, accentHex: 0xfde68a, scale: 1.45 },
     { name: 'Jagannath Temple', city: 'Puri', style: 'gopuram', primaryHex: 0xf8fafc, accentHex: 0xf97316, scale: 1.4 },
@@ -276,70 +212,6 @@ const SIGNATURE_MONUMENTS: Record<StateId, RawMonumentSeed[]> = {
     { name: 'Mangeshi Temple', city: 'Ponda', style: 'pagoda', primaryHex: 0xf8fafc, accentHex: 0xf59e0b, scale: 1.2 },
     { name: 'Reis Magos Fort', city: 'Verem', style: 'red_fort', primaryHex: 0xc2410c, accentHex: 0xf8fafc, scale: 1.15 },
   ],
-  telangana: [
-    { name: 'Charminar', city: 'Hyderabad', style: 'charminar', primaryHex: 0xfef3c7, accentHex: 0x92400e, scale: 1.5 },
-    { name: 'Golconda Fort', city: 'Hyderabad', style: 'fort', primaryHex: 0xa8a29e, accentHex: 0xd97706, scale: 1.35 },
-    { name: 'Birla Mandir', city: 'Hyderabad', style: 'gopuram', primaryHex: 0xf8fafc, accentHex: 0xfacc15, scale: 1.3 },
-    { name: 'Thousand Pillar Temple', city: 'Warangal', style: 'sun_temple', primaryHex: 0x78716c, accentHex: 0xf59e0b, scale: 1.2 },
-    { name: 'Chowmahalla Palace', city: 'Hyderabad', style: 'palace', primaryHex: 0xfef08a, accentHex: 0x78350f, scale: 1.25 },
-    { name: 'Buddha Statue Hussain Sagar', city: 'Hyderabad', style: 'statue_unity', primaryHex: 0xe2e8f0, accentHex: 0x0284c7, scale: 1.3 },
-  ],
-  ap: [
-    { name: 'Tirupati Venkateswara Temple', city: 'Tirupati', style: 'golden_temple', primaryHex: 0xfacc15, accentHex: 0xf8fafc, scale: 1.45 },
-    { name: 'Lepakshi Nandi & Shrine', city: 'Anantapur', style: 'gopuram', primaryHex: 0xd6a76c, accentHex: 0xd97706, scale: 1.25 },
-    { name: 'Amaravati Stupa', city: 'Guntur', style: 'stupa', primaryHex: 0xf8fafc, accentHex: 0xfacc15, scale: 1.3 },
-    { name: 'Kondapalli Fort', city: 'Vijayawada', style: 'fort', primaryHex: 0xa8a29e, accentHex: 0x16a34a, scale: 1.2 },
-    { name: 'Simhachalam Temple', city: 'Visakhapatnam', style: 'gopuram', primaryHex: 0xfef3c7, accentHex: 0xb91c1c, scale: 1.25 },
-    { name: 'Dolphins Nose Lighthouse', city: 'Visakhapatnam', style: 'lighthouse', primaryHex: 0xf8fafc, accentHex: 0x0284c7, scale: 1.2 },
-  ],
-  karnataka: [
-    { name: 'Mysuru Palace', city: 'Mysuru', style: 'palace', primaryHex: 0xfde68a, accentHex: 0xb91c1c, scale: 1.45 },
-    { name: 'Hampi Stone Chariot', city: 'Ballari', style: 'sun_temple', primaryHex: 0xb45309, accentHex: 0x78350f, scale: 1.35 },
-    { name: 'Gol Gumbaz', city: 'Vijayapura', style: 'shrine', primaryHex: 0xa8a29e, accentHex: 0xf8fafc, scale: 1.4 },
-    { name: 'Vidhana Soudha', city: 'Bengaluru', style: 'palace', primaryHex: 0xf1f5f9, accentHex: 0xd97706, scale: 1.35 },
-    { name: 'Gommateshwara Statue', city: 'Shravanabelagola', style: 'statue_unity', primaryHex: 0xd6d3d1, accentHex: 0x78350f, scale: 1.35 },
-    { name: 'Murudeshwar Gopuram', city: 'Uttara Kannada', style: 'gopuram', primaryHex: 0xfef3c7, accentHex: 0x0284c7, scale: 1.3 },
-  ],
-  kerala: [
-    { name: 'Padmanabhaswamy Temple', city: 'Thiruvananthapuram', style: 'gopuram', primaryHex: 0xfacc15, accentHex: 0x92400e, scale: 1.45 },
-    { name: 'Bekal Fort', city: 'Kasaragod', style: 'fort', primaryHex: 0x9a3412, accentHex: 0x0284c7, scale: 1.3 },
-    { name: 'Mattancherry Palace', city: 'Kochi', style: 'palace', primaryHex: 0xf8fafc, accentHex: 0xb45309, scale: 1.2 },
-    { name: 'Alleppey Lighthouse', city: 'Alappuzha', style: 'lighthouse', primaryHex: 0xf8fafc, accentHex: 0xdc2626, scale: 1.25 },
-    { name: 'St. Francis Church', city: 'Fort Kochi', style: 'church', primaryHex: 0xf8fafc, accentHex: 0x0284c7, scale: 1.2 },
-    { name: 'Vadakkunnathan Temple', city: 'Thrissur', style: 'pagoda', primaryHex: 0xfef3c7, accentHex: 0x78350f, scale: 1.25 },
-  ],
-  tn: [
-    { name: 'Meenakshi Amman Temple', city: 'Madurai', style: 'gopuram', primaryHex: 0xec4899, accentHex: 0xfacc15, scale: 1.5 },
-    { name: 'Brihadeeswarar Temple', city: 'Thanjavur', style: 'gopuram', primaryHex: 0xd97706, accentHex: 0x78350f, scale: 1.45 },
-    { name: 'Shore Temple', city: 'Mahabalipuram', style: 'sun_temple', primaryHex: 0xd6d3d1, accentHex: 0x0284c7, scale: 1.3 },
-    { name: 'Vivekananda Rock Memorial', city: 'Kanniyakumari', style: 'memorial', primaryHex: 0xc2410c, accentHex: 0x0284c7, scale: 1.35 },
-    { name: 'Thiruvalluvar Statue', city: 'Kanniyakumari', style: 'statue_unity', primaryHex: 0xa8a29e, accentHex: 0x0ea5e9, scale: 1.4 },
-    { name: 'Pamban Bridge', city: 'Rameswaram', style: 'howrah_bridge', primaryHex: 0x64748b, accentHex: 0x0284c7, scale: 1.3 },
-  ],
-  puducherry: [
-    { name: 'Matrimandir Auroville', city: 'Auroville', style: 'lotus_temple', primaryHex: 0xfacc15, accentHex: 0xf8fafc, scale: 1.4 },
-    { name: 'Sacred Heart Basilica', city: 'Puducherry', style: 'church', primaryHex: 0xf8fafc, accentHex: 0xb91c1c, scale: 1.35 },
-    { name: 'French War Memorial', city: 'Promenade', style: 'memorial', primaryHex: 0xf8fafc, accentHex: 0x0284c7, scale: 1.2 },
-    { name: 'Puducherry Lighthouse', city: 'Rock Beach', style: 'lighthouse', primaryHex: 0xf8fafc, accentHex: 0xdc2626, scale: 1.25 },
-    { name: 'Arikamedu Arch', city: 'Puducherry', style: 'gateway_india', primaryHex: 0xd97706, accentHex: 0xfef3c7, scale: 1.15 },
-    { name: 'Manakula Vinayagar', city: 'White Town', style: 'golden_temple', primaryHex: 0xfacc15, accentHex: 0xdc2626, scale: 1.2 },
-  ],
-  lakshadweep: [
-    { name: 'Minicoy Lighthouse', city: 'Minicoy', style: 'lighthouse', primaryHex: 0xf8fafc, accentHex: 0xdc2626, scale: 1.45 },
-    { name: 'Ujra Mosque', city: 'Kavaratti', style: 'shrine', primaryHex: 0xf8fafc, accentHex: 0x0ea5e9, scale: 1.25 },
-    { name: 'Kavaratti Coral Arch', city: 'Kavaratti', style: 'gateway_india', primaryHex: 0xf8fafc, accentHex: 0x06b6d4, scale: 1.2 },
-    { name: 'Agatti Lagoon Pier', city: 'Agatti', style: 'howrah_bridge', primaryHex: 0x38bdf8, accentHex: 0xf8fafc, scale: 1.2 },
-    { name: 'Kalpeni Beacon Tower', city: 'Kalpeni', style: 'lighthouse', primaryHex: 0xfef3c7, accentHex: 0x0284c7, scale: 1.15 },
-    { name: 'Andrott Coral Shrine', city: 'Andrott', style: 'stupa', primaryHex: 0xf8fafc, accentHex: 0x14b8a6, scale: 1.15 },
-  ],
-  andaman: [
-    { name: 'Cellular Jail National Memorial', city: 'Port Blair', style: 'fort', primaryHex: 0xb91c1c, accentHex: 0xf8fafc, scale: 1.45 },
-    { name: 'Ross Island Church Ruins', city: 'South Andaman', style: 'church', primaryHex: 0xa8a29e, accentHex: 0x16a34a, scale: 1.25 },
-    { name: 'Chatham Saw Mill Bridge', city: 'Port Blair', style: 'howrah_bridge', primaryHex: 0x78716c, accentHex: 0x0284c7, scale: 1.25 },
-    { name: 'Indira Point Lighthouse', city: 'Great Nicobar', style: 'lighthouse', primaryHex: 0xf8fafc, accentHex: 0xdc2626, scale: 1.4 },
-    { name: 'Viper Island Gallows Tower', city: 'Port Blair', style: 'memorial', primaryHex: 0x9a3412, accentHex: 0xfde68a, scale: 1.15 },
-    { name: 'Havelock Island Arch', city: 'Swaraj Dweep', style: 'gateway_india', primaryHex: 0xf8fafc, accentHex: 0x06b6d4, scale: 1.2 },
-  ],
 };
 
 const HERITAGE_SUFFIXES: Array<{ suffix: string; style: MonumentStyle }> = [
@@ -359,7 +231,7 @@ const cachedByState = new Map<StateId, MonumentDef[]>();
 
 /**
  * Generates 35+ named, real-world-inspired monuments per state/UT:
- * 36 States & UTs × 35 = 1,260+ unique monuments across the India map!
+ * 20 States & UTs × 35 = 700+ unique monuments across the India map!
  */
 export function getMonumentsForState(stateId: StateId): MonumentDef[] {
   const existing = cachedByState.get(stateId);

@@ -30,8 +30,6 @@ export function getRegionalHouseArchetype(state: IndianStateDef): RegionalHouseA
     case 'ladakh':
     case 'hp':
     case 'uttarakhand':
-    case 'sikkim':
-    case 'arunachal':
       return 'himalayan_chalet';
     case 'rajasthan':
     case 'gujarat':
@@ -45,14 +43,6 @@ export function getRegionalHouseArchetype(state: IndianStateDef): RegionalHouseA
     case 'up':
     case 'bihar':
       return 'punjab_bungalow';
-    case 'assam':
-    case 'meghalaya':
-    case 'nagaland':
-    case 'manipur':
-    case 'mizoram':
-    case 'tripura':
-      return 'northeast_stilt';
-    case 'telangana':
     case 'jharkhand':
     case 'chhattisgarh':
     case 'wb':
@@ -69,8 +59,6 @@ export function getCulturalDressStyle(state: IndianStateDef): CulturalDressStyle
     case 'ladakh':
     case 'hp':
     case 'uttarakhand':
-    case 'sikkim':
-    case 'arunachal':
       return 'himalayan_goncha';
     case 'punjab':
     case 'haryana':
@@ -80,23 +68,9 @@ export function getCulturalDressStyle(state: IndianStateDef): CulturalDressStyle
     case 'mp':
     case 'daman_diu':
       return 'rajasthan_pagri';
-    case 'kerala':
-    case 'tn':
-    case 'ap':
-    case 'karnataka':
     case 'goa':
-    case 'puducherry':
-    case 'lakshadweep':
-    case 'andaman':
     case 'odisha':
       return 'mundu_saree';
-    case 'assam':
-    case 'meghalaya':
-    case 'nagaland':
-    case 'manipur':
-    case 'mizoram':
-    case 'tripura':
-      return 'northeast_shawl';
     default:
       return 'urban_ethnic';
   }
@@ -108,32 +82,16 @@ export function getBuildingRoofStyle(state: IndianStateDef): BuildingRoofStyle {
     case 'gujarat':
     case 'up':
     case 'delhi':
-    case 'telangana':
     case 'mp':
       return 'chhatri_dome';
     case 'ladakh':
-    case 'sikkim':
-    case 'arunachal':
-    case 'assam':
-    case 'nagaland':
-    case 'manipur':
-    case 'mizoram':
-    case 'meghalaya':
-    case 'tripura':
       return 'pagoda_ridge';
     case 'jk':
     case 'hp':
     case 'uttarakhand':
-    case 'kerala':
     case 'goa':
-    case 'tn':
-    case 'karnataka':
-    case 'ap':
     case 'odisha':
-    case 'puducherry':
     case 'daman_diu':
-    case 'lakshadweep':
-    case 'andaman':
       return 'sloped_tile';
     default:
       return 'glass_crown';
