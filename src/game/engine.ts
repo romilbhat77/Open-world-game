@@ -761,7 +761,10 @@ export class SnowplowGameEngine {
   private sprayParticles: Particle[] = [];
   private sprayCursor = 0;
 
-  private smokeMesh: THREE.InstancedMesh;
+  private smokeGroup = new THREE.Group();
+  private smokeSprites: THREE.Sprite[] = [];
+  private smokeMats: THREE.SpriteMaterial[] = [];
+  private smokeTex!: THREE.CanvasTexture;
   private smokeParticles: Particle[] = [];
   private smokeCursor = 0;
   private smokeSpawnTimer = 0;
@@ -1035,7 +1038,7 @@ export class SnowplowGameEngine {
     this.scene.add(this.hemiLight);
 
     const shadowsOn = !this.isSoftwareGl && initialQuality.shadowsEnabled;
-    const useCsm = shadowsOn && !this.isWebGpu && (initialQuality.id === 'high' || initialQuality.id === 'ultra');
+    const useCsm = shadowsOn && !this.isWebGpu && initialQuality.id === 'ultra';
     if (useCsm) {
       this.csm = new CSM({
         maxFar: Math.min(180, initialQuality.shadowFrustumHalf * 2.1),
@@ -1157,44 +1160,40 @@ export class SnowplowGameEngine {
     if (this.sprayMesh.instanceColor) this.sprayMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.sprayMesh);
 
-    // Pooled soft billboarded smoke sprites (radial alpha gradient, zero boxy icosahedrons)
+    // Pooled flat 2D THREE.Sprite smoke billboards (radial alpha gradient, zero 3D geometry balls!)
     const smokeCanvas = document.createElement('canvas');
     smokeCanvas.width = 64;
     smokeCanvas.height = 64;
     const sCtx = smokeCanvas.getContext('2d');
     if (sCtx) {
       const grad = sCtx.createRadialGradient(32, 32, 3, 32, 32, 30);
-      grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.92)');
-      grad.addColorStop(0.35, 'rgba(226, 232, 240, 0.68)');
-      grad.addColorStop(0.7, 'rgba(148, 163, 184, 0.25)');
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.90)');
+      grad.addColorStop(0.38, 'rgba(220, 226, 234, 0.58)');
+      grad.addColorStop(0.72, 'rgba(148, 163, 184, 0.22)');
       grad.addColorStop(1.0, 'rgba(148, 163, 184, 0.0)');
       sCtx.fillStyle = grad;
       sCtx.fillRect(0, 0, 64, 64);
     }
-    const smokeTex = new THREE.CanvasTexture(smokeCanvas);
-    smokeTex.colorSpace = THREE.SRGBColorSpace;
-    const smokeGeo = new THREE.PlaneGeometry(1, 1);
-    const smokeMat = new THREE.MeshBasicMaterial({
-      map: smokeTex,
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-      side: THREE.FrontSide,
-    });
-    this.smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE);
-    this.smokeMesh.frustumCulled = false;
-    for (let i = 0; i < MAX_SMOKE; i++) {
+    this.smokeTex = new THREE.CanvasTexture(smokeCanvas);
+    this.smokeTex.colorSpace = THREE.SRGBColorSpace;
+    const smokePoolCount = Math.min(MAX_SMOKE, 36);
+    for (let i = 0; i < smokePoolCount; i++) {
       this.smokeParticles.push({ active: false, x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1, gold: false, dark: false });
-      _dummy.position.set(0, -500, 0);
-      _dummy.scale.setScalar(0);
-      _dummy.updateMatrix();
-      this.smokeMesh.setMatrixAt(i, _dummy.matrix);
-      this.smokeMesh.setColorAt(i, _colorTmp.setHex(0xd8dde3));
+      const sMat = new THREE.SpriteMaterial({
+        map: this.smokeTex,
+        color: 0xd8dde3,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(sMat);
+      sprite.visible = false;
+      sprite.renderOrder = 6;
+      this.smokeMats.push(sMat);
+      this.smokeSprites.push(sprite);
+      this.smokeGroup.add(sprite);
     }
-    this.smokeMesh.instanceMatrix.needsUpdate = true;
-    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
-    this.scene.add(this.smokeMesh);
+    this.scene.add(this.smokeGroup);
 
     // Falling snowfield surrounding the player smoothly
     this.flakePositions = new Float32Array(MAX_FLAKES * 3);
@@ -1283,7 +1282,29 @@ export class SnowplowGameEngine {
       OCEAN_START_Z,
     );
     this.buildExpressTrain();
+    // Clear any legacy saved outdoor player spawn keys so game ALWAYS boots inside the upgraded 5x villa
+    try {
+      window.localStorage.removeItem('unruled_player_pos');
+      window.localStorage.removeItem('player_spawn_pos');
+    } catch {
+      // ignore storage errors
+    }
     this.loadStage(this.save.highestStage, false);
+    // Enter upgraded 5x Luxury 2-Story Villa immediately on load (even before clicking Play!)
+    const bootHome = this.cityRefs?.enterableBuildings.find((b) => b.kind === 'house');
+    this.enterBuilding(
+      bootHome
+        ? { ...bootHome, name: 'Luxury Estate Villa', totalFloors: 2, doorX: -6.0, doorZ: 10.6 }
+        : {
+            id: 'player_luxury_villa',
+            name: 'Luxury Estate Villa',
+            kind: 'house',
+            doorX: -6.0,
+            doorZ: 10.6,
+            doorYaw: 0,
+            totalFloors: 2,
+          },
+    );
 
     if (!this.isSoftwareGl && !this.isWebGpu) {
       try {
@@ -1953,6 +1974,18 @@ export class SnowplowGameEngine {
     }
 
     if (this.phase === 'title') {
+      if (this.insideBuilding?.kind === 'house') {
+        // Gentle foyer orbit showcasing the upgraded 5x Villa, Library, Mandir & Grand Staircase!
+        this.titleOrbitAngle += dt * 0.16;
+        this.camera.position.set(
+          Math.sin(this.titleOrbitAngle) * 5.2,
+          INTERIOR_ORIGIN_Y + 3.05 + Math.sin(this.elapsedClock * 0.35) * 0.15,
+          4.2 + Math.cos(this.titleOrbitAngle) * 1.4,
+        );
+        this.camera.lookAt(-2.0, INTERIOR_ORIGIN_Y + 1.8, -11.5);
+        this.audio.updateContinuous(false, 0, 0, false);
+        return;
+      }
       // Sweeping low street-level cinematic shot showcasing Srinagar Boulevard, shops, bikes & Yellow JCB!
       this.titleOrbitAngle += dt * 0.14;
       const sx = this.layout.spawn.x;
@@ -5158,7 +5191,6 @@ export class SnowplowGameEngine {
       this.spawnImpactSparks(hitX, 0.85, hitZ, nx, nz, Math.min(5, Math.max(2, Math.round(impactSpeedMs * 0.28))));
     }
     if (impactSpeedMs >= 8.0) {
-      this.spawnImpactScar(hitX, 1.05, hitZ, v.yaw);
       this.spawnSmoke(hitX, 0.95, hitZ, 0.9, 1.5, true);
     }
     if (byPlayer && impactSpeedMs >= 12.5) {
@@ -5796,16 +5828,8 @@ export class SnowplowGameEngine {
     }
   }
 
-  private spawnImpactScar(x: number, y: number, z: number, yaw: number): void {
-    const idx = this.scarCursor;
-    this.scarCursor = (this.scarCursor + 1) % MAX_SCARS;
-    const sc = 0.85 + Math.random() * 0.45;
-    _dummy.position.set(x, y, z);
-    _dummy.rotation.set(0, yaw, 0);
-    _dummy.scale.setScalar(sc);
-    _dummy.updateMatrix();
-    this.scarMesh.setMatrixAt(idx, _dummy.matrix);
-    this.scarMesh.instanceMatrix.needsUpdate = true;
+  private spawnImpactScar(_x: number, _y: number, _z: number, _yaw: number): void {
+    // Disabled: floating dark brown circles on crashed vehicles caused visual artifacts
   }
 
   private resolveVehicleVsWorldSat(
@@ -7121,9 +7145,9 @@ export class SnowplowGameEngine {
     this.jungleWildlife.group.visible = visible;
     this.horizonGroundPlane.visible = visible;
     this.skyCelestials.group.visible = visible;
-    this.smokeMesh.visible = visible;
+    this.smokeGroup.visible = visible;
     this.sprayMesh.visible = visible;
-    this.scarMesh.visible = visible;
+    this.scarMesh.visible = false;
     if (this.snowTileMesh) this.snowTileMesh.visible = visible;
   }
 
@@ -9194,9 +9218,11 @@ export class SnowplowGameEngine {
   }
 
   private spawnSmoke(x: number, y: number, z: number, size: number, life: number, dark = false): void {
-    const idx = this.smokeCursor;
+    const poolLen = this.smokeParticles.length;
+    if (poolLen === 0) return;
+    const idx = this.smokeCursor % poolLen;
     const p = this.smokeParticles[idx];
-    this.smokeCursor = (this.smokeCursor + 1) % MAX_SMOKE;
+    this.smokeCursor = (idx + 1) % poolLen;
     p.active = true;
     p.x = x; p.y = y; p.z = z;
     p.vx = (Math.random() - 0.5) * 0.45 + 0.18;
@@ -9206,50 +9232,47 @@ export class SnowplowGameEngine {
     p.life = life;
     p.size = size;
     p.dark = dark;
-    // Set instance color ONCE on spawn (avoids per-frame color buffer upload)
+    const sMat = this.smokeMats[idx];
     if (dark) {
-      _colorTmp.setRGB(0.32, 0.34, 0.37);
+      sMat.color.setRGB(0.42, 0.45, 0.49);
     } else {
-      _colorTmp.setRGB(0.86, 0.88, 0.91);
+      sMat.color.setRGB(0.88, 0.90, 0.93);
     }
-    this.smokeMesh.setColorAt(idx, _colorTmp);
-    if (this.smokeMesh.instanceColor) this.smokeMesh.instanceColor.needsUpdate = true;
+    const sp = this.smokeSprites[idx];
+    sp.position.set(x, y, z);
+    sp.scale.setScalar(Math.max(0.05, size * 0.55));
+    sMat.opacity = dark ? 0.52 : 0.36;
+    sp.visible = true;
   }
 
   private updateSmoke(dt: number): void {
-    if (this.cityRefs && this.cityRefs.chimneyTips.length > 0 && Math.random() < dt * 7) {
+    if (this.cityRefs && this.cityRefs.chimneyTips.length > 0 && Math.random() < dt * 4) {
       const tip = this.cityRefs.chimneyTips[Math.floor(Math.random() * this.cityRefs.chimneyTips.length)];
       this.spawnSmoke(tip.x, tip.y, tip.z, 1.05, 2.8 + Math.random() * 0.9, false);
     }
-    let dirty = false;
-    for (let i = 0; i < MAX_SMOKE; i++) {
+    const poolLen = this.smokeParticles.length;
+    for (let i = 0; i < poolLen; i++) {
       const p = this.smokeParticles[i];
       if (!p.active) continue;
-      dirty = true;
+      const sp = this.smokeSprites[i];
+      const sMat = this.smokeMats[i];
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
-        _dummy.position.set(0, -500, 0);
-        _dummy.scale.setScalar(0);
-        _dummy.updateMatrix();
-        this.smokeMesh.setMatrixAt(i, _dummy.matrix);
+        sp.visible = false;
+        sMat.opacity = 0;
         continue;
       }
       const prog = 1 - p.life / p.maxLife;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      const grow = 0.55 + prog * 1.75;
-      const fadeShrink = prog > 0.72 ? Math.max(0.05, 1 - (prog - 0.72) / 0.28) : 1.0;
-      const scale = p.size * grow * fadeShrink;
-      _dummy.position.set(p.x, p.y, p.z);
-      _dummy.quaternion.copy(this.camera.quaternion);
-      _dummy.scale.setScalar(Math.max(0.01, scale));
-      _dummy.updateMatrix();
-      this.smokeMesh.setMatrixAt(i, _dummy.matrix);
+      const grow = 0.55 + prog * 1.65;
+      const baseOp = p.dark ? 0.52 : 0.36;
+      sp.position.set(p.x, p.y, p.z);
+      sp.scale.setScalar(Math.max(0.05, p.size * grow));
+      sMat.opacity = baseOp * (1 - prog);
     }
-    _dummy.quaternion.identity();
-    if (dirty) this.smokeMesh.instanceMatrix.needsUpdate = true;
   }
 
   private updateBells(dt: number): void {
@@ -10710,10 +10733,13 @@ export class SnowplowGameEngine {
     this.textures.dispose();
     this.sprayMesh.geometry.dispose();
     (this.sprayMesh.material as THREE.Material).dispose();
-    this.smokeMesh.geometry.dispose();
-    const smokeMat = this.smokeMesh.material as THREE.MeshBasicMaterial;
-    smokeMat.map?.dispose();
-    smokeMat.dispose();
+    for (const sMat of this.smokeMats) {
+      sMat.dispose();
+    }
+    this.smokeMats.length = 0;
+    this.smokeSprites.length = 0;
+    this.smokeGroup.clear();
+    this.smokeTex.dispose();
     this.scarMesh.geometry.dispose();
     (this.scarMesh.material as THREE.Material).dispose();
     this.flakePoints.geometry.dispose();

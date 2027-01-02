@@ -111,7 +111,7 @@ export class SpatialChunkGrid {
     }
     const stack: THREE.Object3D[] = [obj];
     let guard = 0;
-    while (stack.length > 0 && guard++ < 250) {
+    while (stack.length > 0 && guard++ < 2000) {
       const cur = stack.pop()!;
       if (skipRoots.has(cur)) return true;
       if (cur.userData?.dynamic || cur.userData?.interactive || cur.userData?.noChunk) return true;

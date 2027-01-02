@@ -675,29 +675,7 @@ export function buildStreetDetailsSystem(
   const lightPoolMesh = buildInst(poolGeo, poolMat, poolMats);
   if (lightPoolMesh) lightPoolMesh.renderOrder = 3;
 
-  // Low-spot animated sky-reflecting rain/meltwater puddles along road dips
-  let puddleMesh: THREE.InstancedMesh | null = null;
-  if (shaderRegistry) {
-    const puddleMat = track(createPuddleMaterial(shaderRegistry));
-    const puddleGeo = track(new THREE.PlaneGeometry(1, 1));
-    puddleGeo.rotateX(-Math.PI / 2);
-    const puddleMats: THREE.Matrix4[] = [];
-    for (let i = 0; i < 34; i++) {
-      const px = -190 + rand() * 590;
-      const pz = (rand() < 0.5 ? -1 : 1) * (3.2 + rand() * 4.8);
-      const sx = 2.8 + rand() * 4.2;
-      const sz = 1.9 + rand() * 2.8;
-      puddleMats.push(
-        new THREE.Matrix4().compose(
-          new THREE.Vector3(px, 0.156, pz),
-          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, rand() * Math.PI * 2, 0)),
-          new THREE.Vector3(sx, 1, sz),
-        ),
-      );
-    }
-    puddleMesh = buildInst(puddleGeo, puddleMat, puddleMats);
-    if (puddleMesh) puddleMesh.renderOrder = 3;
-  }
+  // Road puddle planes removed so streets & sidewalks stay 100% dry and free of clipping water sheets.
 
   // ------------------------------------------------------------------
   // 6) SNOW FOOTPRINT RING BUFFER (player + NPC impressions)
@@ -779,35 +757,42 @@ export function buildStreetDetailsSystem(
   group.add(mistMesh);
 
   // ------------------------------------------------------------------
-  // 8) COLD-WEATHER VEHICLE EXHAUST PLUMES
+  // 8) COLD-WEATHER VEHICLE EXHAUST PLUMES (flat 2D THREE.Sprite ONLY)
   // ------------------------------------------------------------------
-  const MAX_EXHAUST = 96;
-  const exhaustTex = track(makeRadialGlowTexture('rgba(235,242,250,0.62)', 'rgba(210,222,238,0.2)'));
-  const exhaustMat = track(
-    new THREE.MeshBasicMaterial({
-      map: exhaustTex,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-    }),
-  );
-  const exhaustGeo = track(new THREE.PlaneGeometry(1, 1));
-  const exhaustMesh = new THREE.InstancedMesh(exhaustGeo, exhaustMat, MAX_EXHAUST);
-  exhaustMesh.frustumCulled = false;
-  exhaustMesh.renderOrder = 5;
-  const puffs = Array.from({ length: MAX_EXHAUST }, () => ({
-    life: 0,
-    maxLife: 1,
-    x: 0,
-    y: -100,
-    z: 0,
-    vx: 0,
-    vy: 0,
-    vz: 0,
-  }));
+  const MAX_EXHAUST = 24;
+  const exhaustTex = track(makeRadialGlowTexture('rgba(235,242,250,0.58)', 'rgba(210,222,238,0.0)'));
+  const exhaustGroup = new THREE.Group();
+  const exhaustSprites: THREE.Sprite[] = [];
+  const puffs = Array.from({ length: MAX_EXHAUST }, () => {
+    const mat = track(
+      new THREE.SpriteMaterial({
+        map: exhaustTex,
+        color: 0xe2e8f0,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      }),
+    );
+    const sp = new THREE.Sprite(mat);
+    sp.visible = false;
+    sp.renderOrder = 5;
+    exhaustSprites.push(sp);
+    exhaustGroup.add(sp);
+    return {
+      life: 1,
+      maxLife: 1,
+      x: 0,
+      y: -100,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      mat,
+    };
+  });
   let puffCursor = 0;
   let puffEmitTimer = 0;
-  group.add(exhaustMesh);
+  group.add(exhaustGroup);
 
   const update: StreetLifeSystem['update'] = (
     dt,
@@ -831,9 +816,7 @@ export function buildStreetDetailsSystem(
     oilMat.opacity = 0.56 + 0.16 * (0.5 + 0.5 * Math.sin(elapsed * 0.04));
     skidMat.opacity = 0.44 + 0.12 * (0.5 + 0.5 * Math.cos(elapsed * 0.03));
 
-    if (puddleMesh) {
-      puddleMesh.visible = wetness > 0.35;
-    }
+    // (puddleMesh removed to prevent street/sidewalk clipping)
 
     // 2. Balcony/ledge snow fades smoothly during spring melt
     if (snowLedgeMesh) {
@@ -896,58 +879,54 @@ export function buildStreetDetailsSystem(
       if (dirty) printMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 5. Cold-weather exhaust plumes behind nearby vehicles (temp <= 14°C or snowy season)
+    // 5. Cold-weather exhaust plumes behind nearby vehicles (flat THREE.Sprite only)
     const coldFactor = Math.max(snowFactor * 0.85, THREE.MathUtils.clamp((15 - tempC) / 15, 0, 1));
-    exhaustMesh.visible = coldFactor > 0.12;
-    if (exhaustMesh.visible) {
+    exhaustGroup.visible = coldFactor > 0.12;
+    if (exhaustGroup.visible) {
       puffEmitTimer -= dt;
       if (puffEmitTimer <= 0) {
-        puffEmitTimer = 0.085;
+        puffEmitTimer = 0.16;
         for (let i = 0; i < vehicles.length; i++) {
           const v = vehicles[i];
           if (v.y > 1.5) continue;
-          if (Math.hypot(v.x - playerX, v.z - playerZ) > 65) continue;
+          if (Math.hypot(v.x - playerX, v.z - playerZ) > 55) continue;
           if (!v.active && rand() > 0.35) continue;
           const p = puffs[puffCursor];
           puffCursor = (puffCursor + 1) % MAX_EXHAUST;
           const bx = -Math.sin(v.yaw) * (v.radius * 0.92 + 0.4);
           const bz = -Math.cos(v.yaw) * (v.radius * 0.92 + 0.4);
           p.life = 0;
-          p.maxLife = 0.85 + rand() * 0.55;
+          p.maxLife = 0.85 + rand() * 0.5;
           p.x = v.x + bx;
           p.y = 0.45;
           p.z = v.z + bz;
-          p.vx = bx * 0.55 + (rand() - 0.5) * 0.4;
-          p.vy = 0.85 + rand() * 0.45;
-          p.vz = bz * 0.55 + (rand() - 0.5) * 0.4;
+          p.vx = bx * 0.55 + (rand() - 0.5) * 0.35;
+          p.vy = 0.85 + rand() * 0.4;
+          p.vz = bz * 0.55 + (rand() - 0.5) * 0.35;
         }
       }
-      exhaustMat.opacity = 0.46 * coldFactor;
       for (let i = 0; i < MAX_EXHAUST; i++) {
         const p = puffs[i];
+        const sp = exhaustSprites[i];
         if (p.life < p.maxLife) {
           p.life += dt;
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           p.z += p.vz * dt;
           const t = p.life / p.maxLife;
-          const s = (0.35 + t * 1.45) * (1 - t * 0.35);
-          pos.set(p.x, p.y, p.z);
-          euler.set(0, Math.atan2(playerX - p.x, playerZ - p.z), 0);
-          quat.setFromEuler(euler);
-          scl.set(s, s, s);
-          mat4.compose(pos, quat, scl);
-          exhaustMesh.setMatrixAt(i, mat4);
+          const s = (0.4 + t * 1.45) * (1 - t * 0.25);
+          sp.visible = true;
+          sp.position.set(p.x, p.y, p.z);
+          sp.scale.setScalar(Math.max(0.05, s));
+          p.mat.opacity = 0.42 * coldFactor * (1 - t);
         } else {
-          mat4.makeScale(0, 0, 0);
-          exhaustMesh.setMatrixAt(i, mat4);
+          sp.visible = false;
         }
       }
-      exhaustMesh.instanceMatrix.needsUpdate = true;
     }
   };
 
-  const dynamicStreetSet = new Set<THREE.Object3D>([mistMesh, printMesh, exhaustMesh]);
+  const dynamicStreetSet = new Set<THREE.Object3D>([mistMesh, printMesh, exhaustGroup]);
   const mergedStreetGeos = mergeStaticByMaterial(group, {
     sectorSize: 55,
     skipRoots: dynamicStreetSet,

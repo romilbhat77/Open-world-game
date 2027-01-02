@@ -1666,8 +1666,21 @@ export function buildBuildingInterior(
     pot.position.set(kitX, 1.14, -6.35);
     const kettle = new THREE.Mesh(track(new THREE.CylinderGeometry(0.11, 0.15, 0.24, 10)), track(makeStandardMat({ color: 0xb91c1c, roughness: 0.28, metalness: 0.45 })));
     kettle.position.set(kitX - 0.05, 1.14, -5.8);
-    const kettleSteamMat = track(new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.45, depthWrite: false }));
-    const kettleSteam = new THREE.Mesh(track(new THREE.SphereGeometry(0.13, 8, 8)), kettleSteamMat);
+    const kettleSteamCanvas = document.createElement('canvas');
+    kettleSteamCanvas.width = 32;
+    kettleSteamCanvas.height = 32;
+    const ksCtx = kettleSteamCanvas.getContext('2d');
+    if (ksCtx) {
+      const kGrad = ksCtx.createRadialGradient(16, 16, 1, 16, 16, 15);
+      kGrad.addColorStop(0, 'rgba(248,250,252,0.85)');
+      kGrad.addColorStop(1, 'rgba(248,250,252,0.0)');
+      ksCtx.fillStyle = kGrad;
+      ksCtx.fillRect(0, 0, 32, 32);
+    }
+    const kettleSteamTex = track(new THREE.CanvasTexture(kettleSteamCanvas));
+    const kettleSteamMat = track(new THREE.SpriteMaterial({ map: kettleSteamTex, transparent: true, opacity: 0.55, depthWrite: false }));
+    const kettleSteam = new THREE.Sprite(kettleSteamMat);
+    kettleSteam.scale.setScalar(0.32);
     kettleSteam.position.set(kitX - 0.05, 1.4, -5.8);
     kettleSteam.visible = false;
     group.add(bowl, pot, kettle, kettleSteam);

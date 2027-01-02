@@ -271,6 +271,7 @@ export function createRoadVehicle(
   if (!isTwoWheeler && cloned.spec.physicsClass !== 'aircraft') {
     cockpit = buildCockpitInterior(kind);
     cockpit.group.position.set(0, 0.45, -0.1);
+    cockpit.group.visible = false;
     cloned.bodyPivot.add(cockpit.group);
   }
 

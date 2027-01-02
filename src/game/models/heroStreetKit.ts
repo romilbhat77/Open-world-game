@@ -568,15 +568,7 @@ export function buildHeroStreetKit(
     edgeLine.receiveShadow = true;
     group.add(edgeLine);
 
-    // Sculpted snow drifts gathered along curb edges
-    for (let sx = streetStart + 6; sx < streetEnd - 4; sx += 14) {
-      const driftLen = 6.5 + rand() * 5.0;
-      const driftGeo = track(buildSnowDriftGeo(driftLen, 1.55 + rand() * 0.6, 0.34 + rand() * 0.2, sx * 0.31 + side));
-      const drift = new THREE.Mesh(driftGeo, snowMat);
-      drift.position.set(sx + (rand() - 0.5) * 2.5, 0.13, side * 9.95);
-      drift.receiveShadow = true;
-      group.add(drift);
-    }
+    // Keep Residency Boulevard curbs & sidewalks 100% clean (no snow drift meshes clipping pavement)
 
     // Double yellow center line flanking z=0 (leaving crosswalk gap at x=-6)
     const centerLine = new THREE.Mesh(track(new THREE.PlaneGeometry(streetLen, 0.13)), markingYellowMat);
@@ -935,30 +927,50 @@ export function buildHeroStreetKit(
     }
   }
 
-  // Animated chimney smoke wisps rising from Residency Boulevard chimneys
-  const MAX_SMOKE = Math.max(8, chimneySmokeTips.length * 5);
-  const smokeGeo = track(new THREE.PlaneGeometry(1.1, 1.1));
-  const smokeMat = track(
-    new THREE.MeshBasicMaterial({
-      map: textures.particleSoft,
-      color: 0xdbe3ec,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  );
-  const smokeMesh = new THREE.InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE);
-  smokeMesh.frustumCulled = false;
-  const smokeState = Array.from({ length: MAX_SMOKE }, (_, i) => ({
-    tip: chimneySmokeTips[i % Math.max(1, chimneySmokeTips.length)] ?? new THREE.Vector3(0, 10, 0),
-    age: (i / MAX_SMOKE) * 4.5,
-    life: 4.0 + (i % 3) * 0.65,
-    drift: (rand() - 0.5) * 0.45,
-  }));
-  heroSkipRoots.add(smokeMesh);
+  // Animated chimney smoke wisps rising from Residency Boulevard chimneys (flat 2D THREE.Sprite ONLY)
+  const MAX_SMOKE = Math.min(18, Math.max(6, chimneySmokeTips.length * 3));
+  const smokeCanvas = document.createElement('canvas');
+  smokeCanvas.width = 64;
+  smokeCanvas.height = 64;
+  const sCtx = smokeCanvas.getContext('2d');
+  if (sCtx) {
+    const grad = sCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0.0, 'rgba(235, 240, 246, 0.72)');
+    grad.addColorStop(0.42, 'rgba(203, 213, 225, 0.42)');
+    grad.addColorStop(0.75, 'rgba(148, 163, 184, 0.16)');
+    grad.addColorStop(1.0, 'rgba(148, 163, 184, 0.0)');
+    sCtx.fillStyle = grad;
+    sCtx.fillRect(0, 0, 64, 64);
+  }
+  const smokeTex = track(new THREE.CanvasTexture(smokeCanvas));
+  smokeTex.colorSpace = THREE.SRGBColorSpace;
+  const smokeGroup = new THREE.Group();
+  const smokeSprites: THREE.Sprite[] = [];
+  const smokeState = Array.from({ length: MAX_SMOKE }, (_, i) => {
+    const mat = track(
+      new THREE.SpriteMaterial({
+        map: smokeTex,
+        color: 0xe2e8f0,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      }),
+    );
+    const sp = new THREE.Sprite(mat);
+    sp.visible = false;
+    smokeSprites.push(sp);
+    smokeGroup.add(sp);
+    return {
+      tip: chimneySmokeTips[i % Math.max(1, chimneySmokeTips.length)] ?? new THREE.Vector3(0, 10, 0),
+      age: (i / MAX_SMOKE) * 4.5,
+      life: 4.0 + (i % 3) * 0.65,
+      drift: (rand() - 0.5) * 0.45,
+      mat,
+    };
+  });
+  heroSkipRoots.add(smokeGroup);
   for (const d of physicalDoors) heroSkipRoots.add(d.pivot);
-  group.add(smokeMesh);
+  group.add(smokeGroup);
 
   // Merge purely decorative static Residency Boulevard meshes by shared material per 80m sector
   const mergedHeroGeos = mergeStaticByMaterial(group, {
@@ -969,30 +981,25 @@ export function buildHeroStreetKit(
   });
   for (const mg of mergedHeroGeos) disposables.push(mg);
 
-  const _m = new THREE.Matrix4();
-  const _p = new THREE.Vector3();
-  const _q = new THREE.Quaternion();
-  const _s = new THREE.Vector3();
-
   const update: HeroStreetSystem['update'] = (dt, elapsed, nightFactor, _snowFactor) => {
     lampGlassMat.emissiveIntensity = 0.25 + nightFactor * 2.8;
     if (chimneySmokeTips.length > 0) {
       for (let i = 0; i < MAX_SMOKE; i++) {
         const st = smokeState[i];
+        const sp = smokeSprites[i];
         st.age += dt;
         if (st.age >= st.life) st.age = 0;
         const t = st.age / st.life;
-        _p.set(
+        sp.visible = true;
+        sp.position.set(
           st.tip.x + t * (1.8 + st.drift * 2.2) + Math.sin(elapsed * 0.8 + i) * 0.28,
           st.tip.y + t * 4.4,
           st.tip.z + Math.cos(elapsed * 0.6 + i) * 0.22,
         );
-        const sc = (0.45 + t * 1.95) * (1 - Math.max(0, t - 0.72) * 2.6);
-        _s.set(Math.max(0.01, sc), Math.max(0.01, sc), Math.max(0.01, sc));
-        _m.compose(_p, _q, _s);
-        smokeMesh.setMatrixAt(i, _m);
+        const sc = (0.55 + t * 2.15) * (1 - Math.max(0, t - 0.72) * 2.2);
+        sp.scale.setScalar(Math.max(0.05, sc));
+        st.mat.opacity = 0.36 * (1 - t);
       }
-      smokeMesh.instanceMatrix.needsUpdate = true;
     }
   };
 
