@@ -86,7 +86,7 @@ export interface HumanModelAssetSpec {
 export const HUMAN_MODEL_SPECS: HumanModelAssetSpec[] = [
   { id: 'soldier', url: '/assets/characters/human_male_soldier.glb', displayName: 'Indian Army Officer', isSoldier: true },
   { id: 'michelle', url: '/assets/characters/human_female_michelle.glb', displayName: 'Michelle Local Resident', isFemale: true },
-  { id: 'xbot', url: '/assets/characters/human_rig_xbot.glb', displayName: 'City Commuter Athlete' },
+  { id: 'boy_player', url: '/assets/characters/ready_player_me_male_avatar__vrchatgame.glb', displayName: 'Clothed Male Avatar' },
   { id: 'female_ready', url: '/assets/characters/ready_player_me_female_character.glb', displayName: 'Priya College Scholar', isFemale: true },
   { id: 'female_ready2', url: '/assets/characters/ready_player_me_female_character (1).glb', displayName: 'Ananya Software Engineer', isFemale: true },
   { id: 'harry', url: '/assets/characters/ready_player_me_harry_potter.glb', displayName: 'Aarav University Student' },
@@ -1134,11 +1134,22 @@ class ModelAssetCacheManager {
 
     let currentActionName = 'idle';
     let talkTimer = 0;
+    let procPhase = 0;
+    let hasAttachedModel = false;
+    let hasEmbeddedWalk = false;
+    // Rest-pose Euler snapshots captured once per bone after attach (so T-pose arms drop cleanly to sides!)
+    const restRot = {
+      lArmX: 0, lArmZ: 0,
+      rArmX: 0, rArmZ: 0,
+      lLegX: 0, rLegX: 0,
+      lForeX: 0, rForeX: 0,
+      armNeedsDrop: false,
+    };
 
     const update = (dt: number, speed = 0, isTalking = false) => {
       mixer.update(dt);
 
-      // Drive Walk/Run/Idle states via AnimationMixer
+      // Drive Walk/Run/Idle states via AnimationMixer when embedded clips exist
       let nextAction = 'idle';
       if (speed > 4.2) nextAction = 'run';
       else if (speed > 0.15) nextAction = 'walk';
@@ -1150,6 +1161,39 @@ class ModelAssetCacheManager {
           next.reset().fadeIn(0.2).play();
           if (cur && cur !== next) cur.fadeOut(0.2);
           currentActionName = nextAction;
+        }
+      }
+
+      // Procedural fallback animation for GLB avatars without embedded walk/run clips (eliminates T-pose ghost sliding!)
+      if (hasAttachedModel && !hasEmbeddedWalk) {
+        const isMoving = speed > 0.15;
+        const isRun = speed > 4.2;
+        if (isMoving) {
+          procPhase += dt * (isRun ? 13.5 : 8.5);
+          const amp = isRun ? 0.68 : 0.48;
+          const swing = Math.sin(procPhase) * amp;
+          leftLeg.rotation.x = restRot.lLegX + swing;
+          rightLeg.rotation.x = restRot.rLegX - swing;
+          leftArm.rotation.x = restRot.lArmX - swing * 0.72;
+          rightArm.rotation.x = restRot.rArmX + swing * 0.72;
+          if (restRot.armNeedsDrop) {
+            leftArm.rotation.z = restRot.lArmZ + 1.18;
+            rightArm.rotation.z = restRot.rArmZ - 1.18;
+          }
+          if (leftForearm) leftForearm.rotation.x = restRot.lForeX - (isRun ? 0.95 : 0.35 + Math.max(0, -swing) * 0.4);
+          if (rightForearm) rightForearm.rotation.x = restRot.rForeX - (isRun ? 0.95 : 0.35 + Math.max(0, swing) * 0.4);
+        } else {
+          // Natural relaxed idle breathing posture with arms lowered down at sides
+          procPhase += dt * 1.9;
+          const breath = Math.sin(procPhase) * 0.025;
+          leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, restRot.lLegX, 10, dt);
+          rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, restRot.rLegX, 10, dt);
+          leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, restRot.lArmX + breath, 10, dt);
+          rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, restRot.rArmX - breath, 10, dt);
+          if (restRot.armNeedsDrop) {
+            leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, restRot.lArmZ + 1.24, 10, dt);
+            rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, restRot.rArmZ - 1.24, 10, dt);
+          }
         }
       }
 
@@ -1268,6 +1312,24 @@ class ModelAssetCacheManager {
         const act = mixer.clipAction(clip, clone);
         actions.set(clip.name.toLowerCase(), act);
       }
+      hasEmbeddedWalk = actions.has('walk') || actions.has('run') || actions.has('walking') || actions.has('running');
+      hasAttachedModel = true;
+
+      // Capture rest rotations & detect horizontal T-pose arms so procedural animations drop them naturally
+      restRot.lArmX = leftArm.rotation.x;
+      restRot.lArmZ = leftArm.rotation.z;
+      restRot.rArmX = rightArm.rotation.x;
+      restRot.rArmZ = rightArm.rotation.z;
+      restRot.lLegX = leftLeg.rotation.x;
+      restRot.rLegX = rightLeg.rotation.x;
+      restRot.lForeX = leftForearm?.rotation.x ?? 0;
+      restRot.rForeX = rightForearm?.rotation.x ?? 0;
+      // Ready Player Me / Mixamo GLBs without embedded idle clips start in horizontal T-pose
+      restRot.armNeedsDrop = !hasEmbeddedWalk && Math.abs(leftArm.rotation.z) < 0.45 && leftArm !== rightArm;
+      if (restRot.armNeedsDrop) {
+        leftArm.rotation.z = restRot.lArmZ + 1.24;
+        rightArm.rotation.z = restRot.rArmZ - 1.24;
+      }
 
       // Default action matching current motion state
       const initialAct =
@@ -1275,7 +1337,7 @@ class ModelAssetCacheManager {
         actions.get('idle') ??
         actions.get('standing') ??
         actions.values().next().value;
-      if (initialAct) {
+      if (initialAct && hasEmbeddedWalk) {
         initialAct.play();
       }
 
@@ -1321,6 +1383,26 @@ class ModelAssetCacheManager {
     }
 
     return result;
+  }
+
+  private rawModelCache = new Map<string, Promise<THREE.Group>>();
+
+  /**
+   * Loads & caches a generic decorative GLB pack (e.g. oak_forest_-_256_trees_pack_low-poly.glb)
+   * once, downgrading heavy materials/textures automatically so draw calls & FPS stay crisp.
+   */
+  public loadCachedGlbGroup(url: string): Promise<THREE.Group> {
+    const existing = this.rawModelCache.get(url);
+    if (existing) return existing;
+    const prom = this.enqueueLoad<GLTF>(url, (resolve, reject) => {
+      this.gltfLoader.load(url, resolve, undefined, reject);
+    }).then((gltf) => {
+      const root = gltf.scene;
+      this.downgradeModelMaterialsAndTextures(root);
+      return root;
+    });
+    this.rawModelCache.set(url, prom);
+    return prom;
   }
 }
 

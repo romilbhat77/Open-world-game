@@ -98,6 +98,12 @@ import {
   loadKeybinds,
   saveKeybinds,
 } from './keybinds';
+import { SmartTvAudioEngine } from './smartTvAudio';
+import {
+  TOTAL_SMART_TV_CHANNELS,
+  getSmartTvChannelById,
+  renderSmartTvFrame,
+} from './smartTvCatalog';
 import { CockpitInteriorRig } from './models/vehicleInterior';
 import {
   CharacterRig,
@@ -411,6 +417,21 @@ export class SnowplowGameEngine {
   private nearBookshelf = false;
   private nearChair = false;
   private nearBed = false;
+  private smartTvAudio = new SmartTvAudioEngine();
+  private tvOpen = false;
+  private tvPoweredOn = false;
+  private tvChannelId = 1;
+  private tvVolume = 65;
+  private tvMuted = false;
+  private tvStaticTimer = 0;
+  private tvOsdTimer = 0;
+  private tvCanvasAccum = 0;
+  private nearRemote = false;
+  private holdingRemote = false;
+  private nearTv = false;
+  private nearHorse = false;
+  private ridingHorse = false;
+  private nearGardenCar = false;
   private playerPosture: PlayerPosture = 'standing';
   private sleepTimer = 0;
   private sleepPoseIdx = 0;
@@ -2115,7 +2136,8 @@ export class SnowplowGameEngine {
           this.classroomNearbyLabel = cz.label;
         }
       }
-      const onGroundFloor = this.interiorPlayerY < 2.2;
+      const activeFloor: 1 | 2 = this.interiorPlayerY > this.activeInterior.floorHeight * 0.55 ? 2 : 1;
+      const onGroundFloor = activeFloor === 1;
       const macZ = this.activeInterior.macZone;
       this.nearMacLaptop = Boolean(onGroundFloor && macZ && Math.hypot(macZ.x - this.interiorPlayerX, macZ.z - this.interiorPlayerZ) <= macZ.radius);
       const winZ = this.activeInterior.windowsPcZone;
@@ -2124,14 +2146,66 @@ export class SnowplowGameEngine {
       this.nearDressingRoom = Boolean(onGroundFloor && dressZ && Math.hypot(dressZ.x - this.interiorPlayerX, dressZ.z - this.interiorPlayerZ) <= dressZ.radius);
       const bookZ = this.activeInterior.bookshelfZone;
       this.nearBookshelf = Boolean(onGroundFloor && bookZ && Math.hypot(bookZ.x - this.interiorPlayerX, bookZ.z - this.interiorPlayerZ) <= bookZ.radius);
-      const chairZ = this.activeInterior.chairZone;
-      this.nearChair = Boolean(onGroundFloor && chairZ && Math.hypot(chairZ.x - this.interiorPlayerX, chairZ.z - this.interiorPlayerZ) <= chairZ.radius);
-      const bedZ = this.activeInterior.bedZone;
-      this.nearBed = Boolean(onGroundFloor && bedZ && Math.hypot(bedZ.x - this.interiorPlayerX, bedZ.z - this.interiorPlayerZ) <= bedZ.radius);
+      const chairZ = activeFloor === 2 ? this.activeInterior.upperChairZone : this.activeInterior.chairZone;
+      this.nearChair = Boolean(chairZ && Math.hypot(chairZ.x - this.interiorPlayerX, chairZ.z - this.interiorPlayerZ) <= chairZ.radius);
+      const bedZ = activeFloor === 2 ? this.activeInterior.upperBedZone : this.activeInterior.bedZone;
+      this.nearBed = Boolean(bedZ && Math.hypot(bedZ.x - this.interiorPlayerX, bedZ.z - this.interiorPlayerZ) <= bedZ.radius);
+
+      this.nearRemote = Boolean(
+        this.activeInterior.remoteZone?.some(
+          (rz) => (!rz.floor || rz.floor === activeFloor) && Math.hypot(rz.x - this.interiorPlayerX, rz.z - this.interiorPlayerZ) <= rz.radius,
+        ),
+      );
+      this.nearTv = Boolean(
+        this.activeInterior.tvZones?.some(
+          (tz) => (!tz.floor || tz.floor === activeFloor) && Math.hypot(tz.x - this.interiorPlayerX, tz.z - this.interiorPlayerZ) <= tz.radius,
+        ),
+      );
+      const hPos = this.activeInterior.horsePos;
+      this.nearHorse = Boolean(
+        onGroundFloor &&
+          hPos &&
+          Math.hypot(hPos.x - this.interiorPlayerX, hPos.z - this.interiorPlayerZ) <= 3.8,
+      );
+      const gCar = this.activeInterior.gardenCarZone;
+      this.nearGardenCar = Boolean(
+        onGroundFloor &&
+          gCar &&
+          Math.hypot(gCar.x - this.interiorPlayerX, gCar.z - this.interiorPlayerZ) <= gCar.radius,
+      );
 
       this.nearComputer = this.nearMacLaptop || this.nearWindowsPc;
 
-      // Lying on bed with natural automatic sleeping posture cycling (Back -> Left Side -> Right Side)
+      // Live Smart TV canvas redraw (~15 FPS ONLY when inside the house and powered ON; 0 FPS cost otherwise!)
+      if (this.insideBuilding.kind === 'house' && this.tvPoweredOn && this.activeInterior.smartTvCtx && this.activeInterior.smartTvTex) {
+        this.tvStaticTimer = Math.max(0, this.tvStaticTimer - dt);
+        this.tvOsdTimer = Math.max(0, this.tvOsdTimer - dt);
+        this.tvCanvasAccum += dt;
+        if (this.tvCanvasAccum >= 0.066) {
+          this.tvCanvasAccum = 0;
+          this.drawSmartTvNow();
+        }
+      }
+
+      // Riding the estate horse inside the 10× garden meadow
+      if (this.ridingHorse && hPos) {
+        this.interiorPlayerX = hPos.x;
+        this.interiorPlayerZ = hPos.z;
+        this.interiorPlayerY = 0;
+        this.footYaw = hPos.yaw;
+        this.driverRig.root.position.set(hPos.x, INTERIOR_ORIGIN_Y + 1.62, hPos.z);
+        this.driverRig.root.rotation.set(0, hPos.yaw, 0);
+        this.driverRig.leftLeg.rotation.x = -0.92;
+        this.driverRig.rightLeg.rotation.x = -0.92;
+        this.driverRig.leftArm.rotation.x = -0.55;
+        this.driverRig.rightArm.rotation.x = -0.55;
+        this.driverRig.root.visible = this.isChaseCamera();
+        this.updateImmersiveCamera(dt);
+        this.updatePopups(dt);
+        return;
+      }
+
+      // Lying on bed with natural automatic sleeping posture cycling (Ground & Floor 2 Master Suite!)
       if (this.playerPosture === 'lying' && bedZ) {
         if (Math.abs(throttle) > 0.25 || Math.abs(steer) > 0.25) {
           this.standUpFromPosture();
@@ -2157,18 +2231,19 @@ export class SnowplowGameEngine {
         }
       }
 
-      // Sitting on sofa or library reading chair
+      // Sitting on sofa or reading chair (Ground & Floor 2 Sky Lounge facing the OLED Smart TV!)
       if (this.playerPosture === 'sitting' && chairZ) {
         if (Math.abs(throttle) > 0.25 || Math.abs(steer) > 0.25) {
           this.standUpFromPosture();
         } else {
+          const seatBaseY = activeFloor === 2 ? this.activeInterior.floorHeight - 0.12 : -0.12;
           this.driverRig.leftLeg.rotation.x = -1.32;
           this.driverRig.rightLeg.rotation.x = -1.32;
           this.driverRig.leftArm.rotation.x = -0.5;
-          this.driverRig.rightArm.rotation.x = this.phoneOpen ? -1.4 : -0.45;
+          this.driverRig.rightArm.rotation.x = this.phoneOpen || this.holdingRemote ? -1.35 : -0.45;
           this.driverRig.head.rotation.x = this.phoneOpen ? 0.34 : 0.02;
           if (this.driverRig.phoneProp) this.driverRig.phoneProp.visible = this.phoneOpen;
-          this.driverRig.root.position.set(chairZ.seatX, INTERIOR_ORIGIN_Y - 0.12, chairZ.seatZ);
+          this.driverRig.root.position.set(chairZ.seatX, INTERIOR_ORIGIN_Y + seatBaseY, chairZ.seatZ);
           this.driverRig.root.rotation.set(0, chairZ.yaw, 0);
           this.driverRig.root.visible = this.isChaseCamera();
           this.updateImmersiveCamera(dt);
@@ -2220,16 +2295,18 @@ export class SnowplowGameEngine {
       const walkSpeed = wantsBoost ? 8.2 : 4.8;
       this.isBoosting = false;
       this.footYaw += steer * 2.8 * dt;
+      let indoorMoveSpeed = 0;
       if (Math.abs(throttle) > 0.05) {
         const fwdX = Math.sin(this.footYaw);
         const fwdZ = Math.cos(this.footYaw);
         const dirMult = throttle > 0 ? 1 : 0.6;
+        indoorMoveSpeed = walkSpeed * Math.abs(throttle) * dirMult;
         const nx = this.interiorPlayerX + fwdX * walkSpeed * throttle * dirMult * dt;
         const nz = this.interiorPlayerZ + fwdZ * walkSpeed * throttle * dirMult * dt;
         const clampedX = THREE.MathUtils.clamp(nx, -this.activeInterior.halfW, this.activeInterior.halfW);
         const clampedZ = THREE.MathUtils.clamp(nz, -this.activeInterior.halfD, this.activeInterior.halfD);
         // Floor-aware solid collision against interior walls, balcony railings & furniture!
-        const curFloor: 1 | 2 = this.interiorPlayerY > this.activeInterior.floorHeight * 0.45 ? 2 : 1;
+        const curFloor: 1 | 2 = this.interiorPlayerY > this.activeInterior.floorHeight * 0.55 ? 2 : 1;
         const floorBoxes = this.activeInterior.obstacleBoxes.filter((b) => !b.floor || b.floor === curFloor);
         const intCol =
           floorBoxes.length > 0
@@ -2253,8 +2330,12 @@ export class SnowplowGameEngine {
         this.driverRig.rightArm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.x, 0, 12, dt);
       }
 
-      // True Physical Step-by-Step Staircase Elevation (NO teleport jump on first step!)
+      // Update GLB/procedural character rig walk/run/idle animations indoors (prevents T-pose sliding!)
+      this.driverRig.updateAnimation?.(dt, indoorMoveSpeed, this.talkingActive);
+
+      // True Physical Step-by-Step Staircase Elevation (strict floor check prevents F1->F2 auto-teleports!)
       let targetY = 0;
+      let onRamp = false;
       for (const ramp of this.activeInterior.ramps) {
         if (
           this.interiorPlayerX >= ramp.minX &&
@@ -2266,11 +2347,15 @@ export class SnowplowGameEngine {
             ramp.axis === 'x'
               ? (this.interiorPlayerX - ramp.minX) / Math.max(0.01, ramp.maxX - ramp.minX)
               : (this.interiorPlayerZ - ramp.minZ) / Math.max(0.01, ramp.maxZ - ramp.minZ);
-          targetY = THREE.MathUtils.lerp(ramp.yStart, ramp.yEnd, THREE.MathUtils.clamp(t, 0, 1));
-          break;
+          const candidateY = THREE.MathUtils.lerp(ramp.yStart, ramp.yEnd, THREE.MathUtils.clamp(t, 0, 1));
+          if (Math.abs(this.interiorPlayerY - candidateY) <= 1.35) {
+            targetY = candidateY;
+            onRamp = true;
+            break;
+          }
         }
       }
-      if (targetY === 0 && this.activeInterior.totalFloors >= 2 && this.interiorPlayerY > this.activeInterior.floorHeight * 0.5) {
+      if (!onRamp && this.activeInterior.totalFloors >= 2 && this.interiorPlayerY >= this.activeInterior.floorHeight * 0.68) {
         if (this.activeInterior.upperFloorZones && this.activeInterior.upperFloorZones.length > 0) {
           for (const uz of this.activeInterior.upperFloorZones) {
             if (
@@ -2315,13 +2400,13 @@ export class SnowplowGameEngine {
       if (this.activeInterior.totalFloors >= 3) {
         this.currentFloor = this.skyscraperFloorBase;
       } else {
-        this.currentFloor = this.interiorPlayerY > this.activeInterior.floorHeight * 0.5 ? 2 : 1;
+        this.currentFloor = this.interiorPlayerY > this.activeInterior.floorHeight * 0.55 ? 2 : 1;
       }
 
-      // Real 3D Phone-holding arm & head tilt animation indoors!
-      if (this.phoneOpen) {
+      // Real 3D Phone-holding or Remote-holding arm & head tilt animation indoors!
+      if (this.phoneOpen || this.holdingRemote) {
         this.driverRig.rightArm.rotation.x = THREE.MathUtils.damp(this.driverRig.rightArm.rotation.x, -1.38, 12, dt);
-        this.driverRig.head.rotation.x = THREE.MathUtils.damp(this.driverRig.head.rotation.x, 0.34, 12, dt);
+        this.driverRig.head.rotation.x = THREE.MathUtils.damp(this.driverRig.head.rotation.x, this.phoneOpen ? 0.34 : 0.08, 12, dt);
       } else {
         this.driverRig.head.rotation.x = THREE.MathUtils.damp(this.driverRig.head.rotation.x, 0, 12, dt);
       }
@@ -7220,6 +7305,90 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
+  private drawSmartTvNow(): void {
+    const ctx = this.activeInterior?.smartTvCtx;
+    const tex = this.activeInterior?.smartTvTex;
+    if (!ctx || !tex) return;
+    const ch = getSmartTvChannelById(this.tvChannelId);
+    renderSmartTvFrame(
+      ctx,
+      ctx.canvas.width,
+      ctx.canvas.height,
+      ch,
+      this.elapsedClock,
+      this.tvPoweredOn,
+      this.tvVolume,
+      this.tvMuted,
+      Math.min(1, this.tvStaticTimer * 3.5),
+      Math.min(1, this.tvOsdTimer * 0.6),
+    );
+    tex.needsUpdate = true;
+  }
+
+  public setSmartTvOpen(open: boolean): void {
+    this.tvOpen = open;
+    if (open) {
+      this.keys.clear();
+      this.isDraggingCam = false;
+    }
+    this.emitSnapshot();
+  }
+
+  public toggleSmartTvPower(): void {
+    this.tvPoweredOn = !this.tvPoweredOn;
+    this.tvOsdTimer = 3.2;
+    if (this.tvPoweredOn) {
+      this.tvStaticTimer = 0.25;
+      const ch = getSmartTvChannelById(this.tvChannelId);
+      this.smartTvAudio.setVolume(this.tvVolume);
+      this.smartTvAudio.setMuted(this.tvMuted);
+      this.smartTvAudio.startChannel(ch);
+    } else {
+      this.smartTvAudio.stop();
+    }
+    this.drawSmartTvNow();
+    this.emitSnapshot();
+  }
+
+  public setSmartTvChannel(id: number): void {
+    const clamped = Math.max(1, Math.min(TOTAL_SMART_TV_CHANNELS, Math.round(id)));
+    this.tvChannelId = clamped;
+    this.tvPoweredOn = true;
+    this.tvStaticTimer = 0.28;
+    this.tvOsdTimer = 3.6;
+    const ch = getSmartTvChannelById(clamped);
+    this.smartTvAudio.setVolume(this.tvVolume);
+    this.smartTvAudio.setMuted(this.tvMuted);
+    this.smartTvAudio.startChannel(ch);
+    this.drawSmartTvNow();
+    this.emitSnapshot();
+  }
+
+  public stepSmartTvChannel(delta: number): void {
+    let next = this.tvChannelId + delta;
+    if (next < 1) next = TOTAL_SMART_TV_CHANNELS;
+    if (next > TOTAL_SMART_TV_CHANNELS) next = 1;
+    this.setSmartTvChannel(next);
+  }
+
+  public setSmartTvVolume(vol: number): void {
+    this.tvVolume = Math.max(0, Math.min(100, Math.round(vol)));
+    this.tvMuted = this.tvVolume === 0;
+    this.tvOsdTimer = 2.6;
+    this.smartTvAudio.setVolume(this.tvVolume);
+    this.smartTvAudio.setMuted(this.tvMuted);
+    this.drawSmartTvNow();
+    this.emitSnapshot();
+  }
+
+  public toggleSmartTvMute(): void {
+    this.tvMuted = !this.tvMuted;
+    this.tvOsdTimer = 2.6;
+    this.smartTvAudio.setMuted(this.tvMuted);
+    this.drawSmartTvNow();
+    this.emitSnapshot();
+  }
+
   public setModalCallbacks(cbs: {
     onOpenDressing?: () => void;
     onOpenLibrary?: (sourceLabel: string) => void;
@@ -7423,6 +7592,14 @@ export class SnowplowGameEngine {
     this.classroomSeatedGrade = null;
     this.nearComputer = false;
     this.computerOpen = false;
+    this.smartTvAudio.stop();
+    this.tvOpen = false;
+    this.holdingRemote = false;
+    this.ridingHorse = false;
+    this.nearRemote = false;
+    this.nearTv = false;
+    this.nearHorse = false;
+    this.nearGardenCar = false;
     if (this.savedFog) this.scene.fog = this.savedFog;
     if (this.savedSky) this.scene.background = this.savedSky;
     this.flakePoints.visible = true;
@@ -7524,6 +7701,46 @@ export class SnowplowGameEngine {
       if (this.nearBookshelf && this.onOpenLibraryCallback) {
         this.keys.clear();
         this.onOpenLibraryCallback(this.insideBuilding.kind === 'library' ? 'Central Grand Library' : 'Home Bookshelf');
+        return;
+      }
+      if (this.ridingHorse) {
+        this.ridingHorse = false;
+        this.interiorPlayerX += 1.4;
+        this.spawnPopup('Dismounted Estate Horse', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.2, this.interiorPlayerZ, '#fde68a');
+        this.emitSnapshot();
+        return;
+      }
+      if (this.nearHorse) {
+        this.ridingHorse = true;
+        this.audio.playPhonePing();
+        this.spawnPopup('Riding Estate Horse — Press E to dismount', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.5, this.interiorPlayerZ, '#fde68a');
+        this.emitSnapshot();
+        return;
+      }
+      if (this.nearGardenCar) {
+        this.startDoorTransition('Driving Ferrari F8 onto Residency Road…', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 1.5, this.activeInterior?.exitZ ?? 65.5, () => {
+          this.exitInteriorImmediate();
+          const car = this.spawnDrivableLuxuryCar('audi', this.footX, this.footZ + 4.5);
+          this.activeVehicle = car;
+          this.playerMode = 'vehicle';
+          this.driverRig.root.visible = false;
+          this.spawnPopup('Ferrari F8 Supercar Ready!', car.x, 3.0, car.z, '#ef4444');
+          this.emitSnapshot();
+        });
+        return;
+      }
+      if (this.nearRemote || this.nearTv) {
+        if (this.nearRemote && !this.holdingRemote) {
+          this.holdingRemote = true;
+          this.activeInterior?.remoteMeshes?.forEach((m) => {
+            m.visible = false;
+          });
+          this.spawnPopup('Picked up TV Remote', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.2, this.interiorPlayerZ, '#38bdf8');
+        }
+        if (!this.tvPoweredOn) {
+          this.toggleSmartTvPower();
+        }
+        this.setSmartTvOpen(true);
         return;
       }
       if (this.nearBed) {
@@ -9392,6 +9609,17 @@ export class SnowplowGameEngine {
   public setHandAction(action: 'none' | 'pickup' | 'curls' | 'pushups' | 'jacks' | 'stretch' | 'wave' | 'clap'): void {
     if (this.playerMode !== 'on_foot') return;
     if (action === 'pickup') {
+      if (this.insideBuilding && this.nearRemote) {
+        this.holdingRemote = true;
+        this.activeInterior?.remoteMeshes?.forEach((m) => {
+          m.visible = false;
+        });
+        this.audio.playPhonePing();
+        this.spawnPopup('Picked up TV Remote', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.2, this.interiorPlayerZ, '#38bdf8');
+        if (!this.tvPoweredOn) this.toggleSmartTvPower();
+        this.setSmartTvOpen(true);
+        return;
+      }
       const target = this.nearbyItem ?? this.worldItemSys.findNearestPickupable(this.footX, this.footBody.y, this.footZ, 2.35);
       if (!target) {
         this.spawnPopup('Walk close to an item or shelf to pick up', this.footX, 2.1, this.footZ, '#cbd5e1');
@@ -10316,6 +10544,19 @@ export class SnowplowGameEngine {
       nearBookshelf: this.nearBookshelf,
       nearChair: this.nearChair,
       nearBed: this.nearBed,
+      nearRemote: this.nearRemote,
+      holdingRemote: this.holdingRemote,
+      nearTv: this.nearTv,
+      nearHorse: this.nearHorse,
+      ridingHorse: this.ridingHorse,
+      nearGardenCar: this.nearGardenCar,
+      smartTv: {
+        open: this.tvOpen,
+        poweredOn: this.tvPoweredOn,
+        channelId: this.tvChannelId,
+        volume: this.tvVolume,
+        muted: this.tvMuted,
+      },
       playerPosture: this.playerPosture,
       sleepPoseLabel:
         this.playerPosture === 'lying'
@@ -10538,6 +10779,16 @@ export class SnowplowGameEngine {
         this.setComputerOpen(true, 'mac');
       } else if (hits.some((h) => h.object.userData.isWindowsPc || h.object.userData.isComputerScreen)) {
         this.setComputerOpen(true, 'windows');
+      } else if (hits.some((h) => h.object.userData.isTvRemote || h.object.userData.isSmartTv)) {
+        if (!this.holdingRemote && hits.some((h) => h.object.userData.isTvRemote)) {
+          this.holdingRemote = true;
+          this.activeInterior.remoteMeshes?.forEach((m) => {
+            m.visible = false;
+          });
+          this.spawnPopup('Picked up TV Remote', this.interiorPlayerX, INTERIOR_ORIGIN_Y + 2.2, this.interiorPlayerZ, '#38bdf8');
+        }
+        if (!this.tvPoweredOn) this.toggleSmartTvPower();
+        this.setSmartTvOpen(true);
       }
     }
   };
@@ -10556,6 +10807,14 @@ export class SnowplowGameEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (this.computerOpen) return;
+    if (this.tvOpen) {
+      if (e.code === 'Escape') {
+        this.setSmartTvOpen(false);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    }
     const code = e.code;
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(code)) {
       e.preventDefault();
@@ -10700,6 +10959,7 @@ export class SnowplowGameEngine {
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.exitInteriorImmediate();
+    this.smartTvAudio.dispose();
     this.ambientTalk.stop();
     this.audio.dispose();
     this.jcbRig.dispose();

@@ -8,6 +8,7 @@ import { GameTextures } from '../textures';
 import { BuildingKind } from '../types';
 import { CIVIC_INTERIOR_DIMS, populateCivicInterior } from './civicInteriors';
 import { COMMERCE_INTERIOR_DIMS, populateCommerceInterior } from './commerceInteriors';
+import { modelAssetCache } from '../rendering/modelAssetCache';
 import { createRoadVehicle } from './vehicles';
 
 export const INTERIOR_ORIGIN_Y = -280;
@@ -62,7 +63,18 @@ export interface InteriorSceneRef {
   dressingZone?: { x: number; z: number; radius: number };
   bookshelfZone?: { x: number; z: number; radius: number };
   chairZone?: { x: number; z: number; radius: number; seatX: number; seatZ: number; yaw: number };
+  upperChairZone?: { x: number; z: number; radius: number; seatX: number; seatZ: number; yaw: number };
   bedZone?: { x: number; z: number; radius: number; lieX: number; lieY: number; lieZ: number; yaw: number };
+  upperBedZone?: { x: number; z: number; radius: number; lieX: number; lieY: number; lieZ: number; yaw: number };
+  smartTvCanvas?: HTMLCanvasElement;
+  smartTvCtx?: CanvasRenderingContext2D;
+  smartTvTex?: THREE.CanvasTexture;
+  tvZones?: Array<{ x: number; z: number; radius: number; floor?: 1 | 2 }>;
+  remoteZone?: Array<{ x: number; z: number; radius: number; floor?: 1 | 2 }>;
+  remoteMeshes?: THREE.Object3D[];
+  horseGroup?: THREE.Group;
+  horsePos?: { x: number; z: number; yaw: number };
+  gardenCarZone?: { x: number; z: number; radius: number };
   roomLights?: THREE.PointLight[];
   fireLight?: THREE.PointLight;
   interactiveZones?: Array<{ id: 'drawer' | 'fridge' | 'tap' | 'lights' | 'kettle'; label: string; x: number; z: number; radius: number }>;
@@ -310,6 +322,7 @@ export function buildBuildingInterior(
   const totalFloors = customFloors ?? cfg.floors ?? 1;
   const floorHeight = 4.9;
   const ramps: InteriorRamp[] = [];
+  const upperFloorZones: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   const npcMeshes: THREE.Group[] = [];
   const gymStations: GymStationRef[] = [];
   const showroomCars: ShowroomCarRef[] = [];
@@ -484,14 +497,14 @@ export function buildBuildingInterior(
       );
       tread.position.set(stairX, topY - stepRise * 0.5, centerZ);
       group.add(tread);
-      // Individual step ramp slice so player climbs step-by-step with zero teleport jump!
+      // Individual step ramp slice aligned 1:1 with tread slope (minZ = higher top step, maxZ = lower front edge!)
       ramps.push({
         minX: stairX - stairW * 0.54,
         maxX: stairX + stairW * 0.54,
         minZ: centerZ - stepDepth * 0.52,
         maxZ: centerZ + stepDepth * 0.52,
-        yStart: i * stepRise,
-        yEnd: topY,
+        yStart: topY,
+        yEnd: i * stepRise,
         axis: 'z',
       });
     }
@@ -510,10 +523,10 @@ export function buildBuildingInterior(
       minZ: -hd,
       maxZ: zTop + 0.8,
     };
-    // Flat walkable Floor 2 gallery decks
-    ramps.push({ minX: -hw, maxX: hw, minZ: -hd, maxZ: -hd + 7.1, yStart: deckY, yEnd: deckY, axis: 'z' });
-    ramps.push({ minX: -hw, maxX: -hw + 5.4, minZ: -hd, maxZ: hd - 3.5, yStart: deckY, yEnd: deckY, axis: 'z' });
-    ramps.push({ minX: hw - 5.4, maxX: hw, minZ: -hd, maxZ: hd - 3.5, yStart: deckY, yEnd: deckY, axis: 'z' });
+    // Flat walkable Floor 2 gallery decks belong in upperFloorZones (NOT ramps!) so Floor 1 players NEVER auto-teleport up!
+    upperFloorZones.push({ minX: -hw, maxX: hw, minZ: -hd, maxZ: -hd + 7.1 });
+    upperFloorZones.push({ minX: -hw, maxX: -hw + 5.4, minZ: -hd, maxZ: hd - 3.5 });
+    upperFloorZones.push({ minX: hw - 5.4, maxX: hw, minZ: -hd, maxZ: hd - 3.5 });
 
     const upLight = new THREE.PointLight(0xfff0d6, 4.2, hw * 3.0, 1.1);
     upLight.position.set(0, deckY + 3.2, -hd + 3.8);
@@ -522,7 +535,7 @@ export function buildBuildingInterior(
 
   let fireLight: THREE.PointLight | undefined;
 
-  if (totalFloors >= 2) {
+  if (totalFloors >= 2 && kind !== 'house') {
     addSecondFloorGallery();
   }
 
@@ -1312,9 +1325,27 @@ export function buildBuildingInterior(
     const crimsonMat = track(makeStandardMat({ color: 0x991b1b, roughness: 0.78 }));
     const porcelainMat = track(makeStandardMat({ color: 0xf8fafc, roughness: 0.18, metalness: 0.05 }));
     const tileFloorMat = track(makeStandardMat({ color: 0xeaf0f5, map: textures.interiorTileMap, roughness: 0.34 }));
-    const showerGlassMat = track(makeStandardMat({ color: 0x93c5fd, roughness: 0.08, transparent: true, opacity: 0.34 }));
-    const balconyGlassMat = track(makeStandardMat({ color: 0xbae6fd, roughness: 0.08, metalness: 0.12, transparent: true, opacity: 0.28 }));
+    const showerGlassMat = track(makeStandardMat({ color: 0x93c5fd, roughness: 0.08, transparent: true, opacity: 0.24, depthWrite: false }));
+    const balconyGlassMat = track(makeStandardMat({ color: 0xdbeafe, roughness: 0.08, metalness: 0.08, transparent: true, opacity: 0.14, depthWrite: false }));
     const screenMat = track(makeStandardMat({ color: 0x0f172a, emissive: 0x1e3a5f, emissiveIntensity: 0.65, roughness: 0.14 }));
+    // Shared live Smart TV CanvasTexture (updated ONLY when powered ON & player inside!)
+    const smartTvCanvas = document.createElement('canvas');
+    smartTvCanvas.width = 512;
+    smartTvCanvas.height = 288;
+    const smartTvCtx = smartTvCanvas.getContext('2d')!;
+    smartTvCtx.fillStyle = '#06090e';
+    smartTvCtx.fillRect(0, 0, 512, 288);
+    smartTvCtx.fillStyle = 'rgba(239,68,68,0.65)';
+    smartTvCtx.beginPath();
+    smartTvCtx.arc(494, 274, 3.2, 0, Math.PI * 2);
+    smartTvCtx.fill();
+    const smartTvTex = track(new THREE.CanvasTexture(smartTvCanvas));
+    smartTvTex.colorSpace = THREE.SRGBColorSpace;
+    const smartTvScreenMat = track(
+      new THREE.MeshBasicMaterial({
+        map: smartTvTex,
+      }),
+    );
     const partMat = track(makeStandardMat({ color: 0xeae1d2, roughness: 0.86 }));
     const gWallMat = track(makeStandardMat({ color: 0xf1e7d7, roughness: 0.84 }));
     const lampShadeMat = track(makeStandardMat({ color: 0xfef3c7, emissive: 0xfbbf24, emissiveIntensity: homeLightsOn ? 1.4 : 0.1, roughness: 0.48 }));
@@ -1422,8 +1453,23 @@ export function buildBuildingInterior(
     addBox(1.25, 0.46, 2.2, sofaX + 2.2, 0.23, sofaZ, hWoodWarm);
     addSolid(sofaX + 2.2, sofaZ, 0.68, 1.15, 1);
 
+    // Ground Floor Living Room Smart TV + Physical Table Remote!
     addBox(0.68, 0.72, 3.6, sofaX + 4.5, 0.36, sofaZ, hWoodDark);
-    addBox(0.1, 1.55, 2.9, sofaX + 4.5, 1.65, sofaZ, screenMat);
+    const gfTvFace = new THREE.Mesh(track(new THREE.PlaneGeometry(2.9, 1.62)), smartTvScreenMat);
+    gfTvFace.position.set(sofaX + 4.44, 1.65, sofaZ);
+    gfTvFace.rotation.y = -Math.PI / 2;
+    gfTvFace.userData.interactive = true;
+    gfTvFace.userData.isSmartTv = true;
+    group.add(gfTvFace);
+    villaSkipRoots.add(gfTvFace);
+    const tvRemoteMat = track(makeStandardMat({ color: 0x111827, roughness: 0.35, metalness: 0.3 }));
+    const gfRemote = new THREE.Mesh(track(new THREE.BoxGeometry(0.11, 0.035, 0.28)), tvRemoteMat);
+    gfRemote.position.set(sofaX + 2.15, 0.48, sofaZ - 0.15);
+    gfRemote.rotation.y = 0.25;
+    gfRemote.userData.interactive = true;
+    gfRemote.userData.isTvRemote = true;
+    group.add(gfRemote);
+    villaSkipRoots.add(gfRemote);
     addSolid(sofaX + 4.5, sofaZ, 0.42, 1.85, 1);
 
     // ------------------------------------------------------------------
@@ -1998,133 +2044,224 @@ export function buildBuildingInterior(
     addSolid(-16.5, -2.5, 1.85, 0.72, 2);
     addSolid(-16.5, -4.5, 0.85, 0.55, 2);
 
-    // FLOOR 2 — EXECUTIVE SKY LOUNGE & OLED CINEMA (East Wing)
+    // FLOOR 2 — EXECUTIVE SKY LOUNGE & 1,500-CHANNEL SMART TV OLED CINEMA (East Wing)
     addBox(0.32, 3.2, 6.6, 25.4, floor2Y + 1.8, -6.5, slateAccentMat);
-    addBox(0.1, 2.2, 5.2, 25.18, floor2Y + 1.85, -6.5, screenMat);
+    const oledFace = new THREE.Mesh(track(new THREE.PlaneGeometry(5.2, 2.75)), smartTvScreenMat);
+    oledFace.position.set(25.18, floor2Y + 1.85, -6.5);
+    oledFace.rotation.y = -Math.PI / 2;
+    oledFace.userData.interactive = true;
+    oledFace.userData.isSmartTv = true;
+    group.add(oledFace);
+    villaSkipRoots.add(oledFace);
     addBox(1.4, 0.52, 6.2, 16.5, floor2Y + 0.26, -6.5, sofaMat);
     addBox(0.35, 1.05, 6.2, 15.95, floor2Y + 0.68, -6.5, sofaMat);
     addBox(1.3, 0.44, 3.2, 19.6, floor2Y + 0.22, -6.5, marbleMat);
+    // Physical Table Remote on white marble coffee table in front of Floor 2 sofa!
+    const f2Remote = new THREE.Mesh(track(new THREE.BoxGeometry(0.12, 0.04, 0.3)), tvRemoteMat);
+    f2Remote.position.set(19.6, floor2Y + 0.46, -6.2);
+    f2Remote.rotation.y = -0.3;
+    f2Remote.userData.interactive = true;
+    f2Remote.userData.isTvRemote = true;
+    group.add(f2Remote);
+    villaSkipRoots.add(f2Remote);
     addSolid(16.5, -6.5, 0.8, 3.15, 2);
     addSolid(19.6, -6.5, 0.7, 1.65, 2);
 
+    const upperChairZone = { x: 17.8, z: -6.5, radius: 3.1, seatX: 16.8, seatZ: -6.5, yaw: Math.PI / 2 };
+    const upperBedZone = { x: kBedX + 2.2, z: kBedZ + 0.8, radius: 3.2, lieX: kBedX, lieY: floor2Y + 0.78, lieZ: kBedZ, yaw: 0 };
+
     // ------------------------------------------------------------------
-    // E) PRIVATE ENCLOSED OUTDOOR LAWN / GARDEN (z ∈ [6.5, 21.0])
-    //    Manicured grass, marble patio, limestone path, perimeter stone walls,
-    //    open entrance gate, sparkling fountain, pergola & instanced trees/lamps!
+    // E) 10X PRIVATE ENCLOSED LUXURY GARDEN (x ∈ [-62, 62], z ∈ [6.5, 68.0])
+    //    ~7,626 m² lush estate lawn with imported .glb Oak Trees,
+    //    1 animated/interactive Horse & 1 drivable Ferrari F8 Supercar!
     // ------------------------------------------------------------------
-    const lawnGeo = track(new THREE.PlaneGeometry(villaW + 1.4, 14.8));
+    const lawnHalfW = 62.0;
+    const lawnW = lawnHalfW * 2;
+    const lawnMinZ = villaFrontZ; // 6.5
+    const lawnMaxZ = 68.0;
+    const lawnDepth = lawnMaxZ - lawnMinZ;
+    const lawnCenterZ = (lawnMinZ + lawnMaxZ) * 0.5;
+    const lawnGeo = track(new THREE.PlaneGeometry(lawnW, lawnDepth));
     lawnGeo.rotateX(-Math.PI / 2);
     const lawn = new THREE.Mesh(lawnGeo, grassMat);
-    lawn.position.set(0, 0.02, 13.8);
+    lawn.position.set(0, 0.0, lawnCenterZ);
     lawn.receiveShadow = true;
     group.add(lawn);
 
-    // Elevated marble front porch patio under balcony
-    addBox(31.2, 0.08, 3.8, 0, 0.04, 8.4, marbleMat);
-    // Limestone walkway from patio to estate front gate
-    addBox(5.6, 0.07, 11.8, 0, 0.035, 15.6, pathStoneMat);
+    // Grand marble porch patio + wide private paved driveway leading to front estate gate
+    addBox(34.0, 0.08, 4.2, 0, 0.04, 8.6, marbleMat);
+    addBox(9.2, 0.07, 56.0, 0, 0.035, 38.0, pathStoneMat);
+    // Side Ferrari parking apron connected cleanly to main driveway
+    addBox(14.5, 0.07, 9.6, 12.2, 0.036, 17.5, pathStoneMat);
 
-    // Stone Perimeter Boundary Walls (open front gate x ∈ [-3.6, 3.6], z = 21.0)
-    const wallH = 2.4;
-    addBox(0.65, wallH, 15.0, -26.7, wallH * 0.5, 13.8, stoneWallMat);
-    addBox(0.65, wallH, 15.0, 26.7, wallH * 0.5, 13.8, stoneWallMat);
-    addBox(23.1, wallH, 0.65, -15.2, wallH * 0.5, 21.0, stoneWallMat);
-    addBox(23.1, wallH, 0.65, 15.2, wallH * 0.5, 21.0, stoneWallMat);
-    // Wall capstones
-    addBox(0.85, 0.22, 15.2, -26.7, wallH + 0.11, 13.8, stoneCapMat);
-    addBox(0.85, 0.22, 15.2, 26.7, wallH + 0.11, 13.8, stoneCapMat);
-    addBox(23.3, 0.22, 0.85, -15.2, wallH + 0.11, 21.0, stoneCapMat);
-    addBox(23.3, 0.22, 0.85, 15.2, wallH + 0.11, 21.0, stoneCapMat);
-    // Gate Pillars + Open Wrought-Iron Leaves + Brass Exit Beacon
-    for (const gx of [-3.9, 3.9]) {
-      addBox(0.95, 3.4, 0.95, gx, 1.7, 21.0, stoneCapMat);
-      const orb = new THREE.Mesh(track(new THREE.SphereGeometry(0.28, 10, 8)), lampShadeMat);
-      orb.position.set(gx, 3.68, 21.0);
+    // Stone Perimeter Boundary Walls (open front gate x ∈ [-5.2, 5.2], z = 68.0)
+    const wallH = 2.6;
+    addBox(0.8, wallH, lawnDepth, -lawnHalfW, wallH * 0.5, lawnCenterZ, stoneWallMat);
+    addBox(0.8, wallH, lawnDepth, lawnHalfW, wallH * 0.5, lawnCenterZ, stoneWallMat);
+    addBox(lawnHalfW - 5.2, wallH, 0.8, -(lawnHalfW + 5.2) * 0.5, wallH * 0.5, lawnMaxZ, stoneWallMat);
+    addBox(lawnHalfW - 5.2, wallH, 0.8, (lawnHalfW + 5.2) * 0.5, wallH * 0.5, lawnMaxZ, stoneWallMat);
+    // Back flank walls connecting villa sides to outer estate garden walls
+    addBox(lawnHalfW - villaHalfW, wallH, 0.8, -(lawnHalfW + villaHalfW) * 0.5, wallH * 0.5, villaFrontZ, stoneWallMat);
+    addBox(lawnHalfW - villaHalfW, wallH, 0.8, (lawnHalfW + villaHalfW) * 0.5, wallH * 0.5, villaFrontZ, stoneWallMat);
+    // Gate Pillars + Open Iron Leaves + Exit Beacon
+    for (const gx of [-5.6, 5.6]) {
+      addBox(1.1, 3.8, 1.1, gx, 1.9, lawnMaxZ, stoneCapMat);
+      const orb = new THREE.Mesh(track(new THREE.SphereGeometry(0.32, 10, 8)), lampShadeMat);
+      orb.position.set(gx, 4.1, lawnMaxZ);
       group.add(orb);
       villaSkipRoots.add(orb);
-      const leaf = addBox(2.6, 2.3, 0.12, gx + (gx < 0 ? -1.45 : 1.45), 1.15, 20.6, ironMat);
-      leaf.rotation.y = gx < 0 ? 0.55 : -0.55;
-      addSolid(gx, 21.0, 0.55, 0.55, 1);
+      const leaf = addBox(3.4, 2.5, 0.12, gx + (gx < 0 ? -1.8 : 1.8), 1.25, lawnMaxZ - 0.8, ironMat);
+      leaf.rotation.y = gx < 0 ? 0.65 : -0.65;
+      addSolid(gx, lawnMaxZ, 0.6, 0.6, 1);
     }
     const exitSign = new THREE.Mesh(
-      track(new THREE.BoxGeometry(2.2, 0.48, 0.16)),
+      track(new THREE.BoxGeometry(2.6, 0.52, 0.16)),
       track(makeStandardMat({ color: 0x22c55e, emissive: 0x16a34a, emissiveIntensity: 1.45 })),
     );
-    exitSign.position.set(0, 3.25, 20.85);
+    exitSign.position.set(0, 3.6, lawnMaxZ - 0.15);
     group.add(exitSign);
     villaSkipRoots.add(exitSign);
-    addSolid(-26.7, 13.8, 0.45, 7.5, 1);
-    addSolid(26.7, 13.8, 0.45, 7.5, 1);
-    addSolid(-15.2, 21.0, 11.6, 0.45, 1);
-    addSolid(15.2, 21.0, 11.6, 0.45, 1);
+    addSolid(-lawnHalfW, lawnCenterZ, 0.5, lawnDepth * 0.5, 1);
+    addSolid(lawnHalfW, lawnCenterZ, 0.5, lawnDepth * 0.5, 1);
+    addSolid(-(lawnHalfW + 5.2) * 0.5, lawnMaxZ, (lawnHalfW - 5.2) * 0.5, 0.5, 1);
+    addSolid((lawnHalfW + 5.2) * 0.5, lawnMaxZ, (lawnHalfW - 5.2) * 0.5, 0.5, 1);
+    addSolid(-(lawnHalfW + villaHalfW) * 0.5, villaFrontZ, (lawnHalfW - villaHalfW) * 0.5, 0.5, 1);
+    addSolid((lawnHalfW + villaHalfW) * 0.5, villaFrontZ, (lawnHalfW - villaHalfW) * 0.5, 0.5, 1);
 
     // Sparkling Circular Fountain (West Lawn)
-    const fX = -13.5;
-    const fZ = 14.8;
-    const fRim = new THREE.Mesh(track(new THREE.TorusGeometry(2.8, 0.36, 8, 24)), stoneWallMat);
+    const fX = -16.5;
+    const fZ = 20.5;
+    const fRim = new THREE.Mesh(track(new THREE.TorusGeometry(3.2, 0.4, 8, 24)), stoneWallMat);
     fRim.rotation.x = Math.PI / 2;
     fRim.position.set(fX, 0.35, fZ);
-    const fWater = new THREE.Mesh(track(new THREE.CircleGeometry(2.65, 20)), fountainWaterMat);
+    const fWater = new THREE.Mesh(track(new THREE.CircleGeometry(3.0, 20)), fountainWaterMat);
     fWater.rotation.x = -Math.PI / 2;
     fWater.position.set(fX, 0.46, fZ);
-    const fSpire = new THREE.Mesh(track(new THREE.CylinderGeometry(0.18, 0.45, 1.8, 10)), marbleMat);
-    fSpire.position.set(fX, 0.9, fZ);
+    const fSpire = new THREE.Mesh(track(new THREE.CylinderGeometry(0.2, 0.5, 2.0, 10)), marbleMat);
+    fSpire.position.set(fX, 1.0, fZ);
     group.add(fRim, fWater, fSpire);
-    addSolid(fX, fZ, 3.0, 3.0, 1);
+    addSolid(fX, fZ, 3.4, 3.4, 1);
 
-    // Luxury Outdoor Garden Pergola & Teak Seating (East Lawn)
-    const pX = 13.5;
-    const pZ = 14.8;
-    for (const px of [-2.4, 2.4]) {
-      for (const pz of [-2.0, 2.0]) {
-        addBox(0.28, 3.0, 0.28, pX + px, 1.5, pZ + pz, hWoodDark);
+    // Luxury Garden Pergola & Teak Seating (East Lawn)
+    const pX = 28.0;
+    const pZ = 34.0;
+    for (const px of [-2.8, 2.8]) {
+      for (const pz of [-2.4, 2.4]) {
+        addBox(0.3, 3.2, 0.3, pX + px, 1.6, pZ + pz, hWoodDark);
       }
     }
-    addBox(5.6, 0.22, 4.8, pX, 3.08, pZ, hWoodWarm);
-    addBox(3.4, 0.46, 0.9, pX, 0.23, pZ, hWoodWarm);
-    addBox(3.4, 0.9, 0.22, pX, 0.62, pZ - 0.38, sofaMat);
-    addSolid(pX, pZ, 1.8, 0.6, 1);
+    addBox(6.4, 0.24, 5.6, pX, 3.28, pZ, hWoodWarm);
+    addBox(3.8, 0.46, 0.95, pX, 0.23, pZ, hWoodWarm);
+    addBox(3.8, 0.92, 0.24, pX, 0.64, pZ - 0.38, sofaMat);
+    addSolid(pX, pZ, 2.0, 0.65, 1);
 
-    // Instanced Lawn Trees (2 draw calls total!), Clipped Hedges & Garden Bollard Lamps!
+    // Parked Luxury Ferrari F8 Supercar on the private paved driveway outside the house!
+    const ferrariRig = createRoadVehicle('audi', textures, 0xdc2626, 0);
+    ferrariRig.root.position.set(12.8, 0.08, 17.5);
+    ferrariRig.root.rotation.y = -Math.PI * 0.5;
+    group.add(ferrariRig.root);
+    villaSkipRoots.add(ferrariRig.root);
+    disposables.push(ferrariRig);
+    const gardenCarZone = { x: 12.8, z: 17.5, radius: 4.5 };
+
+    // 1 Animated & Interactive 3D Horse grazing/roaming across the 10x garden meadow!
+    const horseGroup = new THREE.Group();
+    const horseCoat = track(makeStandardMat({ color: 0x6b3f24, roughness: 0.78 }));
+    const horseDark = track(makeStandardMat({ color: 0x26150b, roughness: 0.85 }));
+    const horseBody = new THREE.Mesh(track(new THREE.BoxGeometry(0.82, 0.86, 1.95)), horseCoat);
+    horseBody.position.set(0, 1.32, 0);
+    const horseNeck = new THREE.Mesh(track(new THREE.BoxGeometry(0.42, 0.92, 0.48)), horseCoat);
+    horseNeck.position.set(0, 1.88, 0.82);
+    horseNeck.rotation.x = 0.52;
+    const horseHead = new THREE.Mesh(track(new THREE.BoxGeometry(0.36, 0.36, 0.78)), horseCoat);
+    horseHead.position.set(0, 2.2, 1.24);
+    horseHead.rotation.x = 0.28;
+    const horseMane = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 0.86, 0.16)), horseDark);
+    horseMane.position.set(0, 1.92, 0.58);
+    horseMane.rotation.x = 0.52;
+    const horseTail = new THREE.Mesh(track(new THREE.BoxGeometry(0.16, 0.92, 0.18)), horseDark);
+    horseTail.position.set(0, 1.22, -1.04);
+    horseTail.rotation.x = -0.22;
+    const hLegGeo = track(new THREE.BoxGeometry(0.18, 1.05, 0.18));
+    const hLegs: THREE.Mesh[] = [];
+    for (const [lx, lz] of [[-0.28, 0.68], [0.28, 0.68], [-0.28, -0.68], [0.28, -0.68]]) {
+      const leg = new THREE.Mesh(hLegGeo, horseCoat);
+      leg.position.set(lx, 0.52, lz);
+      horseGroup.add(leg);
+      hLegs.push(leg);
+    }
+    horseGroup.add(horseBody, horseNeck, horseHead, horseMane, horseTail);
+    const horsePos = { x: -24.0, z: 38.0, yaw: 0.4 };
+    horseGroup.position.set(horsePos.x, 0, horsePos.z);
+    group.add(horseGroup);
+    villaSkipRoots.add(horseGroup);
+
+    // 24 Estate Trees — instant crisp instanced oaks (2 draw calls) + async real .glb oak pack upgrade!
     const treeCoords: Array<[number, number, number]> = [
-      [-23.5, 10.5, 1.15],
-      [-23.5, 18.2, 1.05],
-      [-7.2, 18.2, 0.92],
-      [7.2, 18.2, 0.92],
-      [23.5, 10.5, 1.15],
-      [23.5, 18.2, 1.05],
-      [-18.8, 14.8, 0.85],
-      [19.2, 14.8, 0.85],
+      [-52, 14, 1.45], [-42, 19, 1.25], [-34, 12, 1.15], [-54, 34, 1.55],
+      [-45, 42, 1.35], [-38, 56, 1.4],  [-52, 58, 1.5],  [-22, 58, 1.28],
+      [-14, 48, 1.1],  [-28, 26, 1.05], [52, 14, 1.45],  [42, 19, 1.25],
+      [34, 12, 1.15],  [54, 34, 1.55],  [45, 44, 1.35],  [38, 58, 1.45],
+      [52, 58, 1.5],   [22, 58, 1.28],  [14, 46, 1.12],  [34, 24, 1.08],
+      [-12, 62, 1.15], [12, 62, 1.15],  [-46, 26, 1.2],  [46, 26, 1.2],
     ];
-    const trunkInst = new THREE.InstancedMesh(track(new THREE.CylinderGeometry(0.22, 0.32, 3.2, 8)), trunkMat, treeCoords.length);
-    const leafInst = new THREE.InstancedMesh(track(new THREE.DodecahedronGeometry(1.75, 1)), leafMat, treeCoords.length);
+    const trunkInst = new THREE.InstancedMesh(track(new THREE.CylinderGeometry(0.26, 0.4, 3.8, 8)), trunkMat, treeCoords.length);
+    const leafInst = new THREE.InstancedMesh(track(new THREE.DodecahedronGeometry(2.3, 1)), leafMat, treeCoords.length);
     treeCoords.forEach(([tx, tz, sc], i) => {
-      dummy.position.set(tx, 1.6 * sc, tz);
+      dummy.position.set(tx, 1.9 * sc, tz);
       dummy.rotation.set(0, i * 0.8, 0);
       dummy.scale.setScalar(sc);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(tx, 3.7 * sc, tz);
-      dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.15);
+      dummy.position.set(tx, 4.4 * sc, tz);
+      dummy.scale.set(sc * 1.18, sc * 0.96, sc * 1.18);
       dummy.updateMatrix();
       leafInst.setMatrixAt(i, dummy.matrix);
     });
     trunkInst.instanceMatrix.needsUpdate = true;
     leafInst.instanceMatrix.needsUpdate = true;
-    group.add(trunkInst, leafInst);
-    villaSkipRoots.add(trunkInst);
-    villaSkipRoots.add(leafInst);
+    const treeFallbackGroup = new THREE.Group();
+    treeFallbackGroup.add(trunkInst, leafInst);
+    group.add(treeFallbackGroup);
+    villaSkipRoots.add(treeFallbackGroup);
 
-    // Clipped Hedges along lawn borders (1 draw call!)
+    // Asynchronously pull real imported oak tree clones from public/assets/models/oak_forest_-_256_trees_pack_low-poly.glb
+    let disposedVilla = false;
+    void modelAssetCache
+      .loadCachedGlbGroup('/assets/models/oak_forest_-_256_trees_pack_low-poly.glb')
+      .then((packRoot) => {
+        if (disposedVilla) return;
+        const candidates: THREE.Object3D[] = [];
+        packRoot.children.forEach((c) => {
+          if (candidates.length < 4 && ((c as THREE.Mesh).isMesh || c.children.length > 0)) {
+            candidates.push(c);
+          }
+        });
+        if (candidates.length === 0) return;
+        const glbTreeGrp = new THREE.Group();
+        treeCoords.forEach(([tx, tz, sc], i) => {
+          const proto = candidates[i % candidates.length];
+          const clone = proto.clone(true);
+          clone.position.set(tx, 0, tz);
+          clone.rotation.y = (i * 1.7) % (Math.PI * 2);
+          clone.scale.setScalar(sc * 0.72);
+          glbTreeGrp.add(clone);
+        });
+        treeFallbackGroup.visible = false;
+        group.add(glbTreeGrp);
+      })
+      .catch(() => {});
+
+    // Clipped Hedges along estate driveway & borders (1 draw call!)
     const hedgeSpots: Array<[number, number, number, number]> = [
-      [-15.2, 19.9, 14.0, 1.0],
-      [15.2, 19.9, 14.0, 1.0],
-      [-25.5, 14.0, 1.1, 11.5],
-      [25.5, 14.0, 1.1, 11.5],
+      [-32, 66.4, 48.0, 1.2],
+      [32, 66.4, 48.0, 1.2],
+      [-60.2, 37.0, 1.2, 56.0],
+      [60.2, 37.0, 1.2, 56.0],
     ];
-    const hedgeInst = new THREE.InstancedMesh(track(new THREE.BoxGeometry(1, 0.95, 1)), hedgeMat, hedgeSpots.length);
+    const hedgeInst = new THREE.InstancedMesh(track(new THREE.BoxGeometry(1, 1.05, 1)), hedgeMat, hedgeSpots.length);
     hedgeSpots.forEach(([hx, hz, sx, sz], i) => {
-      dummy.position.set(hx, 0.48, hz);
+      dummy.position.set(hx, 0.52, hz);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.set(sx, 1, sz);
       dummy.updateMatrix();
@@ -2134,12 +2271,11 @@ export function buildBuildingInterior(
     group.add(hedgeInst);
     villaSkipRoots.add(hedgeInst);
 
-    // Warm Garden Bollard Lamps lining the limestone walkway (1 draw call!)
-    const bollardPts: Array<[number, number]> = [
-      [-3.3, 10.6], [3.3, 10.6],
-      [-3.3, 14.4], [3.3, 14.4],
-      [-3.3, 18.2], [3.3, 18.2],
-    ];
+    // Warm Garden Bollard Lamps lining the grand driveway (1 draw call!)
+    const bollardPts: Array<[number, number]> = [];
+    for (let bz = 12; bz <= 64; bz += 8.5) {
+      bollardPts.push([-5.2, bz], [5.2, bz]);
+    }
     const bollardInst = new THREE.InstancedMesh(track(new THREE.CylinderGeometry(0.11, 0.14, 0.85, 8)), lampShadeMat, bollardPts.length);
     bollardPts.forEach(([bx, bz], i) => {
       dummy.position.set(bx, 0.425, bz);
@@ -2248,18 +2384,36 @@ export function buildBuildingInterior(
         propState.lastClockSec = sec;
         drawLiveClock();
       }
+      // Smooth animated horse roaming/grazing in the 10x garden meadow!
+      const hAng = elapsed * 0.16;
+      const hx = -24.0 + Math.cos(hAng) * 11.5;
+      const hz = 39.0 + Math.sin(hAng * 0.8) * 9.5;
+      const dx = -Math.sin(hAng) * 11.5 * 0.16;
+      const dz = Math.cos(hAng * 0.8) * 9.5 * 0.8 * 0.16;
+      horsePos.x = hx;
+      horsePos.z = hz;
+      horsePos.yaw = Math.atan2(dx, dz);
+      horseGroup.position.set(hx, 0, hz);
+      horseGroup.rotation.y = horsePos.yaw;
+      const hSwing = Math.sin(elapsed * 4.2) * 0.28;
+      hLegs[0].rotation.x = hSwing;
+      hLegs[1].rotation.x = -hSwing;
+      hLegs[2].rotation.x = -hSwing;
+      hLegs[3].rotation.x = hSwing;
+      horseNeck.rotation.x = 0.52 + Math.sin(elapsed * 1.1) * 0.16;
+      horseTail.rotation.z = Math.sin(elapsed * 2.6) * 0.18;
     };
 
     void title;
 
     return {
       group,
-      halfW: villaHalfW - 0.85,
-      halfD: 21.1,
+      halfW: lawnHalfW - 1.2,
+      halfD: lawnMaxZ - 1.2,
       spawnX: 0,
       spawnZ: 3.4,
       exitX: 0,
-      exitZ: 19.8,
+      exitZ: lawnMaxZ - 2.5,
       totalFloors: 2,
       floorHeight: floor2Y,
       ramps,
@@ -2281,13 +2435,31 @@ export function buildBuildingInterior(
       dressingZone,
       bookshelfZone,
       chairZone,
+      upperChairZone,
       bedZone,
+      upperBedZone,
+      smartTvCanvas,
+      smartTvCtx,
+      smartTvTex,
+      tvZones: [
+        { x: sofaX + 3.2, z: sofaZ, radius: 4.5, floor: 1 },
+        { x: 20.5, z: -6.5, radius: 6.5, floor: 2 },
+      ],
+      remoteZone: [
+        { x: sofaX + 2.15, z: sofaZ, radius: 2.6, floor: 1 },
+        { x: 19.6, z: -6.2, radius: 2.8, floor: 2 },
+      ],
+      remoteMeshes: [gfRemote, f2Remote],
+      horseGroup,
+      horsePos,
+      gardenCarZone,
       roomLights,
       fireLight,
       interactiveZones,
       toggleProp,
       updateInteriorLive,
       dispose: () => {
+        disposedVilla = true;
         for (const d of disposables) d.dispose();
       },
     };
@@ -2307,6 +2479,7 @@ export function buildBuildingInterior(
     floorHeight,
     ramps,
     obstacleBoxes,
+    upperFloorZones,
     stairTopZone,
     npcCount: npcMeshes.length,
     npcMeshes,

@@ -535,6 +535,19 @@ export interface HudSnapshot {
   nearBookshelf: boolean;
   nearChair: boolean;
   nearBed: boolean;
+  nearRemote?: boolean;
+  holdingRemote?: boolean;
+  nearTv?: boolean;
+  nearHorse?: boolean;
+  ridingHorse?: boolean;
+  nearGardenCar?: boolean;
+  smartTv?: {
+    open: boolean;
+    poweredOn: boolean;
+    channelId: number;
+    volume: number;
+    muted: boolean;
+  };
   playerPosture: PlayerPosture;
   sleepPoseLabel: string;
   flashlightOn?: boolean;

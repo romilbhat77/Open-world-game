@@ -375,19 +375,8 @@ export function createPersonCharacter(
     cloned.root.add(phoneProp);
   }
 
-  // Trailing scarf tail for player
-  let scarfTail: THREE.Group | undefined;
-  if (isPlayer) {
-    scarfTail = new THREE.Group();
-    scarfTail.position.set(0.06, 1.45, -0.15);
-    const scarfMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(0.12, 0.42, 0.024),
-      new THREE.MeshStandardMaterial({ color: capColor, roughness: 0.85 }),
-    );
-    scarfMesh.position.y = -0.21;
-    scarfTail.add(scarfMesh);
-    cloned.root.add(scarfTail);
-  }
+  // Clean avatar silhouette (no boxy black chest/back scarf mesh)
+  const scarfTail: THREE.Group | undefined = undefined;
 
   return {
     root: cloned.root,

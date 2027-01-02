@@ -185,7 +185,21 @@ export function GameHud({
               ? `Wake Up (${snap.sleepPoseLabel || 'Sleeping'})`
               : snap.playerPosture === 'sitting'
                 ? 'Stand Up'
-                : canShopCounter && snap.insideShop
+                : snap.ridingHorse
+                  ? 'Dismount Estate Horse'
+                  : inside && snap.nearHorse
+                    ? 'Ride Estate Horse'
+                    : inside && snap.nearGardenCar
+                      ? 'Drive Ferrari F8 to City'
+                      : inside && snap.nearRemote && !snap.holdingRemote
+                        ? 'Pick Up TV Remote'
+                        : inside && snap.nearTv
+                          ? 'Control Smart TV'
+                          : inside && snap.nearBed
+                            ? 'Lie Down / Rest'
+                            : inside && snap.nearChair
+                              ? 'Sit on Sofa'
+                              : canShopCounter && snap.insideShop
                   ? snap.heldItemInfo && !snap.heldItemInfo.paid
                     ? `Pay ₹${snap.heldItemInfo.price} for ${snap.heldItemInfo.name}`
                     : `Talk to ${snap.insideShop.shopkeeperName}`

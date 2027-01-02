@@ -8,6 +8,7 @@ import { LibraryReaderModal } from './components/LibraryReaderModal';
 import { NpcChatModal } from './components/NpcChatModal';
 import { QualitySettingsModal } from './components/QualitySettingsModal';
 import { ShopMenuModal } from './components/ShopMenuModal';
+import { SmartTvRemoteHud } from './components/SmartTvRemoteHud';
 import { TitleOverlay } from './components/TitleOverlay';
 import { TouchControls } from './components/TouchControls';
 import { SRINAGAR_STATION_X, RAIL_TRACK_Z } from './game/cityLayout';
@@ -447,6 +448,20 @@ export default function App() {
             open={libraryOpen}
             sourceLabel={librarySource}
             onClose={() => setLibraryOpen(false)}
+          />
+          <SmartTvRemoteHud
+            open={Boolean(snap.smartTv?.open)}
+            poweredOn={Boolean(snap.smartTv?.poweredOn)}
+            channelId={snap.smartTv?.channelId ?? 1}
+            volume={snap.smartTv?.volume ?? 65}
+            muted={Boolean(snap.smartTv?.muted)}
+            holdingRemote={Boolean(snap.holdingRemote)}
+            onClose={() => engineRef.current?.setSmartTvOpen(false)}
+            onTogglePower={() => engineRef.current?.toggleSmartTvPower()}
+            onSelectChannel={(id) => engineRef.current?.setSmartTvChannel(id)}
+            onStepChannel={(delta) => engineRef.current?.stepSmartTvChannel(delta)}
+            onSetVolume={(vol) => engineRef.current?.setSmartTvVolume(vol)}
+            onToggleMute={() => engineRef.current?.toggleSmartTvMute()}
           />
           {talkingPerson && (
             <NpcChatModal
