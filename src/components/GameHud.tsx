@@ -283,6 +283,22 @@ export function GameHud({
             <span>{snap.perfStats.physicsMs} ms</span>
           </div>
           <div className="flex items-center justify-between gap-4">
+            <span className="text-[#9fb2c3]">World</span>
+            <span>{snap.perfStats.worldMs ?? 0} ms</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[#9fb2c3]">NPC/AI</span>
+            <span>{snap.perfStats.npcMs ?? 0} ms</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[#9fb2c3]">Render</span>
+            <span>{snap.perfStats.renderMs ?? 0} ms</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[#9fb2c3]">UI Sync</span>
+            <span>{snap.perfStats.uiSyncMs ?? 0} ms</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
             <span className="text-[#9fb2c3]">Draws</span>
             <span className={snap.perfStats.drawCalls < 200 ? 'text-[#4ade80]' : snap.perfStats.drawCalls <= 350 ? 'text-[#fde047]' : 'text-[#fb7185]'}>
               {snap.perfStats.drawCalls}

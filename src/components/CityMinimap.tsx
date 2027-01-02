@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { getCityLayout, JAMMU_STATION_X, RAIL_TRACK_Z, SRINAGAR_STATION_X } from '../game/cityLayout';
 import { INDIAN_STATES, NATIONAL_RAIL_END_X } from '../game/indiaStates';
 import { GpsWaypoint, MinimapSnapshot } from '../game/types';
@@ -19,7 +19,9 @@ interface CityMinimapProps {
   gpsWaypoint?: GpsWaypoint | null;
 }
 
-const SIZE = 164;
+const LOGICAL_SIZE = 164;
+const RENDER_SCALE = 2; // crisp 328x328 backing buffer
+const REDRAW_INTERVAL_MS = 100; // strict 10 FPS max canvas redraw
 
 type ZoomMode = 'city' | 'valley' | 'india';
 
@@ -30,7 +32,7 @@ function formatMiniClock(hourFloat: number): string {
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
 }
 
-export function CityMinimap({
+export const CityMinimap = memo(function CityMinimap({
   minimap,
   districtLabel,
   stateName,
@@ -48,42 +50,346 @@ export function CityMinimap({
   const staticCity = useMemo(() => getCityLayout(1), []);
   const [zoom, setZoom] = useState<ZoomMode>('city');
 
-  const inJammu = minimap.playerX > 1450 && minimap.playerX < 2600;
-  const inHighway = minimap.playerX > 720 && minimap.playerX <= 1450;
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const staticCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const staticCacheKeyRef = useRef<string>('');
+  const lastDrawMsRef = useRef<number>(0);
 
-  let span = 960;
-  let centerX = 0;
-  let centerZ = 0;
-  if (zoom === 'india') {
-    span = 4000;
-    centerX = 800;
-    centerZ = 0;
-  } else if (zoom === 'valley') {
-    span = 2600;
-    centerX = minimap.playerX > 2600 ? minimap.playerX : inJammu ? 2000 : 320;
-    centerZ = 0;
-  } else {
-    span = inJammu ? 760 : inHighway ? 1400 : 980;
-    centerX = minimap.playerX > 2600 ? minimap.playerX : inJammu ? 2000 : inHighway ? minimap.playerX : 0;
-    centerZ = inJammu ? 0 : inHighway ? 0 : minimap.playerZ * 0.2;
-  }
+  // Latest props ref so the 100ms throttled draw loop never restarts timers or stalls React
+  const latestRef = useRef({ minimap, gpsWaypoint, zoom });
+  latestRef.current = { minimap, gpsWaypoint, zoom };
 
-  const half = span * 0.5;
-  const toSvgX = (v: number) => ((v - centerX + half) / span) * SIZE;
-  const toSvgZ = (v: number) => ((v - centerZ + half) / span) * SIZE;
-  const toLen = (len: number) => (len / span) * SIZE;
+  const drawFrame = (force = false) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const now = performance.now();
+    if (!force && now - lastDrawMsRef.current < REDRAW_INTERVAL_MS) return;
+    lastDrawMsRef.current = now;
 
-  const px = Math.max(4, Math.min(SIZE - 4, toSvgX(minimap.playerX)));
-  const py = Math.max(4, Math.min(SIZE - 4, toSvgZ(minimap.playerZ)));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
 
-  const fx = Math.sin(minimap.playerYaw);
-  const fy = Math.cos(minimap.playerYaw);
-  const rx = fy;
-  const ry = -fx;
+    const { minimap: mm, gpsWaypoint: wp, zoom: zMode } = latestRef.current;
+    const inJammu = mm.playerX > 1450 && mm.playerX < 2600;
+    const inHighway = mm.playerX > 720 && mm.playerX <= 1450;
 
-  const tip = `${(px + fx * 6.5).toFixed(1)},${(py + fy * 6.5).toFixed(1)}`;
-  const left = `${(px - fx * 4.2 - rx * 3.8).toFixed(1)},${(py - fy * 4.2 - ry * 3.8).toFixed(1)}`;
-  const right = `${(px - fx * 4.2 + rx * 3.8).toFixed(1)},${(py - fy * 4.2 + ry * 3.8).toFixed(1)}`;
+    let span = 960;
+    let centerX = 0;
+    let centerZ = 0;
+    if (zMode === 'india') {
+      span = 4000;
+      centerX = 800;
+      centerZ = 0;
+    } else if (zMode === 'valley') {
+      span = 2600;
+      centerX = mm.playerX > 2600 ? mm.playerX : inJammu ? 2000 : 320;
+      centerZ = 0;
+    } else {
+      span = inJammu ? 760 : inHighway ? 1400 : 980;
+      centerX = mm.playerX > 2600 ? mm.playerX : inJammu ? 2000 : inHighway ? mm.playerX : 0;
+      centerZ = inJammu ? 0 : inHighway ? 0 : mm.playerZ * 0.2;
+    }
+
+    // Snap static map cache key slightly so moving smoothly doesn't rebuild the offscreen map every tick
+    const snapCx = Math.round(centerX / 20) * 20;
+    const snapCz = Math.round(centerZ / 20) * 20;
+    const bg = inJammu && zMode === 'city' ? '#3a3022' : '#1b2833';
+    const cacheKey = `${zMode}|${span}|${snapCx}|${snapCz}|${bg}`;
+
+    const bufSize = LOGICAL_SIZE * RENDER_SCALE;
+    const half = span * 0.5;
+    const toX = (v: number) => ((v - snapCx + half) / span) * LOGICAL_SIZE;
+    const toZ = (v: number) => ((v - snapCz + half) / span) * LOGICAL_SIZE;
+    const toLen = (len: number) => (len / span) * LOGICAL_SIZE;
+
+    if (!staticCanvasRef.current) {
+      const off = document.createElement('canvas');
+      off.width = bufSize;
+      off.height = bufSize;
+      staticCanvasRef.current = off;
+    }
+
+    if (staticCacheKeyRef.current !== cacheKey) {
+      staticCacheKeyRef.current = cacheKey;
+      const off = staticCanvasRef.current;
+      const sctx = off.getContext('2d');
+      if (sctx) {
+        sctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
+        sctx.fillStyle = bg;
+        sctx.fillRect(0, 0, LOGICAL_SIZE, LOGICAL_SIZE);
+
+        // Lakes
+        sctx.fillStyle = '#256f8a';
+        for (let i = 0; i < staticCity.lakes.length; i++) {
+          const lk = staticCity.lakes[i];
+          sctx.fillRect(
+            toX(lk.cx - lk.w * 0.5),
+            toZ(lk.cz - lk.d * 0.5),
+            Math.max(2, toLen(lk.w)),
+            Math.max(2, toLen(lk.d)),
+          );
+        }
+
+        // Parks
+        for (let i = 0; i < staticCity.parks.length; i++) {
+          const pk = staticCity.parks[i];
+          sctx.fillStyle = pk.isJammu ? '#4f803d' : '#33644c';
+          sctx.fillRect(
+            toX(pk.cx - pk.w * 0.5),
+            toZ(pk.cz - pk.d * 0.5),
+            Math.max(2, toLen(pk.w)),
+            Math.max(2, toLen(pk.d)),
+          );
+        }
+
+        // Airports & Runways
+        for (let i = 0; i < staticCity.airports.length; i++) {
+          const ap = staticCity.airports[i];
+          sctx.fillStyle = '#94a3b8';
+          sctx.fillRect(
+            toX(ap.cx - ap.runwayLen * 0.5),
+            toZ(ap.cz - 14),
+            Math.max(6, toLen(ap.runwayLen)),
+            Math.max(2.5, toLen(28)),
+          );
+          sctx.strokeStyle = '#f8fafc';
+          sctx.lineWidth = 0.5;
+          sctx.strokeRect(
+            toX(ap.cx - ap.runwayLen * 0.5),
+            toZ(ap.cz - 14),
+            Math.max(6, toLen(ap.runwayLen)),
+            Math.max(2.5, toLen(28)),
+          );
+          sctx.fillStyle = '#38bdf8';
+          sctx.beginPath();
+          sctx.arc(toX(ap.terminalX), toZ(ap.terminalZ), 3.1, 0, Math.PI * 2);
+          sctx.fill();
+        }
+
+        // Roads & Jammu Expressway
+        for (let i = 0; i < staticCity.roads.length; i++) {
+          const r = staticCity.roads[i];
+          sctx.fillStyle = r.isBridge ? '#94a3b8' : r.isHighway ? '#64748b' : '#475569';
+          sctx.fillRect(
+            toX(r.cx - r.w * 0.5),
+            toZ(r.cz - r.d * 0.5),
+            Math.max(1.2, toLen(r.w)),
+            Math.max(1.2, toLen(r.d)),
+          );
+        }
+
+        // Railway Track Line
+        sctx.save();
+        sctx.strokeStyle = '#facc15';
+        sctx.lineWidth = 1.5;
+        sctx.setLineDash([3, 2]);
+        sctx.beginPath();
+        sctx.moveTo(toX(SRINAGAR_STATION_X), toZ(RAIL_TRACK_Z));
+        sctx.lineTo(toX(zMode === 'india' ? NATIONAL_RAIL_END_X : JAMMU_STATION_X), toZ(RAIL_TRACK_Z));
+        sctx.stroke();
+        sctx.restore();
+
+        // Corridor labels when zoomed out
+        if (zMode === 'india') {
+          sctx.font = 'bold 6px sans-serif';
+          sctx.textAlign = 'center';
+          for (let i = 0; i < INDIAN_STATES.length; i++) {
+            const st = INDIAN_STATES[i];
+            sctx.fillStyle = st.mapColor;
+            sctx.beginPath();
+            sctx.arc(toX(st.centerX), toZ(0), 3.4, 0, Math.PI * 2);
+            sctx.fill();
+            sctx.fillStyle = '#f8fafc';
+            sctx.fillText('SRINAGAR', toX(st.centerX), toZ(0) - 6);
+          }
+          sctx.fillStyle = '#f59e0b';
+          sctx.beginPath();
+          sctx.arc(toX(2000), toZ(0), 3.2, 0, Math.PI * 2);
+          sctx.fill();
+          sctx.fillStyle = '#f8fafc';
+          sctx.fillText('JAMMU', toX(2000), toZ(0) - 6);
+        }
+
+        // Skyscrapers
+        sctx.fillStyle = '#cbd5e1';
+        for (let i = 0; i < staticCity.skyscrapers.length; i++) {
+          const tw = staticCity.skyscrapers[i];
+          sctx.fillRect(toX(tw.x) - 1.8, toZ(tw.z) - 1.8, 3.6, 3.6);
+        }
+
+        // Sports Club
+        sctx.fillStyle = '#22c55e';
+        sctx.fillRect(
+          toX(staticCity.sportsClub.cx - staticCity.sportsClub.w * 0.5),
+          toZ(staticCity.sportsClub.cz - staticCity.sportsClub.d * 0.5),
+          Math.max(4, toLen(staticCity.sportsClub.w)),
+          Math.max(3, toLen(staticCity.sportsClub.d)),
+        );
+
+        // Water Pools
+        sctx.fillStyle = '#06b6d4';
+        for (let i = 0; i < staticCity.waterPools.length; i++) {
+          const wp = staticCity.waterPools[i];
+          sctx.fillRect(
+            toX(wp.cx - wp.w * 0.5),
+            toZ(wp.cz - wp.d * 0.5),
+            Math.max(3, toLen(wp.w)),
+            Math.max(2.5, toLen(wp.d)),
+          );
+        }
+
+        // Amusement Park
+        sctx.fillStyle = 'rgba(236, 72, 153, 0.78)';
+        sctx.fillRect(
+          toX(staticCity.amusementPark.cx - staticCity.amusementPark.w * 0.5),
+          toZ(staticCity.amusementPark.cz - staticCity.amusementPark.d * 0.5),
+          Math.max(4, toLen(staticCity.amusementPark.w)),
+          Math.max(4, toLen(staticCity.amusementPark.d)),
+        );
+
+        // Military Camp
+        sctx.fillStyle = '#6b7e47';
+        sctx.fillRect(
+          toX(staticCity.militaryCamp.cx - staticCity.militaryCamp.w * 0.5),
+          toZ(staticCity.militaryCamp.cz - staticCity.militaryCamp.d * 0.5),
+          Math.max(4, toLen(staticCity.militaryCamp.w)),
+          Math.max(4, toLen(staticCity.militaryCamp.d)),
+        );
+
+        // Showroom & Gym
+        sctx.fillStyle = '#e11d48';
+        sctx.fillRect(toX(staticCity.showroom.x) - 3, toZ(staticCity.showroom.z) - 2.5, 6, 5);
+        sctx.fillStyle = '#f59e0b';
+        sctx.beginPath();
+        sctx.arc(toX(staticCity.gym.x), toZ(staticCity.gym.z), 2.8, 0, Math.PI * 2);
+        sctx.fill();
+
+        // Religious Shrines
+        for (let i = 0; i < staticCity.religiousSites.length; i++) {
+          const site = staticCity.religiousSites[i];
+          sctx.fillStyle =
+            site.kind === 'temple'
+              ? '#f97316'
+              : site.kind === 'mosque'
+                ? '#10b981'
+                : site.kind === 'church'
+                  ? '#f8fafc'
+                  : '#facc15';
+          sctx.beginPath();
+          sctx.arc(toX(site.x), toZ(site.z), 2.6, 0, Math.PI * 2);
+          sctx.fill();
+        }
+
+        // Banks
+        sctx.fillStyle = '#14b8a6';
+        for (let i = 0; i < staticCity.banks.length; i++) {
+          const bk = staticCity.banks[i];
+          sctx.fillRect(toX(bk.x) - 2.2, toZ(bk.z) - 2.2, 4.4, 4.4);
+        }
+
+        // Stations, Hospital, University, Zoo, School
+        const drawDot = (wx: number, wz: number, r: number, color: string) => {
+          sctx.fillStyle = color;
+          sctx.beginPath();
+          sctx.arc(toX(wx), toZ(wz), r, 0, Math.PI * 2);
+          sctx.fill();
+        };
+        drawDot(SRINAGAR_STATION_X, 214, 3.4, '#0ea5e9');
+        drawDot(JAMMU_STATION_X, 214, 3.4, '#f59e0b');
+        drawDot(staticCity.hospital.x, staticCity.hospital.z, 3.2, '#ef4444');
+        drawDot(staticCity.university.x, staticCity.university.z, 3.2, '#a78bfa');
+        drawDot(staticCity.zoo.cx, staticCity.zoo.cz, 3.2, '#4ade80');
+        drawDot(staticCity.school.x, staticCity.school.z, 2.4, '#fb7185');
+      }
+    }
+
+    // 1) Blit cached static map canvas in a single fast drawImage call
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(staticCanvasRef.current, 0, 0);
+
+    // 2) Draw dynamic markers at logical coordinates
+    ctx.setTransform(RENDER_SCALE, 0, 0, RENDER_SCALE, 0, 0);
+
+    // Train marker
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(toX(mm.trainX) - 4, toZ(mm.trainZ) - 2, 8, 4);
+
+    // Buses, Matadors, JCB
+    for (let i = 0; i < mm.vehicles.length; i++) {
+      const v = mm.vehicles[i];
+      if (v.isActive) continue;
+      if (v.kind === 'jcb') {
+        ctx.fillStyle = '#f4c44e';
+        ctx.fillRect(toX(v.x) - 2.4, toZ(v.z) - 2.4, 4.8, 4.8);
+      } else if (v.kind === 'bus') {
+        ctx.fillStyle = '#2dd4bf';
+        ctx.fillRect(toX(v.x) - 2.2, toZ(v.z) - 1.5, 4.4, 3);
+      } else if (v.kind === 'matador') {
+        ctx.fillStyle = '#fb923c';
+        ctx.fillRect(toX(v.x) - 2, toZ(v.z) - 1.5, 4, 3);
+      }
+    }
+
+    const px = Math.max(4, Math.min(LOGICAL_SIZE - 4, toX(mm.playerX)));
+    const py = Math.max(4, Math.min(LOGICAL_SIZE - 4, toZ(mm.playerZ)));
+
+    // GPS Waypoint
+    if (wp) {
+      ctx.save();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(toX(wp.x), toZ(wp.z));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(toX(wp.x), toZ(wp.z), 3.8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Player marker
+    if (mm.onFoot || mm.insideBuilding) {
+      ctx.fillStyle = '#f7f2e8';
+      ctx.strokeStyle = '#142029';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      const fx = Math.sin(mm.playerYaw);
+      const fy = Math.cos(mm.playerYaw);
+      const rx = fy;
+      const ry = -fx;
+      ctx.fillStyle = '#f4c44e';
+      ctx.strokeStyle = '#142029';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px + fx * 6.5, py + fy * 6.5);
+      ctx.lineTo(px - fx * 4.2 - rx * 3.8, py - fy * 4.2 - ry * 3.8);
+      ctx.lineTo(px - fx * 4.2 + rx * 3.8, py - fy * 4.2 + ry * 3.8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  };
+
+  // Immediate redraw when zoom mode changes
+  useEffect(() => {
+    drawFrame(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoom]);
+
+  // Fixed 10 FPS (100ms) throttled canvas redraw loop
+  useEffect(() => {
+    drawFrame(true);
+    const id = window.setInterval(() => drawFrame(false), REDRAW_INTERVAL_MS);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const cycleZoom = () => {
     setZoom((z) => (z === 'city' ? 'valley' : z === 'valley' ? 'india' : 'city'));
@@ -119,384 +425,17 @@ export function CityMinimap({
           title="Click to cycle map zoom"
           className={`block cursor-pointer ${embedded ? 'w-full' : ''}`}
         >
-          <svg
-            viewBox={`0 0 ${SIZE} ${SIZE}`}
+          <canvas
+            ref={canvasRef}
+            width={LOGICAL_SIZE * RENDER_SCALE}
+            height={LOGICAL_SIZE * RENDER_SCALE}
             className={
               embedded
                 ? 'block h-[185px] w-full rounded-lg'
                 : 'block h-[132px] w-[132px] rounded-lg sm:h-[164px] sm:w-[164px]'
             }
-            style={{ backgroundColor: inJammu && zoom === 'city' ? '#3a3022' : '#1b2833' }}
-            role="img"
             aria-label={`Detailed live map: ${districtLabel}`}
-          >
-            {/* Lakes */}
-            {staticCity.lakes.map((lk) => (
-              <rect
-                key={lk.name}
-                x={toSvgX(lk.cx - lk.w * 0.5)}
-                y={toSvgZ(lk.cz - lk.d * 0.5)}
-                width={Math.max(2, toLen(lk.w))}
-                height={Math.max(2, toLen(lk.d))}
-                rx={1.5}
-                fill="#256f8a"
-              />
-            ))}
-
-            {/* Parks */}
-            {staticCity.parks.map((pk) => (
-              <rect
-                key={pk.name}
-                x={toSvgX(pk.cx - pk.w * 0.5)}
-                y={toSvgZ(pk.cz - pk.d * 0.5)}
-                width={Math.max(2, toLen(pk.w))}
-                height={Math.max(2, toLen(pk.d))}
-                rx={1}
-                fill={pk.isJammu ? '#4f803d' : '#33644c'}
-              />
-            ))}
-
-            {/* Airports & Runways */}
-            {staticCity.airports.map((ap) => (
-              <g key={ap.id}>
-                <rect
-                  x={toSvgX(ap.cx - ap.runwayLen * 0.5)}
-                  y={toSvgZ(ap.cz - 14)}
-                  width={Math.max(6, toLen(ap.runwayLen))}
-                  height={Math.max(2.5, toLen(28))}
-                  fill="#94a3b8"
-                  stroke="#f8fafc"
-                  strokeWidth={0.5}
-                />
-                <circle
-                  cx={toSvgX(ap.terminalX)}
-                  cy={toSvgZ(ap.terminalZ)}
-                  r={3.2}
-                  fill="#38bdf8"
-                  stroke="#0f172a"
-                  strokeWidth={0.7}
-                />
-              </g>
-            ))}
-
-            {/* Roads & 12km Jammu Expressway */}
-            {staticCity.roads.map((r, i) => (
-              <rect
-                key={i}
-                x={toSvgX(r.cx - r.w * 0.5)}
-                y={toSvgZ(r.cz - r.d * 0.5)}
-                width={Math.max(1.2, toLen(r.w))}
-                height={Math.max(1.2, toLen(r.d))}
-                fill={r.isBridge ? '#94a3b8' : r.isHighway ? '#64748b' : '#475569'}
-              />
-            ))}
-
-            {/* Continuous National Railway Track Line (Kashmir -> Bihar) */}
-            <line
-              x1={toSvgX(SRINAGAR_STATION_X)}
-              y1={toSvgZ(RAIL_TRACK_Z)}
-              x2={toSvgX(zoom === 'india' ? NATIONAL_RAIL_END_X : JAMMU_STATION_X)}
-              y2={toSvgZ(RAIL_TRACK_Z)}
-              stroke="#facc15"
-              strokeWidth={1.6}
-              strokeDasharray="3 2"
-            />
-
-            {/* Active Indian state hub layout & nearby state markers (outside J&K detailed map) */}
-            {zoom !== 'india' &&
-              INDIAN_STATES.filter(
-                (st) => st.id !== 'jk' && Math.abs(st.centerX - centerX) < span * 1.1,
-              ).map((st) => (
-                <g key={`hub-${st.id}`}>
-                  <rect
-                    x={toSvgX(st.centerX - 180)}
-                    y={toSvgZ(-140)}
-                    width={Math.max(12, toLen(360))}
-                    height={Math.max(10, toLen(280))}
-                    rx={3}
-                    fill={st.mapColor}
-                    opacity={0.18}
-                    stroke={st.mapColor}
-                    strokeWidth={0.8}
-                  />
-                  <line
-                    x1={toSvgX(st.centerX - 240)}
-                    y1={toSvgZ(0)}
-                    x2={toSvgX(st.centerX + 240)}
-                    y2={toSvgZ(0)}
-                    stroke="#64748b"
-                    strokeWidth={2.2}
-                  />
-                  <line
-                    x1={toSvgX(st.centerX)}
-                    y1={toSvgZ(-150)}
-                    x2={toSvgX(st.centerX)}
-                    y2={toSvgZ(150)}
-                    stroke="#475569"
-                    strokeWidth={1.6}
-                  />
-                  <circle cx={toSvgX(st.centerX)} cy={toSvgZ(0)} r={2.8} fill={st.mapColor} stroke="#0f172a" strokeWidth={0.6} />
-                  <text
-                    x={toSvgX(st.centerX)}
-                    y={toSvgZ(-16)}
-                    textAnchor="middle"
-                    fontSize="6"
-                    fill="#f8fafc"
-                    fontWeight="bold"
-                  >
-                    {st.name}
-                  </text>
-                </g>
-              ))}
-
-            {/* Jammu & Kashmir corridor markers when zoomed out */}
-            {zoom === 'india' && (
-              <>
-                {INDIAN_STATES.map((st) => (
-                  <g key={st.id}>
-                    <title>{`${st.name} (${st.kind.toUpperCase()})`}</title>
-                    <circle
-                      cx={toSvgX(st.centerX)}
-                      cy={toSvgZ(0)}
-                      r={3.4}
-                      fill={st.mapColor}
-                      stroke="#0f172a"
-                      strokeWidth={0.6}
-                    />
-                    <text
-                      x={toSvgX(st.centerX)}
-                      y={toSvgZ(0) - 6}
-                      textAnchor="middle"
-                      fontSize="6"
-                      fill="#f8fafc"
-                      fontWeight="bold"
-                    >
-                      SRINAGAR
-                    </text>
-                  </g>
-                ))}
-                <circle cx={toSvgX(2000)} cy={toSvgZ(0)} r={3.2} fill="#f59e0b" stroke="#0f172a" strokeWidth={0.6} />
-                <text x={toSvgX(2000)} y={toSvgZ(0) - 6} textAnchor="middle" fontSize="6" fill="#f8fafc" fontWeight="bold">
-                  JAMMU
-                </text>
-              </>
-            )}
-
-            {/* Skyscrapers cluster dots */}
-            {staticCity.skyscrapers.map((tw) => (
-              <rect
-                key={tw.name}
-                x={toSvgX(tw.x) - 1.8}
-                y={toSvgZ(tw.z) - 1.8}
-                width={3.6}
-                height={3.6}
-                fill="#cbd5e1"
-              />
-            ))}
-
-            {/* Sports Club */}
-            <rect
-              x={toSvgX(staticCity.sportsClub.cx - staticCity.sportsClub.w * 0.5)}
-              y={toSvgZ(staticCity.sportsClub.cz - staticCity.sportsClub.d * 0.5)}
-              width={Math.max(4, toLen(staticCity.sportsClub.w))}
-              height={Math.max(3, toLen(staticCity.sportsClub.d))}
-              rx={1}
-              fill="#22c55e"
-              stroke="#dcfce7"
-              strokeWidth={0.6}
-            />
-
-            {/* Water Pools */}
-            {staticCity.waterPools.map((wp) => (
-              <rect
-                key={wp.name}
-                x={toSvgX(wp.cx - wp.w * 0.5)}
-                y={toSvgZ(wp.cz - wp.d * 0.5)}
-                width={Math.max(3, toLen(wp.w))}
-                height={Math.max(2.5, toLen(wp.d))}
-                rx={1}
-                fill="#06b6d4"
-              />
-            ))}
-
-            {/* Amusement Park */}
-            <rect
-              x={toSvgX(staticCity.amusementPark.cx - staticCity.amusementPark.w * 0.5)}
-              y={toSvgZ(staticCity.amusementPark.cz - staticCity.amusementPark.d * 0.5)}
-              width={Math.max(4, toLen(staticCity.amusementPark.w))}
-              height={Math.max(4, toLen(staticCity.amusementPark.d))}
-              rx={1.5}
-              fill="#ec4899"
-              opacity={0.75}
-            />
-
-            {/* Military Camp */}
-            <rect
-              x={toSvgX(staticCity.militaryCamp.cx - staticCity.militaryCamp.w * 0.5)}
-              y={toSvgZ(staticCity.militaryCamp.cz - staticCity.militaryCamp.d * 0.5)}
-              width={Math.max(4, toLen(staticCity.militaryCamp.w))}
-              height={Math.max(4, toLen(staticCity.militaryCamp.d))}
-              rx={1}
-              fill="#6b7e47"
-              stroke="#d9e3c0"
-              strokeWidth={0.7}
-            />
-
-            {/* Luxury Car Showroom & Gym */}
-            <rect
-              x={toSvgX(staticCity.showroom.x) - 3}
-              y={toSvgZ(staticCity.showroom.z) - 2.5}
-              width={6}
-              height={5}
-              rx={1}
-              fill="#e11d48"
-              stroke="#fff"
-              strokeWidth={0.6}
-            />
-            <circle
-              cx={toSvgX(staticCity.gym.x)}
-              cy={toSvgZ(staticCity.gym.z)}
-              r={2.9}
-              fill="#f59e0b"
-              stroke="#0f172a"
-              strokeWidth={0.7}
-            />
-
-            {/* Religious Shrines */}
-            {staticCity.religiousSites.map((site) => (
-              <circle
-                key={site.id}
-                cx={toSvgX(site.x)}
-                cy={toSvgZ(site.z)}
-                r={2.8}
-                fill={site.kind === 'temple' ? '#f97316' : site.kind === 'mosque' ? '#10b981' : site.kind === 'church' ? '#f8fafc' : '#facc15'}
-                stroke="#0f172a"
-                strokeWidth={0.6}
-              />
-            ))}
-
-            {/* Banks */}
-            {staticCity.banks.map((bk) => (
-              <rect
-                key={bk.id}
-                x={toSvgX(bk.x) - 2.4}
-                y={toSvgZ(bk.z) - 2.4}
-                width={4.8}
-                height={4.8}
-                rx={1}
-                fill="#14b8a6"
-                stroke="#fff"
-                strokeWidth={0.6}
-              />
-            ))}
-
-            {/* Stations */}
-            <circle cx={toSvgX(SRINAGAR_STATION_X)} cy={toSvgZ(214)} r={3.6} fill="#0ea5e9" stroke="#fff" strokeWidth={0.8} />
-            <circle cx={toSvgX(JAMMU_STATION_X)} cy={toSvgZ(214)} r={3.6} fill="#f59e0b" stroke="#fff" strokeWidth={0.8} />
-
-            {/* Hospital, University, Zoo, School */}
-            <circle cx={toSvgX(staticCity.hospital.x)} cy={toSvgZ(staticCity.hospital.z)} r={3.4} fill="#ef4444" stroke="#fff" strokeWidth={0.7} />
-            <circle cx={toSvgX(staticCity.university.x)} cy={toSvgZ(staticCity.university.z)} r={3.4} fill="#a78bfa" stroke="#fff" strokeWidth={0.7} />
-            <circle cx={toSvgX(staticCity.zoo.cx)} cy={toSvgZ(staticCity.zoo.cz)} r={3.4} fill="#4ade80" stroke="#142029" strokeWidth={0.7} />
-            <circle cx={toSvgX(staticCity.school.x)} cy={toSvgZ(staticCity.school.z)} r={2.5} fill="#fb7185" />
-
-            {/* Live Express Train Marker */}
-            <rect
-              x={toSvgX(minimap.trainX) - 4}
-              y={toSvgZ(minimap.trainZ) - 2}
-              width={8}
-              height={4}
-              rx={1}
-              fill="#facc15"
-              stroke="#0f172a"
-              strokeWidth={0.8}
-            />
-
-            {/* Live Buses, Matadors & Yellow JCB */}
-            {minimap.vehicles.map((v, idx) => {
-              if (v.isActive) return null;
-              if (v.kind === 'jcb') {
-                return (
-                  <rect
-                    key={`jcb-${idx}`}
-                    x={toSvgX(v.x) - 2.4}
-                    y={toSvgZ(v.z) - 2.4}
-                    width={4.8}
-                    height={4.8}
-                    rx={1}
-                    fill="#f4c44e"
-                    stroke="#142029"
-                    strokeWidth={0.8}
-                  />
-                );
-              }
-              if (v.kind === 'bus') {
-                return (
-                  <rect
-                    key={`bus-${idx}`}
-                    x={toSvgX(v.x) - 2.2}
-                    y={toSvgZ(v.z) - 1.5}
-                    width={4.4}
-                    height={3}
-                    fill="#2dd4bf"
-                    stroke="#0f172a"
-                    strokeWidth={0.4}
-                  />
-                );
-              }
-              if (v.kind === 'matador') {
-                return (
-                  <rect
-                    key={`mat-${idx}`}
-                    x={toSvgX(v.x) - 2}
-                    y={toSvgZ(v.z) - 1.5}
-                    width={4}
-                    height={3}
-                    fill="#fb923c"
-                    stroke="#0f172a"
-                    strokeWidth={0.4}
-                  />
-                );
-              }
-              return null;
-            })}
-
-            {/* GPS Waypoint Route */}
-            {gpsWaypoint && (
-              <g>
-                <line
-                  x1={px}
-                  y1={py}
-                  x2={toSvgX(gpsWaypoint.x)}
-                  y2={toSvgZ(gpsWaypoint.z)}
-                  stroke="#38bdf8"
-                  strokeWidth={1.6}
-                  strokeDasharray="3 2"
-                />
-                <circle
-                  cx={toSvgX(gpsWaypoint.x)}
-                  cy={toSvgZ(gpsWaypoint.z)}
-                  r={3.8}
-                  fill="none"
-                  stroke="#38bdf8"
-                  strokeWidth={1.4}
-                />
-              </g>
-            )}
-
-            {/* Player marker */}
-            {minimap.onFoot || minimap.insideBuilding ? (
-              <circle cx={px} cy={py} r={3.2} fill="#f7f2e8" stroke="#142029" strokeWidth={1.1} />
-            ) : (
-              <polygon
-                points={`${tip} ${left} ${right}`}
-                fill="#f4c44e"
-                stroke="#142029"
-                strokeWidth={1}
-                strokeLinejoin="round"
-              />
-            )}
-          </svg>
+          />
         </button>
 
         <div className="mt-1 space-y-0.5 border-t border-[#f4efe6]/12 px-0.5 pt-1 text-[10px] text-[#cfd7df]">
@@ -527,4 +466,4 @@ export function CityMinimap({
       </div>
     </div>
   );
-}
+});

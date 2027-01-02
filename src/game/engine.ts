@@ -545,7 +545,7 @@ export class SnowplowGameEngine {
   private constructionSave: ConstructionProgressSave = loadConstructionSave();
 
   // Module 1: Deterministic fixed-timestep physics (60 Hz) & rigid-body state
-  private physicsLoop = new FixedTimestepLoop(FIXED_DT);
+  private physicsLoop = new FixedTimestepLoop(FIXED_DT, 0.05, 2);
   private footBody: RigidBodyState = createRigidBody(
     'player_on_foot',
     0,
@@ -586,6 +586,14 @@ export class SnowplowGameEngine {
   private showPerfOverlay = false;
   private showTexelOverlay = false;
   private lastPhysicsMs = 0.4;
+  private lastWorldMs = 0.3;
+  private lastNpcMs = 0.3;
+  private lastRenderMs = 2.0;
+  private lastUiSyncMs = 0.2;
+  private lastSnapshotEmitMs = 0;
+  private ambientFrameCount = 0;
+  private ambientDtAccum = 0;
+  private ambientSlowMode = false;
   private sunOffsetX = 42;
   private sunOffsetY = 62;
   private sunOffsetZ = 36;
@@ -820,75 +828,25 @@ export class SnowplowGameEngine {
   private footStepTurnSway = 0;
 
   /**
-   * Probes hardware WebGPU support (Windows DirectX 12 / Metal / Vulkan) and boots
-   * `WebGPURenderer` with automatic shader-safe fallback to `THREE.WebGLRenderer`.
+   * Boots directly into pure hardware-accelerated `THREE.WebGLRenderer` (WebGL2)
+   * with zero WebGPU/DX12 stall overhead.
    */
   public static async create(
     container: HTMLElement,
     onSnapshot: (snap: HudSnapshot) => void,
   ): Promise<SnowplowGameEngine> {
-    let gpuRenderer: THREE.WebGLRenderer | null = null;
-    try {
-      const hasWebGPU =
-        typeof navigator !== 'undefined' &&
-        'gpu' in navigator &&
-        !!(await (navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown> } }).gpu?.requestAdapter());
-      if (hasWebGPU) {
-        const webgpuMod = await import('three/webgpu');
-        const candidate = new webgpuMod.WebGPURenderer({
-          antialias: true,
-          powerPreference: 'high-performance',
-        });
-        await candidate.init();
-        gpuRenderer = candidate as unknown as THREE.WebGLRenderer;
-        setWebGpuShaderMode(true);
-      }
-    } catch {
-      gpuRenderer = null;
-      setWebGpuShaderMode(false);
-    }
-
-    if (gpuRenderer) {
-      let candidateEngine: SnowplowGameEngine | null = null;
-      try {
-        candidateEngine = new SnowplowGameEngine(container, onSnapshot, gpuRenderer, true);
-        // Verify first-frame shader compilation succeeds under WebGPU; otherwise fall back cleanly to WebGL2
-        candidateEngine.renderer.render(candidateEngine.scene, candidateEngine.camera);
-        return candidateEngine;
-      } catch {
-        setWebGpuShaderMode(false);
-        if (candidateEngine) {
-          try {
-            candidateEngine.dispose();
-          } catch {
-            // ignore cleanup error during fallback
-          }
-        } else {
-          try {
-            gpuRenderer.dispose();
-            if (gpuRenderer.domElement?.parentNode === container) {
-              container.removeChild(gpuRenderer.domElement);
-            }
-          } catch {
-            // ignore cleanup error during fallback
-          }
-        }
-      }
-    }
-
     setWebGpuShaderMode(false);
-    return new SnowplowGameEngine(container, onSnapshot, undefined, false);
+    return new SnowplowGameEngine(container, onSnapshot);
   }
 
   constructor(
     container: HTMLElement,
     onSnapshot: (snap: HudSnapshot) => void,
-    externalRenderer?: THREE.WebGLRenderer,
-    useWebGpu = false,
   ) {
     this.container = container;
     this.onSnapshot = onSnapshot;
-    this.isWebGpu = Boolean(externalRenderer && useWebGpu);
+    this.isWebGpu = false;
+    setWebGpuShaderMode(false);
     this.save = loadSaveData();
     const travelSave = loadTravelSave();
     this.gameDay = travelSave.gameDay;
@@ -922,18 +880,13 @@ export class SnowplowGameEngine {
       this.save.renderDistance ?? initialQuality.defaultRenderDistance,
     );
     this.renderTiers = computeRenderDistanceTiers(this.renderDistance);
-    if (externalRenderer && this.isWebGpu) {
-      this.renderer = externalRenderer;
-      this.renderBackendLabel = 'WebGPU (DX12)';
-      this.isSoftwareGl = false;
-    } else {
-      this.renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        powerPreference: 'high-performance',
-        stencil: false,
-      });
-      this.renderBackendLabel = this.isSoftwareGl ? 'WebGL2 (Software)' : 'WebGL2';
-    }
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference: 'high-performance',
+      stencil: false,
+      depth: true,
+    });
+    this.renderBackendLabel = this.isSoftwareGl ? 'WebGL2 (Software)' : 'WebGL2';
     if (!this.isWebGpu) {
       this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     }
@@ -1021,9 +974,10 @@ export class SnowplowGameEngine {
     this.camera.position.set(-18, 5, 0);
     this.camera.lookAt(-8, 1.8, 0);
 
-    // Post-Processing Pipeline (WebGL2 path): RenderPass -> crevice AO -> Bloom -> Grade -> SMAA -> OutputPass
-    if (!this.isSoftwareGl && !this.isWebGpu) {
-      const aoEnabled = this.qualityPreset === 'high' || this.qualityPreset === 'ultra';
+    // Post-Processing Pipeline: ONLY allocate EffectComposer on High/Ultra presets.
+    // LOW & MEDIUM render directly via renderer.render(scene, camera) for locked 60 FPS on Intel graphics.
+    if (!this.isSoftwareGl && (this.qualityPreset === 'high' || this.qualityPreset === 'ultra')) {
+      const aoEnabled = true;
       const isUltra = this.qualityPreset === 'ultra';
       this.postPipeline = createPostPipeline(
         this.renderer,
@@ -1317,8 +1271,12 @@ export class SnowplowGameEngine {
     this.lastFrameTime = now;
 
     const frameStartMs = now;
+    let renderMs = 0;
+    let uiSyncMs = 0;
+
     if (!this.contextLost) {
-      // Deterministic fixed-timestep physics loop (dt = 1/60s) with accumulator
+      const q = QUALITY_PRESETS[this.qualityPreset] ?? QUALITY_PRESETS.medium;
+      // Deterministic fixed-timestep physics loop (dt = 1/60s, maxSubSteps = 2)
       // Pause world simulation (NOT the render loop!) while the in-game computer desktop UI is open
       if (!this.computerOpen) {
         const physStart = performance.now();
@@ -1326,13 +1284,30 @@ export class SnowplowGameEngine {
           this.elapsedClock += fixedDt;
           this.updateSimulation(fixedDt);
         });
-        this.lastPhysicsMs = performance.now() - physStart;
+        this.lastPhysicsMs = Math.max(0, performance.now() - physStart - this.lastNpcMs - this.lastWorldMs);
         this.snapshotAccum += stepRes.clampedDt;
-        this.updateLiveMirrorReflections(stepRes.clampedDt);
+
+        // Run ambient non-essential world loops ONCE per frame (auto-throttle every 12 frames if > 4ms)
+        this.ambientFrameCount++;
+        this.ambientDtAccum += stepRes.clampedDt;
+        const shouldRunAmbient = !this.ambientSlowMode || this.ambientFrameCount % 12 === 0;
+        if (shouldRunAmbient) {
+          const wStart = performance.now();
+          const ambDt = Math.min(0.25, this.ambientDtAccum);
+          this.ambientDtAccum = 0;
+          this.updateAmbientWorldOncePerFrame(ambDt);
+          const wElapsed = performance.now() - wStart;
+          this.lastWorldMs = wElapsed;
+          this.ambientSlowMode = wElapsed > 4.0;
+        }
+
+        if (q.id === 'high' || q.id === 'ultra') {
+          this.updateLiveMirrorReflections(stepRes.clampedDt);
+        }
       } else {
         this.snapshotAccum += Math.min(rawDt, 0.1);
       }
-      const q = QUALITY_PRESETS[this.qualityPreset];
+
       if (!this.insideBuilding) {
         const focusNow = this.getPlayerFocus();
         const snapX = Math.round(focusNow.x / 100) * 100;
@@ -1342,35 +1317,37 @@ export class SnowplowGameEngine {
         }
         if (this.renderer.shadowMap.enabled) {
           this.shadowUpdateAccum += rawDt;
-        const movedSq =
-          (focusNow.x - this.lastShadowFocusX) * (focusNow.x - this.lastShadowFocusX) +
-          (focusNow.z - this.lastShadowFocusZ) * (focusNow.z - this.lastShadowFocusZ);
-        const sunShiftSq =
-          (this.sunOffsetX - this.lastShadowSunX) * (this.sunOffsetX - this.lastShadowSunX) +
-          (this.sunOffsetY - this.lastShadowSunY) * (this.sunOffsetY - this.lastShadowSunY) +
-          (this.sunOffsetZ - this.lastShadowSunZ) * (this.sunOffsetZ - this.lastShadowSunZ);
-        if (this.shadowUpdateAccum >= 2.0 || movedSq >= 256 || sunShiftSq >= 4.0) {
-          this.shadowUpdateAccum = 0;
-          this.lastShadowFocusX = focusNow.x;
-          this.lastShadowFocusZ = focusNow.z;
-          this.lastShadowSunX = this.sunOffsetX;
-          this.lastShadowSunY = this.sunOffsetY;
-          this.lastShadowSunZ = this.sunOffsetZ;
-          if (this.csm) {
-            this.csm.update();
-          } else {
-            this.sunLight.target.position.set(focusNow.x, 0, focusNow.z);
-            this.sunLight.position.set(
-              focusNow.x + this.sunOffsetX,
-              this.sunOffsetY,
-              focusNow.z + this.sunOffsetZ,
-            );
-            this.sunLight.target.updateMatrixWorld();
+          const movedSq =
+            (focusNow.x - this.lastShadowFocusX) * (focusNow.x - this.lastShadowFocusX) +
+            (focusNow.z - this.lastShadowFocusZ) * (focusNow.z - this.lastShadowFocusZ);
+          const sunShiftSq =
+            (this.sunOffsetX - this.lastShadowSunX) * (this.sunOffsetX - this.lastShadowSunX) +
+            (this.sunOffsetY - this.lastShadowSunY) * (this.sunOffsetY - this.lastShadowSunY) +
+            (this.sunOffsetZ - this.lastShadowSunZ) * (this.sunOffsetZ - this.lastShadowSunZ);
+          if (this.shadowUpdateAccum >= 2.0 || movedSq >= 256 || sunShiftSq >= 4.0) {
+            this.shadowUpdateAccum = 0;
+            this.lastShadowFocusX = focusNow.x;
+            this.lastShadowFocusZ = focusNow.z;
+            this.lastShadowSunX = this.sunOffsetX;
+            this.lastShadowSunY = this.sunOffsetY;
+            this.lastShadowSunZ = this.sunOffsetZ;
+            if (this.csm) {
+              this.csm.update();
+            } else {
+              this.sunLight.target.position.set(focusNow.x, 0, focusNow.z);
+              this.sunLight.position.set(
+                focusNow.x + this.sunOffsetX,
+                this.sunOffsetY,
+                focusNow.z + this.sunOffsetZ,
+              );
+              this.sunLight.target.updateMatrixWorld();
+            }
+            this.renderer.shadowMap.needsUpdate = true;
           }
-          this.renderer.shadowMap.needsUpdate = true;
-        }
         }
       }
+
+      const renderStart = performance.now();
       if (this.postPipeline && !this.isSoftwareGl && !this.insideBuilding && (q.id === 'high' || q.id === 'ultra')) {
         const aoEnabled = q.id === 'high' || q.id === 'ultra';
         this.postPipeline.setQuality(q.bloomEnabled, aoEnabled, q.id === 'ultra');
@@ -1383,8 +1360,10 @@ export class SnowplowGameEngine {
       } else {
         this.renderer.render(this.scene, this.camera);
       }
+      renderMs = performance.now() - renderStart;
+      this.lastRenderMs = renderMs;
 
-      // Fortnite-style rolling 30-frame Auto Dynamic Resolution Scaling (DRS)
+      // Rolling 30-frame Auto Dynamic Resolution Scaling (never exceeds 1.0 on integrated GPUs)
       if (!this.isSoftwareGl && !this.computerOpen) {
         this.drsFrameCount++;
         this.drsDtAccum += rawDt;
@@ -1392,8 +1371,7 @@ export class SnowplowGameEngine {
           const avgFps = this.drsFrameCount / Math.max(0.001, this.drsDtAccum);
           this.drsFrameCount = 0;
           this.drsDtAccum = 0;
-          const cap = Math.min(1.25, q.pixelRatioCap);
-          const nextRatio = avgFps < 35 ? 0.8 : avgFps > 52 ? Math.min(1.0, cap) : this.drsPixelRatio;
+          const nextRatio = avgFps < 35 ? 0.8 : avgFps > 52 ? 1.0 : this.drsPixelRatio;
           if (Math.abs(nextRatio - this.drsPixelRatio) > 0.01) {
             this.drsPixelRatio = nextRatio;
             this.renderer.setPixelRatio(nextRatio);
@@ -1407,15 +1385,83 @@ export class SnowplowGameEngine {
     } else {
       this.snapshotAccum += Math.min(rawDt, 0.1);
     }
-    this.perfTracker.recordFrame(performance.now() - frameStartMs, this.lastPhysicsMs);
 
-    if (this.snapshotAccum >= 0.08 || this.popups.length > 0) {
+    // Strict React HUD / telemetry throttle: max ~5.5 updates per second (every 180ms)
+    if (this.snapshotAccum >= 0.18 && now - this.lastSnapshotEmitMs >= 180) {
       this.snapshotAccum = 0;
-      this.emitSnapshot();
+      const uiStart = performance.now();
+      this.emitSnapshot(false);
+      uiSyncMs = performance.now() - uiStart;
+      this.lastUiSyncMs = uiSyncMs;
     }
+
+    this.perfTracker.recordFrame(
+      performance.now() - frameStartMs,
+      this.lastPhysicsMs,
+      this.lastWorldMs,
+      this.lastNpcMs,
+      this.lastRenderMs,
+      this.lastUiSyncMs,
+    );
 
     this.scheduleNextFrame();
   };
+
+  private updateAmbientWorldOncePerFrame(dt: number): void {
+    this.updateAnimals(dt);
+    this.updatePetsAndBirds(dt);
+    this.updateAirplanesAndSports(dt);
+    this.updateAmusementPark(dt);
+    this.updatePrayerAmbience();
+    this.constructionSys?.update(dt);
+    if (!this.insideBuilding) {
+      const focus = this.getPlayerFocus();
+      const actSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
+      this.jungleWildlife.update(dt, this.elapsedClock, focus.x, focus.z, actSpd);
+      this.coastalWorld.update(this.elapsedClock);
+      this.tollPlazas.update(
+        dt,
+        focus.x,
+        focus.z,
+        this.playerMode === 'vehicle',
+        actSpd,
+        (plaza) => {
+          const charged = Math.min(plaza.fee, Math.max(0, this.bankBalance));
+          this.bankBalance = Math.max(0, this.bankBalance - plaza.fee);
+          const hh = Math.floor(this.timeOfDay).toString().padStart(2, '0');
+          const mm = Math.floor((this.timeOfDay % 1) * 60).toString().padStart(2, '0');
+          const timeStr = `${hh}:${mm}`;
+          this.bankTransactions.unshift({
+            id: Date.now(),
+            label: `FASTag Toll: ${plaza.name}`,
+            amount: -plaza.fee,
+            time: timeStr,
+          });
+          if (this.bankTransactions.length > 10) this.bankTransactions.pop();
+          this.tollMessages.unshift({
+            id: this.nextTollMsgId++,
+            title: `FASTag Alert · ₹${charged} Paid`,
+            body: `Deducted ₹${plaza.fee} at ${plaza.name}. Avl Bal: ₹${this.bankBalance.toLocaleString('en-IN')}. Safe journey!`,
+            time: timeStr,
+          });
+          if (this.tollMessages.length > 8) this.tollMessages.pop();
+          this.audio.playPhonePing();
+          this.emitSnapshot(false);
+        },
+      );
+    }
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (v.kind === 'concrete_mixer') {
+        let drum = v.root.userData.mixerDrum as THREE.Object3D | null | undefined;
+        if (drum === undefined) {
+          drum = v.bodyPivot.getObjectByName('mixer_drum') ?? null;
+          v.root.userData.mixerDrum = drum;
+        }
+        if (drum) drum.rotation.x += dt * (Math.abs(v.speed) > 0.5 ? 2.4 : 0.7);
+      }
+    }
+  }
 
   private getPlayerFocus(): { x: number; z: number; yaw: number } {
     if (this.boardedTransit) {
@@ -1447,18 +1493,16 @@ export class SnowplowGameEngine {
     this.updateWalkInShops(dt);
     this.updateTravelSystem(dt);
     this.updateWaterAndBoats(dt);
-    this.updateAnimals(dt);
-    this.updatePetsAndBirds(dt);
-    this.updateAirplanesAndSports(dt);
-    this.updateAmusementPark(dt);
     this.updateExpressTrain(dt);
     this.updateSmoke(dt);
     this.updateSpray(dt);
     this.updateBells(dt);
+    const npcStart = performance.now();
     this.updatePedestrians(dt);
     this.updateWorldSystems(dt);
     this.updateTrafficVehicles(dt);
     this.updateBookedRide(dt);
+    this.lastNpcMs = performance.now() - npcStart;
     if (this.physicsWorker?.isReady()) {
       const avIdx = this.activeVehicle ? this.vehicles.indexOf(this.activeVehicle) : -1;
       const steerIn = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
@@ -1505,13 +1549,6 @@ export class SnowplowGameEngine {
       }
     }
     this.jcbRig.beaconGroup.rotation.y += dt * 5.4;
-    this.constructionSys?.update(dt);
-    for (const v of this.vehicles) {
-      if (v.kind === 'concrete_mixer') {
-        const drum = v.bodyPivot.getObjectByName('mixer_drum');
-        if (drum) drum.rotation.x += dt * (Math.abs(v.speed) > 0.5 ? 2.4 : 0.7);
-      }
-    }
 
     if (this.activeInterior) {
       if (this.activeInterior.fireLight) {
@@ -1541,9 +1578,6 @@ export class SnowplowGameEngine {
         sc.pivot.rotation.y += dt * 0.45;
       }
     }
-
-    // Update prayer audio based on current location (inside or near shrine)
-    this.updatePrayerAmbience();
 
     const focus = this.getPlayerFocus();
     this.updateFlight(dt);
@@ -1634,40 +1668,7 @@ export class SnowplowGameEngine {
     if (!this.insideBuilding) {
       this.spatialChunks.update(focus.x, focus.z, this.renderTiers.tier4SmallClutter);
       this.lodManager.update(this.camera, this.renderTiers, performance.now());
-      const actSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
-      this.jungleWildlife.update(dt, this.elapsedClock, focus.x, focus.z, actSpd);
-      this.coastalWorld.update(this.elapsedClock);
       this.updateRescueSequence(dt);
-      this.tollPlazas.update(
-        dt,
-        focus.x,
-        focus.z,
-        this.playerMode === 'vehicle',
-        actSpd,
-        (plaza) => {
-          const charged = Math.min(plaza.fee, Math.max(0, this.bankBalance));
-          this.bankBalance = Math.max(0, this.bankBalance - plaza.fee);
-          const hh = Math.floor(this.timeOfDay).toString().padStart(2, '0');
-          const mm = Math.floor((this.timeOfDay % 1) * 60).toString().padStart(2, '0');
-          const timeStr = `${hh}:${mm}`;
-          this.bankTransactions.unshift({
-            id: Date.now(),
-            label: `FASTag Toll: ${plaza.name}`,
-            amount: -plaza.fee,
-            time: timeStr,
-          });
-          if (this.bankTransactions.length > 10) this.bankTransactions.pop();
-          this.tollMessages.unshift({
-            id: this.nextTollMsgId++,
-            title: `FASTag Alert · ₹${charged} Paid`,
-            body: `Deducted ₹${plaza.fee} at ${plaza.name}. Avl Bal: ₹${this.bankBalance.toLocaleString('en-IN')}. Safe journey!`,
-            time: timeStr,
-          });
-          if (this.tollMessages.length > 8) this.tollMessages.pop();
-          this.audio.playPhonePing();
-          this.emitSnapshot();
-        },
-      );
     }
     // Phone Flashlight spotlight tracking player forward view
     if (this.flashlightOn && !this.computerOpen) {
@@ -3595,11 +3596,12 @@ export class SnowplowGameEngine {
             }
           }
         }
-        if (!blocked) {
+        if (!blocked && distToPlayer < 60) {
           for (const p of this.pedestrians) {
             if (p.state === 'airborne' || p.state === 'downed') continue;
             const dx = p.x - v.x;
             const dz = p.z - v.z;
+            if (Math.abs(dx) > 12 || Math.abs(dz) > 12) continue;
             const ahead = dx * fwdX + dz * fwdZ;
             const signedSide = dx * fwdZ - dz * fwdX;
             const side = Math.abs(signedSide);
@@ -3623,7 +3625,7 @@ export class SnowplowGameEngine {
           }
         }
         let laneShift = 0;
-        if (!blocked) {
+        if (!blocked && distToPlayer < 60) {
           for (const other of this.vehicles) {
             if (other === v || other.y > 1.5) continue;
             const dx = other.x - v.x;
@@ -4728,17 +4730,23 @@ export class SnowplowGameEngine {
       p.vz = (p.vz ?? desVz) + (desVz - (p.vz ?? desVz)) * accelK;
       const nx = THREE.MathUtils.clamp(p.x + p.vx * dt, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX);
       const nz = THREE.MathUtils.clamp(p.z + p.vz * dt, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ);
-      const safe = this.resolveCollisions(nx, nz, HUMAN_CAPSULE_RADIUS);
-      p.x = safe.x;
-      p.z = safe.z;
-      if (safe.hit) {
-        const vn = p.vx * safe.nx + p.vz * safe.nz;
-        if (vn < 0) {
-          p.vx -= vn * safe.nx;
-          p.vz -= vn * safe.nz;
+      // Only resolve obstacle collisions for pedestrians within 60m of the player
+      if (distToPlayer <= 60) {
+        const safe = this.resolveCollisions(nx, nz, HUMAN_CAPSULE_RADIUS);
+        p.x = safe.x;
+        p.z = safe.z;
+        if (safe.hit) {
+          const vn = p.vx * safe.nx + p.vz * safe.nz;
+          if (vn < 0) {
+            p.vx -= vn * safe.nx;
+            p.vz -= vn * safe.nz;
+          }
+          if (p.axis === 'x' && Math.abs(safe.nx) > 0.5) p.dir = safe.nx > 0 ? 1 : -1;
+          if (p.axis === 'z' && Math.abs(safe.nz) > 0.5) p.dir = safe.nz > 0 ? 1 : -1;
         }
-        if (p.axis === 'x' && Math.abs(safe.nx) > 0.5) p.dir = safe.nx > 0 ? 1 : -1;
-        if (p.axis === 'z' && Math.abs(safe.nz) > 0.5) p.dir = safe.nz > 0 ? 1 : -1;
+      } else {
+        p.x = nx;
+        p.z = nz;
       }
       p.rig.root.position.set(p.x, p.y, p.z);
       const pedSpeed = Math.hypot(p.vx, p.vz);
@@ -9274,12 +9282,26 @@ export class SnowplowGameEngine {
         }
       }
     }
-    if (!this.isSoftwareGl && this.postPipeline) {
-      this.postPipeline.setQuality(
-        q.bloomEnabled,
-        q.id === 'high' || q.id === 'ultra',
-        q.id === 'ultra',
-      );
+    if (!this.isSoftwareGl) {
+      if (q.id === 'high' || q.id === 'ultra') {
+        if (!this.postPipeline) {
+          this.postPipeline = createPostPipeline(
+            this.renderer,
+            this.scene,
+            this.camera,
+            Math.max(1, this.container.clientWidth),
+            Math.max(1, this.container.clientHeight),
+            q.bloomEnabled,
+            true,
+            q.id === 'ultra',
+          );
+        } else {
+          this.postPipeline.setQuality(q.bloomEnabled, true, q.id === 'ultra');
+        }
+      } else if (this.postPipeline) {
+        this.postPipeline.dispose();
+        this.postPipeline = null;
+      }
     }
     this.textures.setAnisotropy(q.anisotropy);
     this.applyRenderDistance(q.defaultRenderDistance, true);
@@ -9471,7 +9493,12 @@ export class SnowplowGameEngine {
     this.emitSnapshot();
   }
 
-  private emitSnapshot(): void {
+  private emitSnapshot(force = true): void {
+    const emitNow = performance.now();
+    if (!force && emitNow - this.lastSnapshotEmitMs < 180) {
+      return;
+    }
+    this.lastSnapshotEmitMs = emitNow;
     const focus = this.insideBuilding
       ? { x: this.returnOutdoorX, z: this.returnOutdoorZ, yaw: this.footYaw }
       : this.getPlayerFocus();

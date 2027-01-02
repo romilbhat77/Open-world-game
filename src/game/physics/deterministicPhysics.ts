@@ -3,7 +3,7 @@ import { VehicleKind } from '../types';
 export const FIXED_DT = 1 / 60;
 export const GRAVITY_Y = -9.81;
 export const MAX_FRAME_DT = 0.05;
-export const MAX_SUB_STEPS = 5;
+export const MAX_SUB_STEPS = 2;
 export const HUMAN_CAPSULE_RADIUS = 0.44;
 export const HUMAN_DEFAULT_MASS = 72;
 
