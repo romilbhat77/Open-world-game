@@ -252,14 +252,22 @@ class ModelAssetCacheManager {
     }
   }
 
-  private downgradeMaterial(rawMat: THREE.Material): THREE.MeshStandardMaterial {
+  private downgradeMaterial(rawMat: THREE.Material, isHuman = false): THREE.MeshStandardMaterial {
     const src = rawMat as THREE.MeshPhysicalMaterial;
     const isPhys = Boolean((rawMat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial);
     const isStd = Boolean((rawMat as THREE.MeshStandardMaterial).isMeshStandardMaterial);
 
     const safeMap = this.downscaleTextureToMax512(src.map ?? null);
-    const rough = isStd || isPhys ? (Number.isFinite(src.roughness) ? Math.max(0.35, src.roughness) : 0.7) : 0.7;
-    const metal = isStd || isPhys ? (Number.isFinite(src.metalness) ? Math.min(0.85, src.metalness) : 0.1) : 0.05;
+    const rough = isHuman
+      ? 0.78
+      : isStd || isPhys
+        ? (Number.isFinite(src.roughness) ? Math.max(0.35, src.roughness) : 0.7)
+        : 0.7;
+    const metal = isHuman
+      ? 0.04
+      : isStd || isPhys
+        ? (Number.isFinite(src.metalness) ? Math.min(0.85, src.metalness) : 0.1)
+        : 0.05;
     const isTransparent = Boolean(src.transparent);
     const opacity = Number.isFinite(src.opacity) && src.opacity > 0.05 ? src.opacity : 1.0;
     const side = src.side ?? THREE.FrontSide;
@@ -269,28 +277,28 @@ class ModelAssetCacheManager {
 
     // Aggressively reuse a compact shared pool of MeshStandardMaterial instances across GLBs
     // so WebGL never compiles redundant shader programs mid-walk.
-    const rBucket = Math.round(rough * 2) / 2; // 0.5 / 1.0
-    const mBucket = metal > 0.45 ? 1 : 0; // matte vs metallic
+    const rBucket = isHuman ? 0.78 : Math.round(rough * 2) / 2; // 0.5 / 1.0
+    const mBucket = isHuman ? 0 : metal > 0.45 ? 1 : 0; // matte vs metallic
     const poolKey = safeMap
-      ? `tex:${safeMap.uuid}:${isTransparent ? 1 : 0}:${side}:${alphaTest > 0 ? 1 : 0}`
+      ? `tex:${safeMap.uuid}:${isHuman ? 1 : 0}:${isTransparent ? 1 : 0}:${side}:${alphaTest > 0 ? 1 : 0}`
       : hasEmissive
         ? `em:${colorObj ? colorObj.getHex() : 0xffffff}:${src.emissive.getHex()}:${Math.round(src.emissiveIntensity * 2)}`
-        : `std:${rBucket}:${mBucket}:${isTransparent ? 1 : 0}:${side}:${colorObj ? (colorObj.getHex() & 0xf0f0f0) : 0xffffff}`;
+        : `std:${rBucket}:${mBucket}:${isHuman ? 1 : 0}:${isTransparent ? 1 : 0}:${side}:${colorObj ? (colorObj.getHex() & 0xf0f0f0) : 0xffffff}`;
 
     let std = this.sharedDowngradedMatPool.get(poolKey);
     if (!std) {
       std = new THREE.MeshStandardMaterial({
         name: src.name,
-        color: colorObj ? colorObj.clone() : new THREE.Color(0xffffff),
+        color: isHuman && safeMap ? new THREE.Color(0xffffff) : colorObj ? colorObj.clone() : new THREE.Color(0xffffff),
         map: safeMap,
         roughness: rBucket,
-        metalness: mBucket === 1 ? 0.75 : 0.08,
+        metalness: isHuman ? 0.04 : mBucket === 1 ? 0.75 : 0.08,
         transparent: isTransparent,
         opacity,
         side,
         alphaTest,
         vertexColors: Boolean(src.vertexColors),
-        envMapIntensity: Math.min(0.9, Number.isFinite(src.envMapIntensity) ? src.envMapIntensity : 0.75),
+        envMapIntensity: isHuman ? 0.45 : Math.min(0.9, Number.isFinite(src.envMapIntensity) ? src.envMapIntensity : 0.75),
         depthWrite: src.depthWrite ?? true,
       });
       if (hasEmissive && src.emissive) {
@@ -342,7 +350,7 @@ class ModelAssetCacheManager {
     return std;
   }
 
-  private downgradeModelMaterialsAndTextures(root: THREE.Group): void {
+  private downgradeModelMaterialsAndTextures(root: THREE.Group, isHuman = false): void {
     const replaced = new Map<string, THREE.MeshStandardMaterial>();
     root.traverse((obj) => {
       if (!(obj as THREE.Mesh).isMesh) return;
@@ -355,7 +363,7 @@ class ModelAssetCacheManager {
         m.material = m.material.map((mat) => {
           const hit = replaced.get(mat.uuid);
           if (hit) return hit;
-          const next = this.downgradeMaterial(mat);
+          const next = this.downgradeMaterial(mat, isHuman);
           replaced.set(mat.uuid, next);
           return next;
         });
@@ -364,7 +372,7 @@ class ModelAssetCacheManager {
         if (hit) {
           m.material = hit;
         } else {
-          const next = this.downgradeMaterial(m.material);
+          const next = this.downgradeMaterial(m.material, isHuman);
           replaced.set(m.material.uuid, next);
           m.material = next;
         }
@@ -797,7 +805,7 @@ class ModelAssetCacheManager {
         root.updateMatrixWorld(true);
 
         // Downgrade MeshPhysicalMaterial -> lightweight MeshStandardMaterial & downscale 2K/4K textures to <=512px
-        this.downgradeModelMaterialsAndTextures(root);
+        this.downgradeModelMaterialsAndTextures(root, true);
 
         const clips = [...gltf.animations];
         const proto = { group: root, clips, spec, normScale, normOffset };
@@ -836,7 +844,7 @@ class ModelAssetCacheManager {
       .then((gltf) => {
         const sceneRoot = gltf.scene;
 
-        // Strip studio fabric drapes, helper cameras, and ground planes before Box3 normalization
+        // Strip studio fabric drapes, helper cameras, ground planes, and extra lights before Box3 normalization
         const stripNodes: THREE.Object3D[] = [];
         sceneRoot.traverse((obj) => {
           const lname = (obj.name || '').toLowerCase();
@@ -847,16 +855,44 @@ class ModelAssetCacheManager {
               lname.includes('studio') ||
               lname.startsWith('camera') ||
               lname === 'plane' ||
-              lname === 'floor')
+              lname === 'floor' ||
+              lname.includes('ground') ||
+              lname.includes('shadow') ||
+              lname.startsWith('light') ||
+              lname.includes('target'))
           ) {
             stripNodes.push(obj);
           }
         });
         for (const n of stripNodes) n.removeFromParent();
 
+        // Wrap normalized child inside an identity outer prototype group so clone() inherits rotation+scale+offset cleanly
+        const wrapper = new THREE.Group();
+        wrapper.name = `vehicle_proto_${spec.fileName}`;
+        wrapper.add(sceneRoot);
+
         // Normalize model orientation so +Z = Front Hood, +Y = Up, +X = Left
         if (spec.fileName === 'car_luxury_concept.glb') {
-          sceneRoot.rotation.set(-Math.PI / 2, 0, 0);
+          // Test X candidates [0, -PI/2, PI/2] and pick whichever places roof lowest (smallest size.y / max(size.x, size.z))
+          let bestRx = 0;
+          let bestScore = Infinity;
+          for (const candRx of [0, -Math.PI / 2, Math.PI / 2]) {
+            sceneRoot.rotation.set(candRx, 0, 0);
+            wrapper.updateMatrixWorld(true);
+            const cSize = new THREE.Box3().setFromObject(wrapper).getSize(new THREE.Vector3());
+            const flatHoriz = Math.max(1e-5, cSize.x, cSize.z);
+            const score = cSize.y / flatHoriz;
+            if (score < bestScore) {
+              bestScore = score;
+              bestRx = candRx;
+            }
+          }
+          sceneRoot.rotation.set(bestRx, 0, 0);
+          wrapper.updateMatrixWorld(true);
+          const orientedSize = new THREE.Box3().setFromObject(wrapper).getSize(new THREE.Vector3());
+          if (orientedSize.x > orientedSize.z * 1.05) {
+            sceneRoot.rotateY(Math.PI / 2);
+          }
         } else if (spec.fileName === 'car_ferrari_supercar.glb') {
           sceneRoot.rotation.set(0, Math.PI, 0);
         } else if (spec.fileName === 'car_classic_coupe.glb') {
@@ -865,15 +901,42 @@ class ModelAssetCacheManager {
           sceneRoot.rotation.set(0, Math.PI, 0);
         }
 
-        // Wrap normalized child inside an identity outer prototype group so clone() inherits rotation+scale+offset cleanly
-        const wrapper = new THREE.Group();
-        wrapper.name = `vehicle_proto_${spec.fileName}`;
-        wrapper.add(sceneRoot);
         wrapper.updateMatrixWorld(true);
 
-        const box = new THREE.Box3().setFromObject(wrapper);
-        const size = box.getSize(new THREE.Vector3());
-        const maxDim = Math.max(0.1, size.x, size.z);
+        let box = new THREE.Box3().setFromObject(wrapper);
+        let size = box.getSize(new THREE.Vector3());
+
+        // Guard against any Z-up or side-facing car GLB (including newly added packs)
+        if (spec.physicsClass === 'car') {
+          const longestHoriz = Math.max(1e-5, size.x, size.z);
+          if (size.y > longestHoriz * 0.72) {
+            let bestRx = sceneRoot.rotation.x;
+            let bestRatio = size.y / longestHoriz;
+            for (const candRx of [0, -Math.PI / 2, Math.PI / 2]) {
+              sceneRoot.rotation.set(candRx, sceneRoot.rotation.y, 0);
+              wrapper.updateMatrixWorld(true);
+              const sCand = new THREE.Box3().setFromObject(wrapper).getSize(new THREE.Vector3());
+              const ratio = sCand.y / Math.max(1e-5, sCand.x, sCand.z);
+              if (ratio < bestRatio) {
+                bestRatio = ratio;
+                bestRx = candRx;
+              }
+            }
+            sceneRoot.rotation.set(bestRx, sceneRoot.rotation.y, 0);
+            wrapper.updateMatrixWorld(true);
+            box = new THREE.Box3().setFromObject(wrapper);
+            size = box.getSize(new THREE.Vector3());
+          }
+          if (size.x > size.z * 1.05) {
+            sceneRoot.rotateY(Math.PI / 2);
+            wrapper.updateMatrixWorld(true);
+            box = new THREE.Box3().setFromObject(wrapper);
+            size = box.getSize(new THREE.Vector3());
+          }
+        }
+
+        // Remove the 0.1 floor so micro-scaled models (e.g. 0.0001 export scale = 0.0384m) normalize to full targetLength!
+        const maxDim = Math.max(1e-5, size.x, size.z);
         const scale = spec.targetLength / maxDim;
         sceneRoot.scale.multiplyScalar(scale);
         wrapper.updateMatrixWorld(true);
@@ -1364,10 +1427,14 @@ class ModelAssetCacheManager {
       root.add(clone);
 
       let rightHandBone: THREE.Object3D | null = null;
+      const spineBones: THREE.Object3D[] = [];
+      let neckBone: THREE.Object3D | null = null;
 
       clone.traverse((obj) => {
         const name = obj.name.toLowerCase();
         if (name.includes('head') && !name.includes('top')) head = obj;
+        if (name.includes('neck') && !name.includes('top')) neckBone = obj;
+        if (name.includes('spine') && !name.includes('end')) spineBones.push(obj);
         if (name.includes('jaw') || name.includes('mouth')) jaw = obj;
         if (name.includes('left') && (name.includes('leg') || name.includes('thigh') || name.includes('upleg'))) leftLeg = obj;
         if (name.includes('right') && (name.includes('leg') || name.includes('thigh') || name.includes('upleg'))) rightLeg = obj;
@@ -1420,10 +1487,32 @@ class ModelAssetCacheManager {
       hasAttachedModel = true;
       result.usesGlbRig = true;
 
-      // Measure true character-space bone vectors and drop T-pose / A-pose arms naturally down to sides!
+      // Measure true character-space bone vectors: straighten hunched ReadyPlayerMe spines/necks & drop T-pose arms!
       root.updateMatrixWorld(true);
       root.getWorldQuaternion(_tmpQuatA);
       const rootInvQ = _tmpQuatD.copy(_tmpQuatA).invert();
+
+      const straightenTorsoBone = (bone: THREE.Object3D | null, targetChild?: THREE.Object3D) => {
+        if (!bone || !bone.parent || bone === clone) return;
+        const child = targetChild ?? bone.children.find((c) => !c.name.toLowerCase().includes('shoulder')) ?? bone.children[0];
+        if (!child) return;
+        bone.updateMatrixWorld(true);
+        bone.getWorldPosition(_tmpVec3);
+        child.getWorldPosition(_tmpVec3B);
+        _tmpVec3B.sub(_tmpVec3).applyQuaternion(rootInvQ);
+        if (_tmpVec3B.lengthSq() < 1e-5) return;
+        _tmpVec3B.normalize();
+        // If spine/neck leans forward significantly (+Z), gently align upright
+        if (_tmpVec3B.y > 0.15 && Math.abs(_tmpVec3B.z) > 0.16 * _tmpVec3B.y) {
+          _tmpVec3.set(_tmpVec3B.x * 0.25, 0.99, _tmpVec3B.z * 0.18).normalize();
+          _tmpQuatB.setFromUnitVectors(_tmpVec3B, _tmpVec3);
+          bone.parent.getWorldQuaternion(_tmpQuatC);
+          _tmpQuatC.invert().multiply(_tmpQuatA);
+          const localDelta = _tmpQuatC.clone().multiply(_tmpQuatB).multiply(_tmpQuatC.clone().invert());
+          bone.quaternion.premultiply(localDelta);
+          bone.updateMatrixWorld(true);
+        }
+      };
 
       const dropUpperArmToSide = (armBone: THREE.Object3D, childBone?: THREE.Object3D) => {
         const targetChild = childBone ?? armBone.children[0];
@@ -1448,11 +1537,15 @@ class ModelAssetCacheManager {
       };
 
       if (!hasEmbeddedWalk) {
+        for (const sb of spineBones) {
+          straightenTorsoBone(sb);
+        }
+        straightenTorsoBone(neckBone, head !== clone ? head : undefined);
         dropUpperArmToSide(leftArm, leftForearm);
         dropUpperArmToSide(rightArm, rightForearm);
       }
 
-      // Snapshot true rest quaternions & char->local frame conversions AFTER arm drop
+      // Snapshot true rest quaternions & char->local frame conversions AFTER torso straighten & arm drop
       root.updateMatrixWorld(true);
       const limbs: HumanLimbName[] = ['head', 'leftArm', 'rightArm', 'leftForearm', 'rightForearm', 'leftLeg', 'rightLeg'];
       for (const limb of limbs) {
@@ -1482,11 +1575,15 @@ class ModelAssetCacheManager {
           mesh.receiveShadow = false;
           visibleMeshCount++;
           if (!Array.isArray(mesh.material)) {
-            const lname = mesh.name.toLowerCase();
-            if (options.coatColor !== undefined && (lname.includes('top') || lname.includes('coat') || lname.includes('body'))) {
-              mesh.material = this.getTintedMaterial(mesh.material, options.coatColor);
-            } else if (options.pantColor !== undefined && (lname.includes('bottom') || lname.includes('pant') || lname.includes('leg'))) {
-              mesh.material = this.getTintedMaterial(mesh.material, options.pantColor);
+            const stdMat = mesh.material as THREE.MeshStandardMaterial;
+            // NEVER tint UV-mapped meshes (skin/clothes baked textures get corrupted into blotches!)
+            if (!stdMat.map) {
+              const lname = mesh.name.toLowerCase();
+              if (options.coatColor !== undefined && (lname.includes('top') || lname.includes('coat') || lname.includes('body'))) {
+                mesh.material = this.getTintedMaterial(mesh.material, options.coatColor);
+              } else if (options.pantColor !== undefined && (lname.includes('bottom') || lname.includes('pant') || lname.includes('leg'))) {
+                mesh.material = this.getTintedMaterial(mesh.material, options.pantColor);
+              }
             }
           }
         }

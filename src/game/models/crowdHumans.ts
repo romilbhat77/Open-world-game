@@ -65,6 +65,8 @@ export interface BuiltCrowdSystem {
     getGroundY?: (x: number, z: number) => number,
     actorCullDistance?: number,
     maxActiveCount?: number,
+    camFwdX?: number,
+    camFwdZ?: number,
   ) => void;
   dispose: () => void;
 }
@@ -262,11 +264,13 @@ export function buildRealHumanCrowd(
     _playerSpeed = 0,
     getGroundY?: (x: number, z: number) => number,
     actorCullDistance?: number,
-    maxActiveCount = 14,
+    maxActiveCount = 12,
+    camFwdX?: number,
+    camFwdZ?: number,
   ) => {
-    const npcCull = Math.min(110, WORLD_CONFIG.npcActiveRadius, actorCullDistance ?? 110);
-    const hideDist = 110;
-    const cullDist = hideDist + 100;
+    const npcCull = Math.min(60, WORLD_CONFIG.npcActiveRadius, actorCullDistance ?? 60);
+    const hideDist = 60;
+    const cullDist = hideDist + 95;
     const dxCenter = Math.abs(playerX - centerX);
     if (dxCenter > cullDist) {
       group.visible = false;
@@ -316,16 +320,26 @@ export function buildRealHumanCrowd(
         }
       }
 
-      // Free Fire active actor pool cap + 110m strict hide cutoff
-      if (distToPlayer > hideDist || distToPlayer > npcCull + 30 || activeVisible >= maxActiveCount) {
+      // Active actor pool cap + 60m strict hide cutoff
+      if (distToPlayer > hideDist || distToPlayer > npcCull + 20 || activeVisible >= maxActiveCount) {
         if (a.model.root.visible) a.model.root.visible = false;
         continue;
       }
       if (!a.model.root.visible) a.model.root.visible = true;
       activeVisible++;
 
-      // > 75m: freeze skeleton pose & completely skip AI/physics updates
-      if (distToPlayer > 75 && a.state === 'normal') {
+      // > 50m or behind camera (> 10m): freeze skeleton pose & skip AI/animation updates
+      if (distToPlayer > 50 && a.state === 'normal') {
+        a.animAccum = 0;
+        continue;
+      }
+      if (
+        a.state === 'normal' &&
+        distToPlayer > 10 &&
+        camFwdX !== undefined &&
+        camFwdZ !== undefined &&
+        dxToP * camFwdX + dzToP * camFwdZ < -0.35 * distToPlayer
+      ) {
         a.animAccum = 0;
         continue;
       }
@@ -471,21 +485,21 @@ export function buildRealHumanCrowd(
       a.model.root.position.set(a.x, a.y, a.z);
       a.model.root.rotation.set(0, a.yaw, 0);
 
-      // Head-look tracking on the skeleton
-      if (a.model.head && Math.abs(a.headYaw) > 0.01) {
-        a.model.head.rotation.y = a.headYaw;
+      // Head-look tracking preserving bone rest quaternion
+      if (a.model.hasVisibleMesh) {
+        a.model.setCharLimbPose('head', 0, a.headYaw, 0);
       }
 
       // Tiered CPU skeletal AnimationMixer throttling:
-      //   0m – 35m: full update every frame
-      //   35m – 75m: step once every 3rd frame
-      //   > 75m: frozen pose (handled above)
+      //   0m – 26m: full update every frame
+      //   26m – 50m: step once every 3rd frame
+      //   > 50m: frozen pose (handled above)
       const curSpeed = Math.hypot(a.vx, a.vz);
       a.animAccum += dt;
-      if (distToPlayer <= 35) {
+      if (distToPlayer <= 26) {
         a.model.update(a.animAccum, curSpeed, a.isTalking);
         a.animAccum = 0;
-      } else if (distToPlayer <= 75) {
+      } else if (distToPlayer <= 50) {
         if ((crowdFrame + a.frameSlot) % 3 === 0) {
           a.model.update(a.animAccum, curSpeed, a.isTalking);
           a.animAccum = 0;

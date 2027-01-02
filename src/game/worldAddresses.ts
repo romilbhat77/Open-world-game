@@ -271,6 +271,48 @@ function buildColonyZonesForState(st: IndianStateDef): ColonyZoneDef[] {
         cz: 265,
         accentColor: '#fb923c',
       },
+      {
+        id: 'jk_chinar_forest',
+        stateId: 'jk',
+        name: 'Pinewood Royal Forest',
+        shortName: 'Pinewood Forest',
+        subCity: 'Pahalgam',
+        minX: -1950,
+        maxX: -920,
+        minZ: -1020,
+        maxZ: -120,
+        cx: -1400,
+        cz: -540,
+        accentColor: '#16a34a',
+      },
+      {
+        id: 'jk_heritage_manor',
+        stateId: 'jk',
+        name: 'Grand Vintage Heritage Estate',
+        shortName: 'Heritage Estate',
+        subCity: 'Pahalgam',
+        minX: -1235,
+        maxX: -1125,
+        minZ: -415,
+        maxZ: -305,
+        cx: -1180,
+        cz: -360,
+        accentColor: '#d97706',
+      },
+      {
+        id: 'jk_pahalgam_town',
+        stateId: 'jk',
+        name: 'Pahalgam New Town',
+        shortName: 'Pahalgam Town',
+        subCity: 'Pahalgam',
+        minX: -1950,
+        maxX: -1350,
+        minZ: -120,
+        maxZ: 465,
+        cx: -1660,
+        cz: 240,
+        accentColor: '#14b8a6',
+      },
     ];
     return zones;
   }
@@ -462,6 +504,7 @@ function resolveLocalityName(st: IndianStateDef, colony: ColonyZoneDef, x: numbe
   if (st.id === 'jk') {
     if (colony.subCity === 'Jammu' || x >= JAMMU_CITY_X - 660) return 'Jammu';
     if (colony.subCity === 'Gulmarg') return 'Gulmarg';
+    if (colony.subCity === 'Pahalgam') return 'Pahalgam';
     return 'Srinagar';
   }
   return st.name;
@@ -572,6 +615,8 @@ function buildAddressesForState(st: IndianStateDef): AddressEntry[] {
     for (const bar of JK_LAYOUT.militaryCamp.barracks) {
       pushEntry(`jk_${bar.id}`, bar.name, 'public', bar.x, bar.z, 'Military Camp', bar.id);
     }
+    pushEntry('jk_heritage_manor_bldg', 'Grand Vintage Heritage Mansion', 'house', -1180, -360, 'Historic Luxury Estate', 'city_heritage_mansion', 'Grand Vintage Heritage Estate');
+    pushEntry('jk_pinewood_forest', 'Pinewood Royal Forest Reserve', 'park', -1360, -480, 'Dense Woodland Forest', undefined, 'Pinewood Royal Forest');
 
     // 4. All City Shops & Houses from getCityLayout(1).buildings
     JK_LAYOUT.buildings.forEach((b, idx) => {

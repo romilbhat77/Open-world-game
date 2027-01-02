@@ -735,10 +735,10 @@ const KM_SIGNS: KmSignData[] = [
 
 export const MANSION_ESTATE = {
   cx: -102,
-  cz: -238,
-  minX: -158,
-  maxX: -46,
-  minZ: -288,
+  cz: -248,
+  minX: -160,
+  maxX: -44,
+  minZ: -318,
   maxZ: -188,
   houseCx: -102,
   houseCz: -244,
@@ -753,6 +753,9 @@ export const MANSION_ESTATE = {
 export const FAST_TRAVEL_LANDMARKS: FastTravelLandmark[] = [
   { id: 'home', name: 'Luxury Mansion', x: MANSION_ESTATE.spawnX, z: MANSION_ESTATE.spawnZ, color: '#ef4444' },
   { id: 'center', name: 'City Center', x: -18, z: 4.5, color: '#f4c44e' },
+  { id: 'forest', name: 'Pinewood Forest', x: -1360, z: -480, color: '#16a34a' },
+  { id: 'heritage_mansion', name: 'Heritage Manor', x: -1180, z: -318, color: '#d97706' },
+  { id: 'pahalgam_town', name: 'Pahalgam New Town', x: -1660, z: 240, color: '#14b8a6' },
   { id: 'station_srinagar', name: 'Srinagar Station', x: SRINAGAR_STATION_X, z: 226, color: '#0ea5e9' },
   { id: 'bus_stand_srinagar', name: 'Srinagar Bus Stand', x: 24, z: 152, color: '#f59e0b' },
   { id: 'amusement', name: 'Funland Park', x: AMUSEMENT_PARK.cx, z: 312, color: '#ec4899' },
@@ -779,7 +782,7 @@ export const FAST_TRAVEL_LANDMARKS: FastTravelLandmark[] = [
   { id: 'jammu_city', name: 'Jammu City', x: JAMMU_CITY_X - 95, z: 0, color: '#fb923c' },
 ];
 
-// Roads: City boulevards + Connectors to Hospital/University/Zoo/Funland/Stations/Shrines/Skyscrapers + 12km Highway!
+// Roads: City boulevards + Connectors + Pahalgam New Town + West Forest Highway + 12km Highway!
 const ROADS: RectZone[] = [
   // Central City North-South Boulevards (with plowable crisp snow tiles!)
   { cx: -104, cz: 0, w: 9.2, d: 226, hasSnow: true, label: 'West Valley Ave' },
@@ -823,13 +826,23 @@ const ROADS: RectZone[] = [
   { cx: -8, cz: 0, w: 14.0, d: 2000, isHighway: true, hasSnow: false, label: 'NH-44 Kashmir North-South' },
   { cx: 1300, cz: 0, w: 2600, d: 15.0, isHighway: true, hasSnow: false, label: 'Srinagar–Jammu Expressway' },
 
+  // West Valley Express Link -> Heritage Manor & Pahalgam New Town (north of OCEAN_START_Z = 540!)
+  { cx: -1280, cz: 0, w: 1220, d: 13.0, isHighway: true, hasSnow: false, label: 'Pahalgam Express Link' },
+  { cx: -1180, cz: -165, w: 10.5, d: 330, isHighway: true, hasSnow: false, label: 'Heritage Estate Drive' },
+  { cx: -1660, cz: 240, w: 11.5, d: 420, isHighway: false, hasSnow: true, label: 'Pahalgam Main Boulevard' },
+  { cx: -1780, cz: 240, w: 10.0, d: 360, isHighway: false, hasSnow: true, label: 'Lidder River Avenue' },
+  { cx: -1540, cz: 240, w: 10.0, d: 360, isHighway: false, hasSnow: true, label: 'Chinar Hill Road' },
+  { cx: -1660, cz: 100, w: 420, d: 10.5, isHighway: false, hasSnow: true, label: 'Pahalgam North Ring' },
+  { cx: -1660, cz: 240, w: 420, d: 11.5, isHighway: false, hasSnow: true, label: 'Pahalgam Town Square' },
+  { cx: -1660, cz: 380, w: 420, d: 10.5, isHighway: false, hasSnow: true, label: 'Pahalgam South Bypass' },
+
   // Outer Ring Highway in Kashmir Valley
   { cx: 0, cz: -680, w: 1380, d: 12.0, isHighway: true, hasSnow: false, label: 'North Ring Highway' },
   { cx: 0, cz: 680, w: 1380, d: 12.0, isHighway: true, hasSnow: false, label: 'South Ring Highway' },
   { cx: -680, cz: 0, w: 12.0, d: 1380, isHighway: true, hasSnow: false, label: 'West Valley Highway' },
   { cx: 680, cz: 0, w: 12.0, d: 1380, isHighway: true, hasSnow: false, label: 'East Valley Highway' },
 
-  // Jammu City Boulevard Network (warm snow-free plain around x = 12,000!)
+  // Jammu City Boulevard Network (warm snow-free plain)
   { cx: JAMMU_CITY_X - 80, cz: 0, w: 10.5, d: 440, hasSnow: false, label: 'Jammu Residency Rd' },
   { cx: JAMMU_CITY_X, cz: 0, w: 11.5, d: 440, hasSnow: false, label: 'Raghunath Bazaar Rd' },
   { cx: JAMMU_CITY_X + 80, cz: 0, w: 10.5, d: 440, hasSnow: false, label: 'Tawi Riverfront Rd' },
@@ -850,6 +863,7 @@ const PARKS: ParkZone[] = [
   { name: 'Nishat Mughal Garden', cx: -80, cz: -82, w: 36, d: 38 },
   { name: 'Lakeside Park', cx: 16, cz: 28, w: 36, d: 40 },
   { name: 'Shalimar Outer Park', cx: 480, cz: 200, w: 96, d: 88 },
+  { name: 'Pahalgam Cedar Park', cx: -1720, cz: 170, w: 56, d: 52 },
   { name: 'Bagh-e-Bahu Garden (Jammu)', cx: JAMMU_CITY_X - 40, cz: 48, w: 54, d: 52, isJammu: true },
 ];
 
@@ -1003,6 +1017,15 @@ function generateCityBuildings(): BuildingPlacement[] {
   fillBlock(JAMMU_CITY_X + 125, -48, 2, 3, 13.0, 14.5, false, true);
   fillBlock(JAMMU_CITY_X + 40, 125, 4, 2, 13.5, 14.0, false, true);
 
+  // Connected Second Sister City: Pahalgam New Town (north of ocean at z: 40..440)
+  list.push(
+    { name: 'Lidder River Wazwan Cafe', x: -1690, z: 222, rot: 0, color: 0xa84b3e, roofColor: 0x4a3b34, scale: 1.08, stories: 1, isShop: true, shopKind: 'restaurant' },
+    { name: 'Pahalgam Pine Bakery', x: -1630, z: 222, rot: 0, color: 0xfef3c7, roofColor: 0x92400e, scale: 1.05, stories: 1, isShop: true, shopKind: 'bakery' },
+  );
+  fillBlock(-1600, 170, 2, 2, 18.0, 20.0, true);
+  fillBlock(-1720, 310, 3, 2, 13.5, 14.5, false);
+  fillBlock(-1600, 310, 3, 2, 13.5, 14.5, false);
+
   return list;
 }
 
@@ -1118,6 +1141,12 @@ function generateVehicles(): VehicleSpawn[] {
     { id: 'ai_jammu_3', kind: 'motorbike', x: JAMMU_CITY_X + 2.8, z: -50, yaw: 0, isTraffic: true, routeAxis: 'z', routeMin: -120, routeMax: 120, routeDir: 1, speed: 14 },
     { id: 'ai_jammu_bus', kind: 'bus', x: JAMMU_CITY_X - 2.8, z: 42, yaw: Math.PI, isTraffic: true, routeAxis: 'z', routeMin: -140, routeMax: 140, routeDir: -1, speed: 9.0, routeLabel: 'Jammu City Bus · JMU-01' },
     { id: 'ai_jammu_matador', kind: 'matador', x: JAMMU_CITY_X - 220, z: 268, yaw: Math.PI / 2, isTraffic: true, routeAxis: 'x', routeMin: JAMMU_CITY_X - 420, routeMax: JAMMU_CITY_X - 40, routeDir: 1, speed: 13.0, routeLabel: 'Jammu Airport Matador' },
+    // Pahalgam New Town traffic & parked vehicles
+    { id: 'pahalgam_sedan_1', kind: 'sedan', x: -1680, z: 230, yaw: Math.PI / 2, color: 0x0f766e },
+    { id: 'pahalgam_bike_1', kind: 'motorbike', x: -1648, z: 230, yaw: -Math.PI / 2 },
+    { id: 'ai_pahalgam_1', kind: 'taxi', x: -1720, z: 243, yaw: Math.PI / 2, isTraffic: true, routeAxis: 'x', routeMin: -1840, routeMax: -1480, routeDir: 1, speed: 11.5 },
+    { id: 'ai_pahalgam_2', kind: 'bus', x: -1660, z: 190, yaw: 0, isTraffic: true, routeAxis: 'z', routeMin: 60, routeMax: 410, routeDir: 1, speed: 9.5, routeLabel: 'Pahalgam Town Shuttle' },
+    { id: 'ai_pahalgam_hwy', kind: 'suv', x: -1120, z: 3.5, yaw: -Math.PI / 2, color: 0x1e3a8a, isTraffic: true, routeAxis: 'x', routeMin: -1660, routeMax: -680, routeDir: -1, speed: 19.0 },
     // Luxury Cars parked outside showroom & city center!
     { id: 'show_audi_ext', kind: 'audi', x: SHOWROOM.x - 10, z: SHOWROOM.z + 18, yaw: Math.PI / 2 },
     { id: 'show_merc_ext', kind: 'mercedes', x: SHOWROOM.x, z: SHOWROOM.z + 18, yaw: Math.PI / 2 },
@@ -1161,6 +1190,10 @@ function generatePedestrians(): PedestrianSpawn[] {
     { axis: 'x', fixed: 8.5, min: JAMMU_CITY_X - 130, max: JAMMU_CITY_X + 130, count: 5 },
     { axis: 'x', fixed: -8.5, min: JAMMU_CITY_X - 130, max: JAMMU_CITY_X + 130, count: 5 },
     { axis: 'z', fixed: JAMMU_CITY_X + 8.5, min: -115, max: 115, count: 4 },
+    // Pahalgam New Town crowd
+    { axis: 'x', fixed: 233, min: -1760, max: -1560, count: 6 },
+    { axis: 'x', fixed: 107, min: -1760, max: -1560, count: 4 },
+    { axis: 'z', fixed: -1653, min: 130, max: 350, count: 5 },
   ];
 
   for (const cor of corridors) {
@@ -1331,6 +1364,9 @@ export function getDistrictNameAt(x: number, z: number): string {
   if (Math.abs(x) < 150 && Math.abs(z) < 150) return 'Residency Boulevard';
   if (z < -400) return 'North Valley Highway';
   if (z > 400) return 'South Valley Highway';
+  if (Math.hypot(x + 1180, z + 360) < 62) return 'Grand Heritage Manor';
+  if (x <= -920 && z <= -120) return 'Pinewood Royal Forest';
+  if (x <= -1350 && z > -120 && z <= 480) return 'Pahalgam New Town';
   if (x > 400) return 'Gulmarg East Pass';
   if (x < -400) return 'Pahalgam West Pass';
   return 'Greater Kashmir Valley';

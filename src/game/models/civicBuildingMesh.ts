@@ -21,6 +21,7 @@ import {
 import { getCivicPlotsForState } from '../statePlotCoords';
 import { getAddressForBuildingKey, getColonyAtPosition } from '../worldAddresses';
 import { buildBuildingAddressPlaque, createAddressSignPool } from './addressSignboards';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 export { getCivicPlotsForState };
 export type { CivicPlacementPlot } from '../statePlotCoords';
 
@@ -677,6 +678,13 @@ export function buildCivicBuildingsForState(
           break;
       }
     }
+
+    const mergedGeos = mergeStaticByMaterial(g, {
+      sectorSize: 160,
+      shadowRadiusThreshold: 2.0,
+      namePrefix: `civic_${state.id}_${spec.id}`,
+    });
+    for (let mi = 0; mi < mergedGeos.length; mi++) disposables.push(mergedGeos[mi]);
 
     group.add(g);
 

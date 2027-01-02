@@ -259,32 +259,7 @@ export function buildKashmirCity(
     physicalDoors.push(...doorOut.doors);
   };
 
-  // 1) Kashmir Snow Valley (4,800 × 4,800, x: -2400..2400) — base strictly at y = -0.35!
-  const valleyGeo = track(new THREE.PlaneGeometry(4800, 4800, 48, 48));
-  valleyGeo.rotateX(-Math.PI / 2);
-  const vp = valleyGeo.attributes.position;
-  for (let i = 0; i < vp.count; i++) {
-    const x = vp.getX(i);
-    const z = vp.getZ(i);
-    const dist = Math.max(Math.abs(x), Math.abs(z));
-    let h = -0.35;
-    // Leave wide East highway corridor flat at x > 400, |z| < 180!
-    const inEastPass = x > 400 && Math.abs(z) < 220;
-    if (z > 548) {
-      h = -13.2;
-    } else {
-      if (!inEastPass && dist > 1480) {
-        const t = (dist - 1480) / 420;
-        h += Math.pow(Math.min(2.2, t), 1.5) * 145.0 + Math.sin(x * 0.004) * Math.cos(z * 0.0042) * 38.0;
-      }
-      if (!inEastPass && dist > 1860) {
-        const t2 = (dist - 1860) / 400;
-        h += t2 * t2 * 220.0 + Math.abs(Math.sin(x * 0.003 + z * 0.0028)) * 90.0;
-      }
-    }
-    vp.setY(i, h);
-  }
-  valleyGeo.computeVertexNormals();
+  // 1) Kashmir Snow Valley (-2600..5000 × -2600..2600) split cleanly around Mansion Underground Basement & Ramp hole (x: -146..-82, z: -312..-210)
   const valleyMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xe6eff7,
@@ -294,10 +269,47 @@ export function buildKashmirCity(
       bumpScale: 0.08,
     }),
   );
-  const valley = new THREE.Mesh(valleyGeo, valleyMat);
-  valley.receiveShadow = true;
-  valley.userData.noLodCull = true;
-  group.add(valley);
+  const addValleyQuad = (xMin: number, xMax: number, zMin: number, zMax: number, segX: number, segZ: number) => {
+    const w = xMax - xMin;
+    const d = zMax - zMin;
+    const cx = (xMin + xMax) * 0.5;
+    const cz = (zMin + zMax) * 0.5;
+    const geo = track(new THREE.PlaneGeometry(w, d, segX, segZ));
+    geo.rotateX(-Math.PI / 2);
+    const vp = geo.attributes.position;
+    for (let i = 0; i < vp.count; i++) {
+      const wx = vp.getX(i) + cx;
+      const wz = vp.getZ(i) + cz;
+      // Keep West Pinewood Forest & Pahalgam Town (x in -1950..-900, z <= 540) and East Highway flat!
+      const distX = wx < 0 ? Math.abs(wx) * 0.72 : wx > 1550 ? Math.max(0, wx - 3200) : Math.abs(wx);
+      const dist = Math.max(distX, Math.abs(wz));
+      let h = -0.35;
+      const inEastPass = wx > 400 && Math.abs(wz) < 220;
+      if (wz > 548) {
+        h = -13.2;
+      } else if (wx < 1550 || wx > 4450 || Math.abs(wz) > 1480) {
+        if (!inEastPass && dist > 1480) {
+          const t = (dist - 1480) / 420;
+          h += Math.pow(Math.min(2.2, t), 1.5) * 145.0 + Math.sin(wx * 0.004) * Math.cos(wz * 0.0042) * 38.0;
+        }
+        if (!inEastPass && dist > 1860) {
+          const t2 = (dist - 1860) / 400;
+          h += t2 * t2 * 220.0 + Math.abs(Math.sin(wx * 0.003 + wz * 0.0028)) * 90.0;
+        }
+      }
+      vp.setY(i, h);
+    }
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, valleyMat);
+    mesh.position.set(cx, 0, cz);
+    mesh.receiveShadow = true;
+    mesh.userData.noLodCull = true;
+    group.add(mesh);
+  };
+  addValleyQuad(-2600, -146, -2600, 2600, 24, 48);
+  addValleyQuad(-82, 5000, -2600, 2600, 48, 48);
+  addValleyQuad(-146, -82, -2600, -312, 2, 22);
+  addValleyQuad(-146, -82, -210, 2600, 2, 26);
 
   // 2) Foothills Transition Terrain (x: 900..1550) — stops cleanly at shoreline (z <= 545), never overlaps ocean!
   const foothillsGeo = track(new THREE.PlaneGeometry(650, 2150));
@@ -315,8 +327,8 @@ export function buildKashmirCity(
   foothills.userData.noLodCull = true;
   group.add(foothills);
 
-  // 3) Sunny Snow-Free Jammu Plains (x: 1550..2650) — stops cleanly at shoreline (z <= 545)!
-  const jammuGeo = track(new THREE.PlaneGeometry(1100, 2150));
+  // 3) Sunny Snow-Free Jammu & Eastern Plains (x: 1550..5000) — stops cleanly at shoreline (z <= 545)!
+  const jammuGeo = track(new THREE.PlaneGeometry(3450, 2150));
   jammuGeo.rotateX(-Math.PI / 2);
   const jammuMat = track(
     new THREE.MeshStandardMaterial({
@@ -326,7 +338,7 @@ export function buildKashmirCity(
     }),
   );
   const jammuGround = new THREE.Mesh(jammuGeo, jammuMat);
-  jammuGround.position.set(2100, -0.22, -530);
+  jammuGround.position.set(3275, -0.22, -530);
   jammuGround.receiveShadow = true;
   jammuGround.userData.noLodCull = true;
   group.add(jammuGround);
@@ -528,6 +540,109 @@ export function buildKashmirCity(
       doorOpenHeight: 2.65,
     });
   });
+
+  // Grand Vintage Heritage Mansion inside Pinewood Royal Forest (-1180, -360, Enterable 3 Floors!)
+  {
+    const hmx = -1180;
+    const hmz = -360;
+    const hm = new THREE.Group();
+    const ivoryMat = track(new THREE.MeshStandardMaterial({ color: 0xf4ead5, roughness: 0.72 }));
+    const trimMat = track(new THREE.MeshStandardMaterial({ color: 0x7c2d12, roughness: 0.78 }));
+    const slateRoofMat = track(new THREE.MeshStandardMaterial({ color: 0x1e3a3a, roughness: 0.65 }));
+    const goldMat = track(new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.65 }));
+
+    const apron = new THREE.Mesh(track(new THREE.PlaneGeometry(40, 36)), plazaStoneMat);
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.y = -0.02;
+    apron.receiveShadow = true;
+    hm.add(apron);
+
+    const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(30.4, 0.7, 22.4)), stoneMat);
+    plinth.position.y = 0.35;
+    const mainHall = new THREE.Mesh(track(new THREE.BoxGeometry(28.0, 11.2, 20.0)), ivoryMat);
+    mainHall.position.y = 6.3;
+    mainHall.castShadow = true;
+    mainHall.receiveShadow = true;
+    const belt1 = new THREE.Mesh(track(new THREE.BoxGeometry(28.5, 0.45, 20.5)), trimMat);
+    belt1.position.y = 4.4;
+    const belt2 = new THREE.Mesh(track(new THREE.BoxGeometry(28.5, 0.45, 20.5)), trimMat);
+    belt2.position.y = 8.2;
+    const cornice = new THREE.Mesh(track(new THREE.BoxGeometry(29.2, 0.6, 21.2)), stoneMat);
+    cornice.position.y = 11.95;
+
+    const hipRoof = new THREE.Mesh(track(new THREE.ConeGeometry(18.5, 3.8, 4)), slateRoofMat);
+    hipRoof.rotation.y = Math.PI / 4;
+    hipRoof.scale.set(1.18, 1.0, 0.85);
+    hipRoof.position.y = 14.1;
+    const cupolaBase = new THREE.Mesh(track(new THREE.CylinderGeometry(2.6, 2.8, 2.2, 12)), ivoryMat);
+    cupolaBase.position.y = 16.0;
+    const cupolaDome = new THREE.Mesh(track(new THREE.SphereGeometry(2.7, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.52)), goldMat);
+    cupolaDome.position.y = 17.05;
+
+    const porticoRoof = new THREE.Mesh(track(new THREE.BoxGeometry(9.6, 0.65, 4.4)), ivoryMat);
+    porticoRoof.position.set(0, 7.8, 11.8);
+    const pediment = new THREE.Mesh(track(new THREE.ConeGeometry(5.2, 2.2, 3)), trimMat);
+    pediment.rotation.y = Math.PI / 2;
+    pediment.scale.set(0.55, 1.0, 1.45);
+    pediment.position.set(0, 9.1, 12.1);
+    hm.add(plinth, mainHall, belt1, belt2, cornice, hipRoof, cupolaBase, cupolaDome, porticoRoof, pediment);
+
+    const colGeo = track(new THREE.CylinderGeometry(0.36, 0.44, 7.2, 12));
+    for (const cxCol of [-4.0, -1.8, 1.8, 4.0]) {
+      const col = new THREE.Mesh(colGeo, ivoryMat);
+      col.position.set(cxCol, 4.1, 13.3);
+      hm.add(col);
+    }
+
+    const winGeo = track(new THREE.BoxGeometry(1.55, 1.85, 0.14));
+    for (const wy of [2.5, 6.2, 9.9]) {
+      for (const wx of [-10.8, -7.2, -3.6, 3.6, 7.2, 10.8]) {
+        const wf = new THREE.Mesh(winGeo, windowMat);
+        wf.position.set(wx, wy, 10.05);
+        const wb = new THREE.Mesh(winGeo, windowMat);
+        wb.position.set(wx, wy, -10.05);
+        hm.add(wf, wb);
+      }
+      if (wy > 3.5) {
+        const wCenter = new THREE.Mesh(winGeo, windowMat);
+        wCenter.position.set(0, wy, 10.05);
+        hm.add(wCenter);
+      }
+    }
+
+    addEntranceDoor(hm, 10.08, 2.5, 2.9, 0.05);
+    mountPlaqueLocal(hm, 'heritage_mansion', 'Heritage Manor #1', 2.8, 2.35, 10.12, hmx, hmz, '#fbbf24', 1.25);
+    hm.position.set(hmx, 0, hmz);
+    hm.userData.noMerge = true;
+    const hmMerged = mergeStaticByMaterial(hm, { sectorSize: 64, shadowRadiusThreshold: 1.5, namePrefix: 'heritage_manor_proxy' });
+    for (const mg of hmMerged) disposables.push(mg);
+    group.add(hm);
+
+    const hmBox = { minX: hmx - 14.3, maxX: hmx + 14.3, minZ: hmz - 10.4, maxZ: hmz + 10.8 };
+    obstacleBoxes.push(hmBox);
+    registerDoor('heritage_mansion', 'Grand Vintage Heritage Mansion', 'house', hmx, hmz, 0, 10.16, 2.5, 2.9, 0.08, 'wood');
+    enterableSlots.push({
+      id: 'city_heritage_mansion',
+      name: 'Grand Vintage Heritage Mansion',
+      kind: 'house',
+      cx: hmx,
+      cz: hmz,
+      yaw: 0,
+      width: 28,
+      depth: 20,
+      height: 11.2,
+      totalFloors: 3,
+      seed: 777,
+      hasLift: true,
+      wallHex: 0xf4ead5,
+      roofHex: 0x1e3a3a,
+      accentHex: 0x7c2d12,
+      proxyGroup: hm,
+      outerColliderBox: hmBox,
+      doorOpenWidth: 2.5,
+      doorOpenHeight: 2.9,
+    });
+  }
 
   // Kashmir Public School (Enterable!)
   {
@@ -2482,6 +2597,9 @@ export function buildKashmirCity(
       { colonyId: 'jk_bemina_transit', x: -145, z: 138, yaw: 0 },
       { colonyId: 'jk_nowgam_rail', x: 110, z: 158, yaw: 0 },
       { colonyId: 'jk_gulmarg_colony', x: 840, z: -14, yaw: -Math.PI * 0.5 },
+      { colonyId: 'jk_chinar_forest', x: -945, z: -20, yaw: Math.PI * 0.5 },
+      { colonyId: 'jk_heritage_manor', x: -1165, z: -280, yaw: 0 },
+      { colonyId: 'jk_pahalgam_town', x: -1430, z: 22, yaw: Math.PI * 0.5 },
       { colonyId: 'jk_raghunath_bazaar', x: JAMMU_CITY_X - 74, z: -14, yaw: Math.PI * 0.5 },
       { colonyId: 'jk_gandhi_nagar_jammu', x: JAMMU_CITY_X + 68, z: 16, yaw: 0 },
     ];
@@ -2870,8 +2988,9 @@ function generateCityTrees(
     for (const st of layout.railwayStations) {
       if (Math.hypot(x - st.x, z - st.z) < 42) return true;
     }
-    // Exclude Luxury Mansion Estate & connected driveway
-    if (x >= -166 && x <= -36 && z >= -296 && z <= -135) return true;
+    // Exclude Luxury Mansion Estate, Rear Garage/Basement & Heritage Manor
+    if (x >= -166 && x <= -36 && z >= -322 && z <= -135) return true;
+    if (Math.abs(x + 1180) < 26 && Math.abs(z + 360) < 24) return true;
     // Exclude Srinagar & Jammu construction yards & Bus Stands
     if (Math.abs(x - 16) < 24 && Math.abs(z - 82) < 22) return true;
     if (Math.abs(x - (layout.jammuCity.cx + 205)) < 28 && Math.abs(z - 146) < 25) return true;
@@ -2956,6 +3075,36 @@ function generateCityTrees(
     }
     if (inWater) continue;
     trees.push({ x, z, scale: 1.6 + rand() * 2.2, rot: rand() * Math.PI * 2, chinar: i % 7 === 0 });
+  }
+
+  // Dense Pinewood Royal Forest (x: -1880..-920, z: -960..-140) — all batched into the single InstancedMesh!
+  for (let i = 0; i < 320; i++) {
+    const x = -1880 + rand() * 960;
+    const z = -960 + rand() * 820;
+    if (Math.hypot(x + 1180, z + 360) < 42) continue;
+    if (Math.abs(x + 1180) < 18 && z > -360 && z < 20) continue;
+    if (isBlockedForTree(x, z)) continue;
+    trees.push({
+      x,
+      z,
+      scale: 1.55 + rand() * 1.95,
+      rot: rand() * Math.PI * 2,
+      chinar: i % 6 === 0,
+    });
+  }
+
+  // Lush alpine & chinar trees lining Pahalgam New Town (x: -1860..-1440, z: 40..440)
+  for (let i = 0; i < 45; i++) {
+    const x = -1860 + rand() * 420;
+    const z = 40 + rand() * 400;
+    if (isBlockedForTree(x, z)) continue;
+    trees.push({
+      x,
+      z,
+      scale: 1.15 + rand() * 1.05,
+      rot: rand() * Math.PI * 2,
+      chinar: i % 3 === 0,
+    });
   }
   return trees;
 }

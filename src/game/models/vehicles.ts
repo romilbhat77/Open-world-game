@@ -62,6 +62,37 @@ export interface CharacterRig {
 const faceTextureCache = new Map<string, THREE.CanvasTexture>();
 const plateTextureCache = new Map<string, THREE.CanvasTexture>();
 
+let sharedDriverTorsoGeo: THREE.BoxGeometry | null = null;
+let sharedDriverHeadGeo: THREE.SphereGeometry | null = null;
+let sharedDriverShirtMats: THREE.MeshStandardMaterial[] | null = null;
+let sharedDriverSkinMat: THREE.MeshStandardMaterial | null = null;
+let sharedDriverHairMat: THREE.MeshStandardMaterial | null = null;
+
+function populateCompactSeatedDriver(driverGroup: THREE.Group, variantIndex: number): void {
+  if (!sharedDriverTorsoGeo) sharedDriverTorsoGeo = new THREE.BoxGeometry(0.32, 0.36, 0.2);
+  if (!sharedDriverHeadGeo) sharedDriverHeadGeo = new THREE.SphereGeometry(0.115, 8, 8);
+  if (!sharedDriverShirtMats) {
+    sharedDriverShirtMats = [
+      new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.78 }),
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.78 }),
+      new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.78 }),
+      new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.78 }),
+    ];
+  }
+  if (!sharedDriverSkinMat) sharedDriverSkinMat = new THREE.MeshStandardMaterial({ color: 0xc68642, roughness: 0.78 });
+  if (!sharedDriverHairMat) sharedDriverHairMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+
+  const shirtMat = sharedDriverShirtMats[Math.abs(variantIndex) % sharedDriverShirtMats.length];
+  const torso = new THREE.Mesh(sharedDriverTorsoGeo, shirtMat);
+  torso.position.set(0, 0.18, 0);
+  const head = new THREE.Mesh(sharedDriverHeadGeo, sharedDriverSkinMat);
+  head.position.set(0, 0.48, 0.02);
+  const hair = new THREE.Mesh(sharedDriverHeadGeo, sharedDriverHairMat);
+  hair.scale.set(1.04, 0.72, 1.04);
+  hair.position.set(0, 0.52, 0.0);
+  driverGroup.add(torso, head, hair);
+}
+
 export function getLicensePlateTexture(isCommercial: boolean, code: string): THREE.CanvasTexture {
   const key = `${isCommercial ? 'C' : 'P'}_${code}`;
   const cached = plateTextureCache.get(key);
@@ -270,11 +301,17 @@ export function createRoadVehicle(
   riderGroup.position.set(0, 0.55, 0);
   cloned.bodyPivot.add(riderGroup);
 
-  const driverGroup = new THREE.Group();
-  driverGroup.position.set(-0.35, 0.55, -0.2);
-  cloned.bodyPivot.add(driverGroup);
-
   const isTwoWheeler = cloned.spec.physicsClass === 'cycle' || cloned.spec.physicsClass === 'scooter' || cloned.spec.physicsClass === 'motorcycle';
+
+  const driverGroup = new THREE.Group();
+  const driverSeatY = cloned.spec.physicsClass === 'heavy' ? 1.15 : 0.48;
+  const driverSeatZ = cloned.spec.physicsClass === 'heavy' ? cloned.spec.targetLength * 0.28 : 0.06;
+  driverGroup.position.set(-0.34, driverSeatY, driverSeatZ);
+  if (!isTwoWheeler && cloned.spec.physicsClass !== 'aircraft') {
+    populateCompactSeatedDriver(driverGroup, varietyIndex);
+  }
+  driverGroup.visible = false;
+  cloned.bodyPivot.add(driverGroup);
   let cockpit: CockpitInteriorRig | undefined;
   if (!isTwoWheeler && cloned.spec.physicsClass !== 'aircraft') {
     cockpit = buildCockpitInterior(kind);

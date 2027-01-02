@@ -8,9 +8,9 @@ import {
 import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 import type { EnterableBuildingSlot } from '../types';
 
-const LOAD_DIST = 25;
-const UNLOAD_DIST = 40;
-const MAX_ACTIVE_INTERIORS = 2;
+const LOAD_DIST = 20;
+const UNLOAD_DIST = 30;
+const MAX_ACTIVE_INTERIORS = 1;
 const FLOOR_HEIGHT = 3.6;
 const ELEVATOR_SPEED = 2.65; // ~1.36s per 3.6m floor
 
@@ -51,6 +51,15 @@ interface LiftSystemState {
   shaftDoors: Array<{ floor: number; doorL: THREE.Mesh; doorR: THREE.Mesh; closedObb: OBB }>;
 }
 
+export interface StreamedFoodSlot {
+  buildingId: string;
+  templateId: 'bread' | 'apple' | 'chai' | 'milk' | 'water';
+  wx: number;
+  wy: number;
+  wz: number;
+  yaw: number;
+}
+
 interface ActiveStreamedBuilding {
   slot: EnterableBuildingSlot;
   group: THREE.Group;
@@ -59,6 +68,8 @@ interface ActiveStreamedBuilding {
   floorSlabs: Map<number, FloorSlabBounds[]>;
   stairRamps: StairRamp[];
   lift: LiftSystemState | null;
+  ceilingFans: THREE.Group[];
+  foodSpawns: StreamedFoodSlot[];
   disposables: Array<{ dispose: () => void }>;
 }
 
@@ -156,6 +167,20 @@ export class StreamedInteriorManager {
     return this.active.size;
   }
 
+  public isSlotActive(id: string): boolean {
+    return this.active.has(id);
+  }
+
+  public getActiveFoodSlots(): StreamedFoodSlot[] {
+    const out: StreamedFoodSlot[] = [];
+    for (const act of this.active.values()) {
+      for (let i = 0; i < act.foodSpawns.length; i++) {
+        out.push(act.foodSpawns[i]);
+      }
+    }
+    return out;
+  }
+
   public update(
     dt: number,
     px: number,
@@ -219,8 +244,11 @@ export class StreamedInteriorManager {
       }
     }
 
-    // 3. Step animated lifts & sync riding player elevation
+    // 3. Step animated lifts & rotating ceiling fans across active interiors
     for (const act of this.active.values()) {
+      for (let fi = 0; fi < act.ceilingFans.length; fi++) {
+        act.ceilingFans[fi].rotation.y += dt * 5.2;
+      }
       if (!act.lift) continue;
       this.stepLift(act, dt, px, py, pz, playerBody, onLiftArrive);
     }
@@ -586,6 +614,8 @@ export class StreamedInteriorManager {
     const floorObbs = new Map<number, OBB[]>();
     const floorSlabs = new Map<number, FloorSlabBounds[]>();
     const stairRamps: StairRamp[] = [];
+    const ceilingFans: THREE.Group[] = [];
+    const foodSpawns: StreamedFoodSlot[] = [];
     for (let f = 1; f <= walkableFloors; f++) {
       floorObbs.set(f, []);
       floorSlabs.set(f, []);
@@ -636,6 +666,12 @@ export class StreamedInteriorManager {
     const steelMat = getMat('furn_steel', 0x334155, 0.35, 0.65);
     const glowMat = getMat('light_panel', 0xfef9c3, 0.3, 0.0, 0xfef08a, 0.85);
     const whiteMat = getMat('furn_white', 0xf8fafc, 0.55, 0.05);
+    const tvScreenMat = getMat('tv_screen', 0x0f172a, 0.22, 0.2, 0x38bdf8, 0.38);
+    const potMat = getMat('plant_pot', 0x9a3412, 0.82, 0.04);
+    const leafMat = getMat('plant_leaf', 0x15803d, 0.78, 0.02);
+    const bookRedMat = getMat('book_red', 0xb91c1c, 0.7, 0.04);
+    const bookBlueMat = getMat('book_blue', 0x1d4ed8, 0.7, 0.04);
+    const fanMat = getMat('fan_body', 0xe2e8f0, 0.38, 0.45);
 
     const addStaticBox = (
       sx: number,
@@ -914,55 +950,131 @@ export class StreamedInteriorManager {
         pushWorldObb(f, lx, lz, fw * 0.5, fd * 0.5);
       };
 
+      const FOOD_CYCLE: Array<'apple' | 'bread' | 'chai' | 'milk' | 'water'> = ['apple', 'bread', 'chai', 'milk', 'water'];
+      const addFloorFood = (lx: number, surfaceH: number, lz: number, seedShift: number) => {
+        const wp = localToWorldXZ(slot, lx, lz);
+        foodSpawns.push({
+          buildingId: slot.id,
+          templateId: FOOD_CYCLE[(fSeed + seedShift) % FOOD_CYCLE.length],
+          wx: wp.x,
+          wy: fBaseY + surfaceH + 0.04,
+          wz: wp.z,
+          yaw: slot.yaw,
+        });
+      };
+
+      const addPottedPlant = (lx: number, lz: number) => {
+        if (Math.abs(lx) > halfW - wallThick - 0.35 || Math.abs(lz) > halfD - wallThick - 0.35) return;
+        if (Math.abs(lx) < openW * 0.75 && lz > halfD - 2.4) return;
+        addStaticBox(0.38, 0.42, 0.38, lx, fBaseY + 0.21, lz, potMat);
+        addStaticBox(0.54, 0.55, 0.54, lx, fBaseY + 0.68, lz, leafMat);
+      };
+
       const themeRoll = (fSeed + f * 7) % 4;
       if (slot.kind === 'religious') {
-        // Grand Prayer Hall: carpet runner + raised altar platform + side pillars
+        // Grand Prayer Hall: carpet runner + raised altar platform + wall fans & planters
         addStaticBox(Math.min(w * 0.4, 4.2), 0.04, d * 0.7, 0, fBaseY + 0.02, 0, clothMat);
         addFurnitureBlock(Math.min(w * 0.45, 5.2), 0.75, 2.2, 0, -halfD + 2.2, trimMat);
+        addFloorFood(0, 0.76, -halfD + 2.2, f);
       } else if (slot.kind === 'hospital') {
         if (f === 1) {
           addFurnitureBlock(Math.min(3.4, safeSpanX * 0.5), 1.05, 1.0, cxRoom, -0.5, trimMat);
           addFurnitureBlock(2.2, 0.5, 0.75, cxRoom - Math.min(2.8, w * 0.22), 1.8, clothMat);
+          addFloorFood(cxRoom, 1.06, -0.5, f + 1);
         } else {
-          // Ward beds
-          addFurnitureBlock(1.4, 0.65, 2.2, Math.max(safeMinX + 1.0, -w * 0.22), -0.8, whiteMat);
-          addFurnitureBlock(1.4, 0.65, 2.2, Math.min(safeMaxX - 1.0, w * 0.22), -0.8, whiteMat);
+          // Ward beds + bedside nutrition tables + wall TV
+          const bxL = Math.max(safeMinX + 1.0, -w * 0.22);
+          const bxR = Math.min(safeMaxX - 1.0, w * 0.22);
+          addFurnitureBlock(1.4, 0.65, 2.2, bxL, -0.8, whiteMat);
+          addFurnitureBlock(1.4, 0.65, 2.2, bxR, -0.8, whiteMat);
+          addFurnitureBlock(0.55, 0.62, 0.55, cxRoom, -1.2, woodMat);
+          addFloorFood(cxRoom, 0.64, -1.2, f + 2);
         }
       } else if (slot.kind === 'school' || slot.kind === 'library') {
         if (slot.kind === 'library' || themeRoll === 1) {
-          // Tall bookshelves + study table
+          // Tall bookshelves + study table + stacked colorful books + dustbin
           addFurnitureBlock(2.2, 2.1, 0.6, cxRoom, -halfD + 1.8, woodMat);
+          addStaticBox(0.7, 0.24, 0.35, cxRoom - 0.5, fBaseY + 1.25, -halfD + 1.8, bookRedMat);
+          addStaticBox(0.7, 0.24, 0.35, cxRoom + 0.5, fBaseY + 1.25, -halfD + 1.8, bookBlueMat);
           addFurnitureBlock(2.4, 0.78, 1.1, cxRoom, 0.4, woodMat);
+          addStaticBox(0.32, 0.42, 0.32, cxRoom + 1.5, fBaseY + 0.21, 0.4, steelMat);
+          addFloorFood(cxRoom - 0.4, 0.8, 0.4, f + 3);
         } else {
-          // Classroom podium + student desks
+          // Classroom podium + student desks + wall blackboard/TV + books
           addFurnitureBlock(1.8, 1.05, 0.8, cxRoom, -halfD + 2.0, woodMat);
           addFurnitureBlock(1.6, 0.74, 0.7, cxRoom - Math.min(2.0, w * 0.16), 0.3, woodMat);
           addFurnitureBlock(1.6, 0.74, 0.7, cxRoom + Math.min(2.0, w * 0.16), 0.3, woodMat);
+          addFloorFood(cxRoom, 1.06, -halfD + 2.0, f + 4);
         }
       } else if (slot.kind === 'house') {
         if (f === 1 && themeRoll % 2 === 0) {
-          // Living room sofa + coffee table + sideboard
+          // Living room sofa + coffee table + dining/kitchen counter + TV
           addFurnitureBlock(Math.min(2.4, w * 0.42), 0.78, 0.95, cxRoom, roomZ - 0.6, clothMat);
           addFurnitureBlock(1.2, 0.45, 0.75, cxRoom, roomZ + 0.65, woodMat);
+          addFloorFood(cxRoom, 0.46, roomZ + 0.65, f + 1);
+          addFloorFood(cxRoom + 0.35, 0.46, roomZ + 0.65, f + 3);
         } else {
-          // Bedroom or study
+          // Bedroom or study with desk, books, lamp & snacks
+          const deskX = Math.max(safeMinX + 0.9, cxRoom - 1.1);
           addFurnitureBlock(Math.min(2.1, w * 0.38), 0.65, 2.0, Math.min(safeMaxX - 1.2, cxRoom + 0.6), -0.5, clothMat);
-          addFurnitureBlock(1.3, 0.76, 0.7, Math.max(safeMinX + 0.9, cxRoom - 1.1), 0.8, woodMat);
+          addFurnitureBlock(1.3, 0.76, 0.7, deskX, 0.8, woodMat);
+          addStaticBox(0.18, 0.34, 0.18, deskX + 0.42, fBaseY + 0.94, 0.8, glowMat);
+          addFloorFood(deskX - 0.25, 0.78, 0.8, f + 2);
         }
       } else {
-        // Office / Civic / Commercial / Sports: Desk / Lounge / Counter variations
+        // Office / Civic / Commercial / Sports: Desk, Sofa, Bookshelf, Dustbin, Pantry snack counter
         if (themeRoll === 0) {
           addFurnitureBlock(Math.min(3.2, safeSpanX * 0.55), 0.82, 1.25, cxRoom, 0.2, woodMat);
+          addStaticBox(0.5, 0.22, 0.32, cxRoom - 0.7, fBaseY + 0.93, 0.2, bookBlueMat);
+          addStaticBox(0.32, 0.42, 0.32, cxRoom + 1.85, fBaseY + 0.21, 0.2, steelMat);
+          addFloorFood(cxRoom + 0.5, 0.84, 0.2, f + 1);
         } else if (themeRoll === 1) {
           addFurnitureBlock(2.4, 0.75, 0.9, cxRoom - 1.0, 0.4, clothMat);
           addFurnitureBlock(1.1, 0.45, 0.8, cxRoom + 1.2, 0.4, glassMat);
+          addFloorFood(cxRoom + 1.2, 0.47, 0.4, f + 2);
         } else if (themeRoll === 2) {
           addFurnitureBlock(Math.min(3.6, safeSpanX * 0.6), 0.95, 0.9, cxRoom, -0.8, trimMat);
+          addFloorFood(cxRoom - 0.6, 0.97, -0.8, f + 3);
         } else {
           addFurnitureBlock(2.2, 1.8, 0.55, cxRoom, -halfD + 1.8, steelMat);
           addFurnitureBlock(1.8, 0.76, 0.95, cxRoom, 0.6, woodMat);
+          addFloorFood(cxRoom, 0.78, 0.6, f + 4);
         }
       }
+
+      // Universal Rich Floor Details: Ceiling Fan (animated), Split AC, Wall Clock, Curtains, Wall TV, Potted Plants
+      const fanPivot = new THREE.Group();
+      fanPivot.position.set(cxRoom, fTopY - 0.26, 0.25);
+      const fanRod = track(new THREE.Mesh(this.unitBox, steelMat));
+      fanRod.scale.set(0.08, 0.26, 0.08);
+      fanRod.position.set(0, 0.12, 0);
+      const fanHub = track(new THREE.Mesh(this.unitBox, fanMat));
+      fanHub.scale.set(0.28, 0.1, 0.28);
+      fanPivot.add(fanRod, fanHub);
+      for (let bi = 0; bi < 3; bi++) {
+        const blade = track(new THREE.Mesh(this.unitBox, fanMat));
+        blade.scale.set(0.18, 0.03, 1.05);
+        const ang = (bi * Math.PI * 2) / 3;
+        blade.position.set(Math.sin(ang) * 0.56, 0, Math.cos(ang) * 0.56);
+        blade.rotation.y = ang;
+        fanPivot.add(blade);
+      }
+      buildingGroup.add(fanPivot);
+      ceilingFans.push(fanPivot);
+
+      // Wall AC Unit + Wall Clock + Wall-mounted Flat TV on interior back wall clear of lift/stairs
+      const acX = Math.max(safeMinX + 0.8, Math.min(safeMaxX - 0.8, cxRoom));
+      const backWallZ = -halfD + wallThick + 0.18;
+      addStaticBox(1.35, 0.34, 0.26, acX, fBaseY + 2.72, backWallZ, whiteMat);
+      addStaticBox(0.46, 0.46, 0.08, acX + (acX > 0 ? -1.4 : 1.4), fBaseY + 2.32, backWallZ, whiteMat);
+      if (safeSpanX >= 4.2) {
+        addStaticBox(1.65, 0.95, 0.08, acX, fBaseY + 1.72, backWallZ, tvScreenMat);
+      }
+      // Curtains flanking side window strips + indoor potted plant in front corner
+      addStaticBox(0.14, 1.55, 0.55, -halfW + wallThick + 0.12, fBaseY + 1.75, -0.8, clothMat);
+      addStaticBox(0.14, 1.55, 0.55, halfW - wallThick - 0.12, fBaseY + 1.75, 0.8, clothMat);
+      addPottedPlant(halfW - wallThick - 0.55, halfD - wallThick - 0.65);
+      addPottedPlant(-halfW + wallThick + 0.55, halfD - wallThick - 0.65);
     }
 
     // 6) Roof cap slab sealing top floor cleanly
@@ -987,6 +1099,8 @@ export class StreamedInteriorManager {
       floorSlabs,
       stairRamps,
       lift: liftState,
+      ceilingFans,
+      foodSpawns,
       disposables,
     };
   }

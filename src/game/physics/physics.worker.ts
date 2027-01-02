@@ -125,7 +125,7 @@ let crowd: WorkerCrowdState[] = [];
 
 // Pre-allocated ping-pong buffers to minimize GC pressure
 let spareBuffer: Float32Array | null = null;
-let worldBounds = { minX: -1200, maxX: 55000, minZ: -1180, maxZ: 1400 };
+let worldBounds = { minX: -2400, maxX: 55000, minZ: -2360, maxZ: 2400 };
 let activeVehicleIdx = -1;
 let playerGrounded = true;
 

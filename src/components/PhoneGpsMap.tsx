@@ -82,6 +82,58 @@ function getShopGlyph(subType: string): string {
   return 'Sh';
 }
 
+interface ClusteredPin {
+  primary: AddressEntry;
+  count: number;
+  mx: number;
+  my: number;
+}
+
+function clusterVisibleEntries(
+  entries: AddressEntry[],
+  cssW: number,
+  cssH: number,
+  centerX: number,
+  centerZ: number,
+  zoom: number,
+  selectedId: string | undefined,
+  routedId: string | undefined,
+  minSepPx = 20,
+): ClusteredPin[] {
+  const clusters: ClusteredPin[] = [];
+  const pinned: ClusteredPin[] = [];
+  const sepSq = minSepPx * minSepPx;
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const mx = cssW * 0.5 + (entry.x - centerX) * zoom;
+    const my = cssH * 0.5 + (entry.z - centerZ) * zoom;
+    if (mx < -18 || mx > cssW + 18 || my < -18 || my > cssH + 18) continue;
+
+    if (entry.id === selectedId || entry.id === routedId) {
+      pinned.push({ primary: entry, count: 1, mx, my });
+      continue;
+    }
+
+    let merged = false;
+    for (let j = 0; j < clusters.length; j++) {
+      const c = clusters[j];
+      const dx = mx - c.mx;
+      const dy = my - c.my;
+      if (dx * dx + dy * dy < sepSq) {
+        c.count++;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      clusters.push({ primary: entry, count: 1, mx, my });
+    }
+  }
+  for (let i = 0; i < pinned.length; i++) clusters.push(pinned[i]);
+  return clusters;
+}
+
 export function PhoneGpsMap({
   snap,
   hindi = false,
@@ -213,9 +265,9 @@ export function PhoneGpsMap({
 
     // 1b. Clear dashed outline of the playable world bounds against surrounding ocean
     {
-      const bx1 = toPxX(-1200);
-      const bx2 = toPxX(2800);
-      const by1 = toPxY(-1180);
+      const bx1 = toPxX(-2400);
+      const bx2 = toPxX(4800);
+      const by1 = toPxY(-2360);
       const by2 = toPxY(540);
       ctx.save();
       ctx.strokeStyle = 'rgba(253, 224, 71, 0.72)';
@@ -409,11 +461,22 @@ export function PhoneGpsMap({
       ctx.stroke();
     }
 
-    // 8. Category Landmark Markers & Numbered Addresses
-    for (const entry of visibleMapEntries) {
-      const mx = toPxX(entry.x);
-      const my = toPxY(entry.z);
-      if (mx < -16 || mx > cssW + 16 || my < -16 || my > cssH + 16) continue;
+    // 8. Category Landmark Markers & Clustered Addresses (>= 20px screen separation)
+    const clusteredPins = clusterVisibleEntries(
+      visibleMapEntries,
+      cssW,
+      cssH,
+      centerX,
+      centerZ,
+      zoom,
+      selectedEntry?.id,
+      snap.gpsWaypoint?.id,
+      20,
+    );
+    for (const cluster of clusteredPins) {
+      const entry = cluster.primary;
+      const mx = cluster.mx;
+      const my = cluster.my;
 
       const style = CATEGORY_STYLE[entry.category];
       const isSelected = selectedEntry?.id === entry.id || snap.gpsWaypoint?.id === entry.id;
@@ -483,6 +546,23 @@ export function PhoneGpsMap({
         ctx.arc(mx, my, r, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      }
+
+      if (cluster.count > 1 && !isSelected) {
+        const bx = mx + r + 2;
+        const by = my - r - 2;
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(bx, by, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 7px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${Math.min(99, cluster.count)}`, bx, by + 0.4);
       }
 
       if (isSelected || (zoom >= 0.58 && entry.category !== 'house') || (zoom >= 0.85 && entry.category === 'house')) {
@@ -574,19 +654,34 @@ export function PhoneGpsMap({
     const cssW = rect.width;
     const cssH = rect.height;
 
-    let best: AddressEntry | null = null;
+    const clusters = clusterVisibleEntries(
+      visibleMapEntries,
+      cssW,
+      cssH,
+      centerX,
+      centerZ,
+      zoom,
+      selectedEntry?.id,
+      snap.gpsWaypoint?.id,
+      20,
+    );
+    let best: ClusteredPin | null = null;
     let bestPx = 18;
-    for (const entry of visibleMapEntries) {
-      const mx = cssW * 0.5 + (entry.x - centerX) * zoom;
-      const my = cssH * 0.5 + (entry.z - centerZ) * zoom;
-      const distPx = Math.hypot(mx - tapX, my - tapY);
+    for (const c of clusters) {
+      const distPx = Math.hypot(c.mx - tapX, c.my - tapY);
       if (distPx < bestPx) {
         bestPx = distPx;
-        best = entry;
+        best = c;
       }
     }
     if (best) {
-      setSelectedEntry(best);
+      if (best.count > 1 && zoom < 1.1) {
+        setFollowPlayer(false);
+        setCenterX(best.primary.x);
+        setCenterZ(best.primary.z);
+        setZoom((z) => clampZoom(z * 1.75));
+      }
+      setSelectedEntry(best.primary);
     }
   };
 

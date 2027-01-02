@@ -73,22 +73,24 @@ export const CityMinimap = memo(function CityMinimap({
     const { minimap: mm, gpsWaypoint: wp, zoom: zMode } = latestRef.current;
     const inJammu = mm.playerX > 1450 && mm.playerX < 2600;
     const inHighway = mm.playerX > 720 && mm.playerX <= 1450;
+    const inPahalgam = mm.playerX < -950 && mm.playerZ > -100;
+    const inForest = mm.playerX < -900 && mm.playerZ <= -100;
 
     let span = 960;
     let centerX = 0;
     let centerZ = 0;
     if (zMode === 'india') {
-      span = 4000;
-      centerX = 800;
-      centerZ = 0;
+      span = 5200;
+      centerX = 600;
+      centerZ = -120;
     } else if (zMode === 'valley') {
-      span = 2600;
-      centerX = mm.playerX > 2600 ? mm.playerX : inJammu ? 2000 : 320;
-      centerZ = 0;
+      span = 3400;
+      centerX = mm.playerX > 2600 ? mm.playerX : inPahalgam || inForest ? -1100 : inJammu ? 2000 : 320;
+      centerZ = inPahalgam || inForest ? -120 : 0;
     } else {
-      span = inJammu ? 760 : inHighway ? 1400 : 980;
-      centerX = mm.playerX > 2600 ? mm.playerX : inJammu ? 2000 : inHighway ? mm.playerX : 0;
-      centerZ = inJammu ? 0 : inHighway ? 0 : mm.playerZ * 0.2;
+      span = inJammu ? 760 : inPahalgam ? 860 : inForest ? 1050 : inHighway ? 1400 : 980;
+      centerX = mm.playerX > 2600 ? mm.playerX : inJammu ? 2000 : (inPahalgam || inForest || inHighway) ? mm.playerX : 0;
+      centerZ = (inPahalgam || inForest) ? mm.playerZ * 0.65 : (inJammu || inHighway) ? 0 : mm.playerZ * 0.2;
     }
 
     // Snap static map cache key slightly so moving smoothly doesn't rebuild the offscreen map every tick
@@ -208,6 +210,12 @@ export const CityMinimap = memo(function CityMinimap({
           sctx.fill();
           sctx.fillStyle = '#f8fafc';
           sctx.fillText('JAMMU', toX(2000), toZ(0) - 6);
+          sctx.fillStyle = '#14b8a6';
+          sctx.beginPath();
+          sctx.arc(toX(-1660), toZ(240), 3.0, 0, Math.PI * 2);
+          sctx.fill();
+          sctx.fillStyle = '#f8fafc';
+          sctx.fillText('PAHALGAM', toX(-1660), toZ(240) - 6);
         }
 
         // Skyscrapers

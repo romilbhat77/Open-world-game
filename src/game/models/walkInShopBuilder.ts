@@ -14,6 +14,7 @@ import {
   PhysicalDoorRef,
 } from './hingedDoors';
 import { CharacterRig, createPersonCharacter } from './vehicles';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 
 export interface WalkInShopRef {
   id: string;
@@ -529,12 +530,14 @@ export function buildWalkInShop(
     },
     pool.doorAssets,
   );
+  doorway.group.userData.noMerge = true;
   doorway.group.position.set(doorCenterX, 0, halfD - wallT * 0.5);
   group.add(doorway.group);
 
   // 4) Roof + Snow Cap + Signboard + Storefront Awning inside `roofGroup`
   // (Engine hides roofGroup only while the player is physically inside in chase view!)
   const roofGroup = new THREE.Group();
+  roofGroup.userData.noMerge = true;
   const roofSlab = new THREE.Mesh(pool.unitBoxGeo, roofMat);
   roofSlab.scale.set(w + 0.8, 0.36, d + 0.8);
   roofSlab.position.set(0, h + 0.18, 0);
@@ -643,6 +646,7 @@ export function buildWalkInShop(
   let shopkeeperRig: CharacterRig | undefined;
   if (spawnShopkeeper) {
     shopkeeperRig = createPersonCharacter(shopkeeperCoatColor, accentHex, textures, false, false);
+    shopkeeperRig.root.userData.noMerge = true;
     shopkeeperRig.root.position.set(counterLocalX, 0.08, counterLocalZ - 0.95);
     shopkeeperRig.root.rotation.y = 0; // faces +Z toward doorway
     group.add(shopkeeperRig.root);
@@ -758,6 +762,18 @@ export function buildWalkInShop(
     interiorLightPos: new THREE.Vector3(x, Math.min(h - 0.5, 3.6), z),
     stockSlots,
   };
+
+  // Merge static shop walls/shelves/counters & roof slabs by material to keep draw calls minimal
+  mergeStaticByMaterial(group, {
+    sectorSize: 128,
+    shadowRadiusThreshold: 2.0,
+    namePrefix: `shop_${id}`,
+  });
+  mergeStaticByMaterial(roofGroup, {
+    sectorSize: 128,
+    shadowRadiusThreshold: 2.0,
+    namePrefix: `shoproof_${id}`,
+  });
 
   return { group, shopRef, doors: doorway.doors };
 }

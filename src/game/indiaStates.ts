@@ -123,7 +123,7 @@ const METRO_STATE_IDS = new Set<StateId>([]);
 export const INDIAN_STATES: IndianStateDef[] = RAW_STATES.map((raw, idx) => {
   const centerX = idx === 0 ? 0 : FIRST_OTHER_STATE_X + (idx - 1) * STATE_SPACING;
   const firstBoundaryX = FIRST_OTHER_STATE_X - STATE_SPACING * 0.5;
-  const startX = idx === 0 ? -1200 : idx === 1 ? firstBoundaryX : centerX - STATE_SPACING * 0.5;
+  const startX = idx === 0 ? -2400 : idx === 1 ? firstBoundaryX : centerX - STATE_SPACING * 0.5;
   const endX = idx === 0 ? firstBoundaryX : idx === RAW_STATES.length - 1 ? centerX + STATE_SPACING * 0.5 : centerX + STATE_SPACING * 0.5;
   return {
     id: raw.id,

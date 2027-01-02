@@ -925,6 +925,11 @@ export class SnowplowGameEngine {
   private csmPatchedMats = new WeakSet<THREE.Material>();
   private debugViewLock: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
   private footStepTurnSway = 0;
+  private activeStreamedFoodSlotId: string | null = null;
+  private lastProxyCullX = Number.NaN;
+  private lastProxyCullZ = Number.NaN;
+  private proxyCullFrameCount = 0;
+  private readonly _camFwdScratch = new THREE.Vector3();
 
   /**
    * Boots directly into pure hardware-accelerated `THREE.WebGLRenderer` (WebGL2)
@@ -993,7 +998,9 @@ export class SnowplowGameEngine {
     }
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = initialQuality.toneMappingExposure;
-    this.renderer.setPixelRatio(1.0);
+    const initDpr = Math.min(window.devicePixelRatio || 1, initialQuality.pixelRatioCap, 1.25);
+    this.drsPixelRatio = initDpr;
+    this.renderer.setPixelRatio(initDpr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && initialQuality.shadowsEnabled;
     if (!this.isWebGpu) {
       this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -1019,11 +1026,11 @@ export class SnowplowGameEngine {
     this.scene.fog = new THREE.Fog(0xc8def0, this.renderTiers.fogNear, this.renderTiers.fogFar);
 
     // Void-free distant ground skirt snapped in 100m increments north of the ocean shoreline
-    const horizonGeo = new THREE.PlaneGeometry(3600, 3600);
+    const horizonGeo = new THREE.PlaneGeometry(5600, 5600);
     horizonGeo.rotateX(-Math.PI / 2);
     const horizonMat = new THREE.MeshBasicMaterial({ color: 0xbfd2e2, depthWrite: true });
     this.horizonGroundPlane = new THREE.Mesh(horizonGeo, horizonMat);
-    this.horizonGroundPlane.position.set(0, -0.52, OCEAN_START_Z - 1800);
+    this.horizonGroundPlane.position.set(0, -0.52, OCEAN_START_Z - 2600);
     this.horizonGroundPlane.frustumCulled = false;
     this.scene.add(this.horizonGroundPlane);
     this.scene.add(this.spatialChunks.root);
@@ -1571,7 +1578,7 @@ export class SnowplowGameEngine {
       if (!this.insideBuilding) {
         const focusNow = this.getPlayerFocus();
         const snapX = Math.round(focusNow.x / 100) * 100;
-        const snapZ = Math.min(OCEAN_START_Z - 1800, Math.round(focusNow.z / 100) * 100);
+        const snapZ = Math.min(OCEAN_START_Z - 2600, Math.round(focusNow.z / 100) * 100);
         if (this.horizonGroundPlane.position.x !== snapX || this.horizonGroundPlane.position.z !== snapZ) {
           this.horizonGroundPlane.position.set(snapX, -0.52, snapZ);
         }
@@ -1635,7 +1642,8 @@ export class SnowplowGameEngine {
           const avgFps = this.drsFrameCount / Math.max(0.001, this.drsDtAccum);
           this.drsFrameCount = 0;
           this.drsDtAccum = 0;
-          const nextRatio = avgFps < 35 ? 0.8 : avgFps > 52 ? 1.0 : this.drsPixelRatio;
+          const maxDpr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, 1.25);
+          const nextRatio = avgFps < 35 ? 0.8 : avgFps > 52 ? maxDpr : Math.min(maxDpr, this.drsPixelRatio);
           if (Math.abs(nextRatio - this.drsPixelRatio) > 0.01) {
             this.drsPixelRatio = nextRatio;
             this.renderer.setPixelRatio(nextRatio);
@@ -1964,7 +1972,11 @@ export class SnowplowGameEngine {
       const activeSpd = this.playerMode === 'on_foot' ? this.currentSpeedKmh / 3.6 : Math.abs(this.activeVehicle?.speed ?? 0);
       const qNow = QUALITY_PRESETS[this.qualityPreset];
       const npcCull = Math.min(WORLD_CONFIG.npcActiveRadius, this.renderTiers.tier3DynamicActor);
-      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, npcCull, qNow.maxActivePeds);
+      this.camera.getWorldDirection(this._camFwdScratch);
+      const camLen = Math.hypot(this._camFwdScratch.x, this._camFwdScratch.z) || 1;
+      const camFwdX = this._camFwdScratch.x / camLen;
+      const camFwdZ = this._camFwdScratch.z / camLen;
+      this.indiaStatesRefs.updateStreaming(focus.x, focus.z, dt, this.elapsedClock, this.timeOfDay, activeSpd, npcCull, qNow.maxActivePeds, camFwdX, camFwdZ);
       if (!this.insideBuilding) {
         this.streamedInteriors.update(
           dt,
@@ -1977,6 +1989,8 @@ export class SnowplowGameEngine {
             this.spawnPopup(`${bName} · Floor ${fl === 1 ? 'G' : fl}`, focus.x, this.footBody.y + 2.2, focus.z, '#38bdf8');
           },
         );
+        this.syncStreamedFoodItems();
+        this.updateEnterableProxyCulling(focus.x, focus.z);
       }
       if (this.phase !== 'playing' || Boolean(this.insideBuilding)) {
         if (this.activeAmbientTalk !== null) {
@@ -2048,6 +2062,7 @@ export class SnowplowGameEngine {
       this.updateFallingSnow(dt, focus.x, focus.z);
       if (this.mansionEstate) {
         this.mansionEstate.setGateOpen(this.mainGateOpen, dt);
+        this.mansionEstate.updateFans(dt);
         this.mansionEstate.updateHorses(dt, this.elapsedClock, this.riddenHorse);
         const nearMansionTv =
           Math.hypot(focus.x - MANSION_ESTATE.houseCx, focus.z - MANSION_ESTATE.houseCz) < 46;
@@ -3278,7 +3293,8 @@ export class SnowplowGameEngine {
             this.bodyPitch = THREE.MathUtils.damp(this.bodyPitch, this.isBoosting ? -0.055 : -throttle * 0.025, 8, dt);
             this.bodyRoll = THREE.MathUtils.damp(this.bodyRoll, steer * Math.min(1, Math.abs(v.speed) / 14) * leanMax, 9, dt);
           }
-          v.y = 0.145 + THREE.MathUtils.clamp(dynHeave, -0.06, 0.06);
+          const vGround = this.sampleGroundHeight(v.x, v.z, v.y);
+          v.y = vGround + 0.085 + THREE.MathUtils.clamp(dynHeave, -0.06, 0.06);
         }
         this.bodySquash = THREE.MathUtils.damp(this.bodySquash, 1.0, 10, dt);
 
@@ -4040,7 +4056,7 @@ export class SnowplowGameEngine {
         v.riderGroup.visible = Boolean(v.isTraffic && isTwoWheeler);
       }
       if (v.driverGroup && v.driverGroup !== v.riderGroup && !this.bookedRide) {
-        v.driverGroup.visible = false;
+        v.driverGroup.visible = Boolean(v.isTraffic && !isTwoWheeler);
       }
     }
   }
@@ -4457,7 +4473,9 @@ export class SnowplowGameEngine {
         this.spawnSmoke(v.x + vFwdX * 1.2, 0.95, v.z + vFwdZ * 1.2, 0.72, 1.5, true);
       }
 
-      v.root.position.set(v.x, 0.125 + THREE.MathUtils.clamp(dyn.heaveM, -0.05, 0.05), v.z);
+      const aiGround = this.sampleGroundHeight(v.x, v.z, v.y);
+      v.y = aiGround + 0.085;
+      v.root.position.set(v.x, v.y + THREE.MathUtils.clamp(dyn.heaveM, -0.05, 0.05), v.z);
       v.root.rotation.y = v.yaw;
       v.bodyPivot.rotation.x = dyn.pitchRad;
       v.bodyPivot.rotation.z = dyn.rollRad;
@@ -6061,10 +6079,29 @@ export class SnowplowGameEngine {
 
   private sampleGroundHeight(x: number, z: number, refY?: number): number {
     const evalY = refY ?? this.footBody.y;
-    // 0. Open-World 2-Story Mansion Estate staircase & Floor 2 decks (strict elevation guard prevents F1->F2 snapping!)
+    // 0. Open-World Mansion Estate Drive-In Ramp, Underground Basement & 2-Story House Decks
     if (!this.insideBuilding && this.mansionEstate) {
+      for (const ramp of this.mansionEstate.drivewayRamps) {
+        if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
+          const t =
+            ramp.axis === 'x'
+              ? (x - ramp.minX) / Math.max(0.01, ramp.maxX - ramp.minX)
+              : (z - ramp.minZ) / Math.max(0.01, ramp.maxZ - ramp.minZ);
+          const candidateY = THREE.MathUtils.lerp(ramp.yStart, ramp.yEnd, THREE.MathUtils.clamp(t, 0, 1));
+          if (Math.abs(evalY - candidateY) <= 2.4) {
+            return candidateY;
+          }
+        }
+      }
+      if (evalY <= -1.0) {
+        for (const deck of this.mansionEstate.basementDecks) {
+          if (x >= deck.minX && x <= deck.maxX && z >= deck.minZ && z <= deck.maxZ) {
+            return deck.y;
+          }
+        }
+      }
       const hb = this.mansionEstate.houseBounds;
-      if (x >= hb.minX && x <= hb.maxX && z >= hb.minZ && z <= hb.maxZ) {
+      if (x >= hb.minX && x <= hb.maxX && z >= hb.minZ && z <= hb.maxZ && evalY >= -1.0) {
         for (const ramp of this.mansionEstate.stairRamps) {
           if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
             const t =
@@ -6428,11 +6465,13 @@ export class SnowplowGameEngine {
         }
       }
     }
-    // Closed Mansion Main Gate & Floor 1 walls block vehicles cleanly; open gate lets cars drive straight out!
+    // Closed Mansion Main Gate, Floor 1 / Rear Garage walls (y >= -1), and Underground Basement walls (y < -1)
     if (this.mansionEstate) {
-      const checkBoxes = this.mainGateOpen
-        ? this.mansionEstate.floor1Boxes
-        : [this.mansionEstate.gateClosedBox, ...this.mansionEstate.floor1Boxes];
+      const checkBoxes: AABB[] = v.y < -1.0
+        ? this.mansionEstate.basementBoxes
+        : this.mainGateOpen
+          ? [...this.mansionEstate.floor1Boxes, ...this.mansionEstate.garageBoxes]
+          : [this.mansionEstate.gateClosedBox, ...this.mansionEstate.floor1Boxes, ...this.mansionEstate.garageBoxes];
       for (let k = 0; k < checkBoxes.length; k++) {
         const box = checkBoxes[k];
         if (rx + broadRad < box.minX || rx - broadRad > box.maxX || rz + broadRad < box.minZ || rz - broadRad > box.maxZ) {
@@ -6515,14 +6554,19 @@ export class SnowplowGameEngine {
         nz = activeHit.nz;
       }
     }
-    // Mansion Estate: closed main gate & floor-aware F1/F2 interior wall colliders
+    // Mansion Estate: closed main gate, floor-aware F1/F2, 7-Bay Garage, and Underground Basement colliders
     if (!this.insideBuilding && this.mansionEstate) {
       const mChecks: AABB[] = [];
-      if (!this.mainGateOpen) mChecks.push(this.mansionEstate.gateClosedBox);
-      const hb = this.mansionEstate.houseBounds;
-      if (rx + pad >= hb.minX && rx - pad <= hb.maxX && rz + pad >= hb.minZ && rz - pad <= hb.maxZ) {
-        const floorBoxes = this.footBody.y >= 2.6 ? this.mansionEstate.floor2Boxes : this.mansionEstate.floor1Boxes;
-        for (let i = 0; i < floorBoxes.length; i++) mChecks.push(floorBoxes[i]);
+      if (!this.mainGateOpen && this.footBody.y >= -1.0) mChecks.push(this.mansionEstate.gateClosedBox);
+      if (this.footBody.y < -1.0) {
+        for (let i = 0; i < this.mansionEstate.basementBoxes.length; i++) mChecks.push(this.mansionEstate.basementBoxes[i]);
+      } else {
+        for (let i = 0; i < this.mansionEstate.garageBoxes.length; i++) mChecks.push(this.mansionEstate.garageBoxes[i]);
+        const hb = this.mansionEstate.houseBounds;
+        if (rx + pad >= hb.minX && rx - pad <= hb.maxX && rz + pad >= hb.minZ && rz - pad <= hb.maxZ) {
+          const floorBoxes = this.footBody.y >= 2.6 ? this.mansionEstate.floor2Boxes : this.mansionEstate.floor1Boxes;
+          for (let i = 0; i < floorBoxes.length; i++) mChecks.push(floorBoxes[i]);
+        }
       }
       if (mChecks.length > 0) {
         const mHit = resolveCircleVsAabbs(rx, rz, radius, mChecks);
@@ -6537,6 +6581,57 @@ export class SnowplowGameEngine {
     }
     // Players CAN walk/exit into lakes & ocean to swim back to land!
     return { x: rx, z: rz, hit, nx, nz };
+  }
+
+  private syncStreamedFoodItems(): void {
+    const slots = this.streamedInteriors.getActiveFoodSlots();
+    const nextId = slots.length > 0 ? slots[0].buildingId : null;
+    if (nextId === this.activeStreamedFoodSlotId) return;
+    if (this.activeStreamedFoodSlotId) {
+      this.worldItemSys.clearShopItemsForShop(`interior:${this.activeStreamedFoodSlotId}`);
+    }
+    this.activeStreamedFoodSlotId = nextId;
+    if (nextId) {
+      const shopTag = `interior:${nextId}`;
+      for (let i = 0; i < slots.length; i++) {
+        const f = slots[i];
+        if (f.buildingId !== nextId) continue;
+        this.worldItemSys.spawnWorldItem(f.templateId, f.wx, f.wy, f.wz, {
+          shopId: shopTag,
+          paid: true,
+          yaw: f.yaw ?? 0,
+          shelfResting: true,
+        });
+      }
+    }
+  }
+
+  private updateEnterableProxyCulling(px: number, pz: number, force = false): void {
+    this.proxyCullFrameCount++;
+    const dx = px - this.lastProxyCullX;
+    const dz = pz - this.lastProxyCullZ;
+    if (!force && this.proxyCullFrameCount < 8 && dx * dx + dz * dz < 36) {
+      return;
+    }
+    this.proxyCullFrameCount = 0;
+    this.lastProxyCullX = px;
+    this.lastProxyCullZ = pz;
+    const maxDist = Math.min(180, this.renderTiers.tier2Building + 16);
+    const maxDistSq = maxDist * maxDist;
+    for (let i = 0; i < this.combinedEnterableSlots.length; i++) {
+      const slot = this.combinedEnterableSlots[i];
+      if (!slot.proxyGroup) continue;
+      if (this.streamedInteriors.isSlotActive(slot.id)) {
+        if (slot.proxyGroup.visible) slot.proxyGroup.visible = false;
+        continue;
+      }
+      const sdx = slot.cx - px;
+      const sdz = slot.cz - pz;
+      const vis = sdx * sdx + sdz * sdz <= maxDistSq;
+      if (slot.proxyGroup.visible !== vis) {
+        slot.proxyGroup.visible = vis;
+      }
+    }
   }
 
   private rebuildWorldSystemsVisuals(): void {
@@ -7131,6 +7226,8 @@ export class SnowplowGameEngine {
     this.streamedInteriors.setSlots(this.combinedEnterableSlots);
     this.scene.add(this.streamedInteriors.rootGroup);
     this.streamedInteriors.update(0.016, this.layout.spawn.x, 0.04, this.layout.spawn.z);
+    this.updateEnterableProxyCulling(this.layout.spawn.x, this.layout.spawn.z, true);
+    this.syncStreamedFoodItems();
     this.spatialChunks.ingestStaticTree(this.cityRefs.group, skipChunkRoots);
     this.spatialChunks.ingestStaticTree(this.streetDetails.group, skipChunkRoots, { forceSmallClutter: true });
     this.spatialChunks.ingestStaticTree(this.heroStreet.group, skipChunkRoots);
@@ -7284,8 +7381,8 @@ export class SnowplowGameEngine {
         }
       }
       if (rig.driverGroup) {
-        // Never display an un-seated standing T-pose driver inside enclosed vehicles
-        rig.driverGroup.visible = false;
+        // Seated compact driver visible in enclosed moving traffic vehicles; never shown as standing T-pose
+        rig.driverGroup.visible = Boolean(vs.isTraffic && !isTwoWheelerSpawn);
       }
       const veh: DrivableVehicle = {
         id: vs.id,
@@ -7354,7 +7451,7 @@ export class SnowplowGameEngine {
     const barBaseMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 });
     for (const ps of policeSpecs) {
       const rig: GenericVehicleRig = createRoadVehicle('suv', this.textures, 0x1e293b);
-      if (rig.driverGroup) rig.driverGroup.visible = false;
+      if (rig.driverGroup) rig.driverGroup.visible = true;
       const barBase = new THREE.Mesh(barBaseGeo, barBaseMat);
       barBase.position.set(0, 1.92, 0.12);
       const redMesh = new THREE.Mesh(barRedGeo, new THREE.MeshBasicMaterial({ color: 0x450a0a }));
@@ -7445,7 +7542,7 @@ export class SnowplowGameEngine {
           leftSignalMat: rig.leftSignalMat,
           rightSignalMat: rig.rightSignalMat,
           x: pad.x,
-          y: 0.125,
+          y: pad.y ?? 0.125,
           z: pad.z,
           yaw: pad.yaw,
           speed: 0,
@@ -8306,6 +8403,7 @@ export class SnowplowGameEngine {
     if (this.playerMode === 'vehicle' && this.activeVehicle) {
       this.activeVehicle.x = lm.x;
       this.activeVehicle.z = lm.z;
+      this.activeVehicle.y = this.sampleGroundHeight(lm.x, lm.z, 0.12) + 0.085;
       this.activeVehicle.speed = 0;
       this.activeVehicle.root.position.set(lm.x, this.activeVehicle.y, lm.z);
     } else {
@@ -8319,10 +8417,11 @@ export class SnowplowGameEngine {
       this.footBody.vx = 0;
       this.footBody.vy = 0;
       this.footBody.vz = 0;
-      this.footBody.y = lm.id === 'home' ? 0.04 : this.sampleGroundHeight(lm.x, lm.z);
+      this.footBody.y = lm.id === 'home' ? 0.04 : this.sampleGroundHeight(lm.x, lm.z, 0.04);
       this.footBody.grounded = true;
       this.driverRig.root.position.set(lm.x, this.footBody.y, lm.z);
     }
+    this.updateEnterableProxyCulling(lm.x, lm.z, true);
     this.camYawOrbit = 0;
     this.camPos.set(lm.x - 10, 4.8, lm.z - 10);
     this.spawnPopup(lm.name, lm.x, 3.0, lm.z, '#f2c46d');
@@ -10604,7 +10703,13 @@ export class SnowplowGameEngine {
       held.templateId === 'water' ||
       held.templateId === 'chai' ||
       held.templateId === 'medicine';
-    this.spawnPopup(`Used ${held.name}!`, this.footX, 2.2, this.footZ, '#86efac');
+    this.spawnPopup(
+      consumable ? `Ate ${held.name} · Full Stamina Restored!` : `Used ${held.name}!`,
+      this.footX,
+      this.footBody.y + 2.1,
+      this.footZ,
+      '#86efac',
+    );
     if (consumable) {
       this.worldItemSys.consumeHeldItem();
       this.heldItemName = null;
@@ -10846,6 +10951,17 @@ export class SnowplowGameEngine {
         shelfResting: false,
       });
     }
+    if (this.mansionEstate?.foodSpawns) {
+      for (let i = 0; i < this.mansionEstate.foodSpawns.length; i++) {
+        const f = this.mansionEstate.foodSpawns[i];
+        this.worldItemSys.spawnWorldItem(f.templateId, f.x, f.y, f.z, {
+          shopId: 'mansion_pantry',
+          paid: true,
+          yaw: f.yaw ?? 0,
+          shelfResting: true,
+        });
+      }
+    }
   }
 
   private finishPickupItem(): void {
@@ -10949,7 +11065,9 @@ export class SnowplowGameEngine {
     this.save.qualityPreset = presetId;
     const q = QUALITY_PRESETS[presetId] ?? QUALITY_PRESETS.medium;
     const shadowsOn = !this.isSoftwareGl && q.shadowsEnabled;
-    this.renderer.setPixelRatio(1.0);
+    const targetDpr = Math.min(window.devicePixelRatio || 1, q.pixelRatioCap, 1.25);
+    this.drsPixelRatio = targetDpr;
+    this.renderer.setPixelRatio(targetDpr);
     this.renderer.toneMappingExposure = q.toneMappingExposure;
     this.renderer.shadowMap.enabled = shadowsOn;
     const sd = q.shadowFrustumHalf;
@@ -11691,7 +11809,10 @@ export class SnowplowGameEngine {
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(1.0);
+    const qCur = QUALITY_PRESETS[this.qualityPreset] ?? QUALITY_PRESETS.medium;
+    const resizeDpr = Math.min(window.devicePixelRatio || 1, qCur.pixelRatioCap, 1.25);
+    this.drsPixelRatio = resizeDpr;
+    this.renderer.setPixelRatio(resizeDpr);
     this.renderer.setSize(w, h);
     this.postPipeline?.setSize(w, h);
     this.csm?.updateFrustums();

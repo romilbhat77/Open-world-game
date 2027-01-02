@@ -87,8 +87,17 @@ export interface EstateSupercarPad {
   displayName: string;
   color: number;
   x: number;
+  y?: number;
   z: number;
   yaw: number;
+}
+
+export interface EstateFoodSpawn {
+  templateId: 'apple' | 'bread' | 'chai' | 'milk' | 'water';
+  x: number;
+  y: number;
+  z: number;
+  yaw?: number;
 }
 
 export interface BuiltMansionEstate {
@@ -97,8 +106,12 @@ export interface BuiltMansionEstate {
   gateClosedBox: AABB;
   floor1Boxes: AABB[];
   floor2Boxes: AABB[];
+  garageBoxes: AABB[];
+  basementBoxes: AABB[];
   stairRamps: EstateRamp[];
+  drivewayRamps: EstateRamp[];
   floor2Decks: EstateDeck[];
+  basementDecks: EstateDeck[];
   houseBounds: AABB;
   gateZone: { x: number; z: number; radius: number };
   gateLeftPivot: THREE.Group;
@@ -117,8 +130,10 @@ export interface BuiltMansionEstate {
   smartTvTex: THREE.CanvasTexture;
   horses: EstateHorse[];
   supercarPads: EstateSupercarPad[];
+  foodSpawns: EstateFoodSpawn[];
   skipRoots: Set<THREE.Object3D>;
   setGateOpen: (open: boolean, dt: number) => void;
+  updateFans: (dt: number) => void;
   updateHorses: (dt: number, elapsed: number, riddenHorse: EstateHorse | null) => void;
   dispose: () => void;
 }
@@ -318,9 +333,15 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
   const exteriorBoxes: AABB[] = [];
   const floor1Boxes: AABB[] = [];
   const floor2Boxes: AABB[] = [];
+  const garageBoxes: AABB[] = [];
+  const basementBoxes: AABB[] = [];
   const stairRamps: EstateRamp[] = [];
+  const drivewayRamps: EstateRamp[] = [];
   const floor2Decks: EstateDeck[] = [];
+  const basementDecks: EstateDeck[] = [];
   const remoteMeshes: THREE.Object3D[] = [];
+  const ceilingFans: THREE.Group[] = [];
+  const foodSpawns: EstateFoodSpawn[] = [];
 
   const pushBox = (arr: AABB[], cx: number, cz: number, hw: number, hd: number) => {
     arr.push({ minX: cx - hw, maxX: cx + hw, minZ: cz - hd, maxZ: cz + hd });
@@ -330,9 +351,9 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
   };
 
   // Estate bounds
-  const E_MIN_X = MANSION_ESTATE.minX; // -158
-  const E_MAX_X = MANSION_ESTATE.maxX; // -46
-  const E_MIN_Z = MANSION_ESTATE.minZ; // -288
+  const E_MIN_X = MANSION_ESTATE.minX; // -160
+  const E_MAX_X = MANSION_ESTATE.maxX; // -44
+  const E_MIN_Z = MANSION_ESTATE.minZ; // -318
   const E_MAX_Z = MANSION_ESTATE.maxZ; // -188 (gate along -190)
 
   // Mansion interior footprint: x in [-120, -84] (width 36m), z in [-262, -224] (depth 38m)
@@ -342,6 +363,7 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
   const H_MAX_Z = -224;
   const F2_Y = 4.92;
   const ROOF_Y = 9.85;
+  const BASEMENT_Y = -4.6;
   const houseBounds: AABB = { minX: H_MIN_X, maxX: H_MAX_X, minZ: H_MIN_Z - 1, maxZ: H_MAX_Z + 5.5 };
 
   // Shared materials pool
@@ -422,32 +444,43 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
   };
 
   // -------------------------------------------------------------------------
-  // 1. ESTATE GROUNDS, PAVED COURTYARD & CONNECTED DRIVEWAY APRON
+  // 1. ESTATE GROUNDS, PAVED COURTYARD, RAMP CUTOUT & BACKSIDE SERVICE DRIVEWAY
   // -------------------------------------------------------------------------
-  // Lush Estate Lawn (entire property inside boundary walls, flush y=0.025)
-  addBoxMesh(E_MAX_X - E_MIN_X, 0.05, E_MAX_Z - E_MIN_Z, (E_MIN_X + E_MAX_X) * 0.5, 0.025, (E_MIN_Z + E_MAX_Z) * 0.5, lawnMat);
+  // Lush Estate Lawn split into 4 strips cleanly framing the West Drive-In Ramp trench (x: [-136, -124], z: [-266, -212])!
+  const addLawnStrip = (minX: number, maxX: number, minZ: number, maxZ: number) => {
+    const w = maxX - minX;
+    const d = maxZ - minZ;
+    addBoxMesh(w, 0.05, d, (minX + maxX) * 0.5, 0.025, (minZ + maxZ) * 0.5, lawnMat);
+  };
+  addLawnStrip(E_MIN_X, -136.0, E_MIN_Z, E_MAX_Z); // West strip
+  addLawnStrip(-124.0, E_MAX_X, E_MIN_Z, E_MAX_Z); // East strip
+  addLawnStrip(-136.0, -124.0, E_MIN_Z, -266.0); // North strip above ramp portal
+  addLawnStrip(-136.0, -124.0, -212.0, E_MAX_Z); // South strip in front of ramp mouth
 
-  // Paved Supercar Forecourt & Driveway Motor Court (x in [-132, -84], z in [-224, -190])
-  addBoxMesh(48, 0.06, 34, -108, 0.045, -207, courtyardAsphaltMat);
-  // Decorative stone border strip around motor court
-  addBoxMesh(49.2, 0.05, 1.2, -108, 0.04, -223.8, patioStoneMat);
+  // Paved South Forecourt & Driveway Motor Court (split around ramp entrance z = -212 so front yard stays spacious & clear!)
+  addBoxMesh(60, 0.06, 22, -114, 0.045, -201, courtyardAsphaltMat); // z: [-212, -190]
+  addBoxMesh(38, 0.06, 12, -103, 0.045, -218, courtyardAsphaltMat); // z: [-224, -212] east of ramp
+  // West Service Driveway connecting South Forecourt to Backside 7-Bay Garage cleanly around the ramp trench
+  addBoxMesh(8.5, 0.06, 66, -140.5, 0.045, -245, courtyardAsphaltMat);
+  // Decorative stone border strip around motor court (east of ramp opening)
+  addBoxMesh(39.0, 0.05, 1.2, -103, 0.04, -223.8, patioStoneMat);
   // Grand Entry Walkway from South Foyer Door (-102, -224) out to Forecourt
   addBoxMesh(6.5, 0.08, 7.5, -102, 0.055, -221.5, patioStoneMat);
-  // North Rear Garden Stone Patio
-  addBoxMesh(22, 0.06, 8, -102, 0.045, -266, patioStoneMat);
+  // North Rear Garden Stone Patio between Mansion & Backside Garage
+  addBoxMesh(22, 0.06, 5.5, -102, 0.045, -265, patioStoneMat);
 
   // -------------------------------------------------------------------------
   // 2. ESTATE PERIMETER STONE WALL + OPEN GATE GAP AT (-112, -190)
   // -------------------------------------------------------------------------
-  // West wall (-157.5)
+  // West wall (-159.5)
   addBoxMesh(0.9, 2.5, E_MAX_Z - E_MIN_Z, E_MIN_X + 0.45, 1.25, (E_MIN_Z + E_MAX_Z) * 0.5, perimWallMat);
   pushRect(exteriorBoxes, E_MIN_X - 0.5, E_MIN_X + 1.1, E_MIN_Z, E_MAX_Z);
 
-  // East wall (-46.5)
+  // East wall (-44.5)
   addBoxMesh(0.9, 2.5, E_MAX_Z - E_MIN_Z, E_MAX_X - 0.45, 1.25, (E_MIN_Z + E_MAX_Z) * 0.5, perimWallMat);
   pushRect(exteriorBoxes, E_MAX_X - 1.1, E_MAX_X + 0.5, E_MIN_Z, E_MAX_Z);
 
-  // North wall (-287.5)
+  // North wall (-317.5)
   addBoxMesh(E_MAX_X - E_MIN_X, 2.5, 0.9, (E_MIN_X + E_MAX_X) * 0.5, 1.25, E_MIN_Z + 0.45, perimWallMat);
   pushRect(exteriorBoxes, E_MIN_X, E_MAX_X, E_MIN_Z - 0.5, E_MIN_Z + 1.1);
 
@@ -510,18 +543,18 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
   // -------------------------------------------------------------------------
   const leafMats = [greenLeafMatA, greenLeafMatB, greenLeafMatC];
   const treeCoords: Array<[number, number, number]> = [
-    [-150, -200, 1.15],
-    [-150, -222, 1.25],
-    [-148, -248, 1.1],
-    [-146, -274, 1.3],
-    [-130, -278, 1.2],
-    [-106, -279, 1.28],
-    [-82, -278, 1.18],
-    [-55, -272, 1.25],
+    [-152, -200, 1.15],
+    [-152, -226, 1.25],
+    [-152, -254, 1.1],
+    [-152, -284, 1.3],
+    [-132, -312, 1.2],
+    [-108, -312, 1.28],
+    [-84, -312, 1.18],
+    [-54, -278, 1.25],
     [-54, -248, 1.15],
     [-54, -200, 1.2],
-    [-86, -198, 1.05],
-    [-136, -198, 1.1],
+    [-78, -198, 1.05],
+    [-144, -198, 1.1],
   ];
   treeCoords.forEach(([tx, tz, sc], idx) => {
     const tGroup = new THREE.Group();
@@ -610,65 +643,124 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
   }
 
   // -------------------------------------------------------------------------
-  // 5. 5 FULL-DETAIL .GLB SUPERCARS PARKING PADS ON COURTYARD
+  // 5. 7-BAY BACKSIDE COVERED GARAGE + WEST DRIVE-IN RAMP + 8-BAY UNDERGROUND BASEMENT (15 SUPERCARS!)
   // -------------------------------------------------------------------------
+  const garageFloorMat = getMat(0x2d333c, 0.72, 0.08, textures.asphaltMap);
+  const concreteWallMat = getMat(0x475569, 0.76, 0.06);
+  const brightFloorMat = getMat(0x64748b, 0.42, 0.14);
+  const garageCanopyMat = getMat(0x1e293b, 0.36, 0.35);
+  const ledStripMat = getMat(0xf8fafc, 0.2, 0.1, undefined, 0xe0f2fe, 1.25);
+
+  // A) 7-Bay Backside Covered Garage (x: [-140, -82], z: [-308, -268], flush y = 0.04)
+  addBoxMesh(58, 0.36, 40, -111, -0.14, -288, garageFloorMat); // solid roof-deck over basement!
+  addBoxMesh(58.4, 0.35, 34, -111, 4.35, -291, garageCanopyMat); // overhanging steel canopy
+  addBoxMesh(58.0, 4.2, 0.5, -111, 2.1, -307.75, concreteWallMat); // North garage wall
+  addBoxMesh(0.5, 4.2, 40, -82.25, 2.1, -288, concreteWallMat); // East garage wall
+  pushRect(garageBoxes, -140.2, -82, -308.2, -307.2);
+  pushRect(garageBoxes, -82.6, -81.8, -308, -268);
+  // Structural bay support pillars between open South garage bays
+  for (let gx = -139; gx <= -83; gx += 8) {
+    addBoxMesh(0.45, 4.2, 0.45, gx, 2.1, -274.5, ironMat);
+    pushBox(garageBoxes, gx, -274.5, 0.26, 0.26);
+  }
+  // Overhead LED light tubes across all 7 bays
+  for (let gx = -135; gx <= -87; gx += 8) {
+    addBoxMesh(0.25, 0.08, 4.2, gx, 4.12, -291, ledStripMat);
+  }
+
+  // B) West Drive-In Ramp (x: [-135.5, -124.5], z: [-266, -212], smooth slope y=0.04 down to y=-4.60)
+  const rampSegments = 22;
+  const rMinZ = -266;
+  const rMaxZ = -212;
+  const rSegLen = (rMaxZ - rMinZ) / rampSegments;
+  const rSlopeAngle = Math.atan2(BASEMENT_Y - 0.04, rMaxZ - rMinZ);
+  for (let i = 0; i < rampSegments; i++) {
+    const t = (i + 0.5) / rampSegments;
+    const ry = THREE.MathUtils.lerp(BASEMENT_Y, 0.04, t);
+    const rz = THREE.MathUtils.lerp(rMinZ, rMaxZ, t);
+    const slab = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(11.0, 0.26, rSegLen + 0.35)), garageFloorMat);
+    slab.position.set(-130, ry - 0.13, rz);
+    slab.rotation.x = rSlopeAngle;
+    staticGroup.add(slab);
+  }
+  // Retaining cheek walls framing the sunken ramp trench (active below y = -0.15)
+  addBoxMesh(0.45, 5.1, 54, -135.75, -2.35, -239, concreteWallMat);
+  addBoxMesh(0.45, 5.1, 54, -124.25, -2.35, -239, concreteWallMat);
+  addBoxMesh(0.45, 0.85, 54, -135.75, 0.44, -239, patioStoneMat);
+  addBoxMesh(0.45, 0.85, 54, -124.25, 0.44, -239, patioStoneMat);
+  pushRect(exteriorBoxes, -136.05, -135.45, -266, -212);
+  pushRect(exteriorBoxes, -124.55, -123.95, -266, -212);
+  drivewayRamps.push({
+    minX: -135.5,
+    maxX: -124.5,
+    minZ: rMinZ - 0.5,
+    maxZ: rMaxZ + 0.5,
+    axis: 'z',
+    yStart: BASEMENT_Y,
+    yEnd: 0.04,
+  });
+
+  // C) 8-Bay Bright Underground Supercar Basement (x: [-144, -84], z: [-308, -264], y = -4.60)
+  addBoxMesh(60, 0.35, 44, -114, BASEMENT_Y - 0.175, -286, brightFloorMat);
+  basementDecks.push({ minX: -144, maxX: -84, minZ: -308, maxZ: -264, y: BASEMENT_Y });
+  // Basement concrete ceiling slab (spans above basement minus ramp trench opening at x in [-136, -124], z in [-268, -264])
+  addBoxMesh(60, 0.3, 40, -114, -0.32, -288, concreteWallMat);
+  // Basement Perimeter Walls
+  addBoxMesh(60, 4.5, 0.6, -114, BASEMENT_Y + 2.25, -307.7, concreteWallMat); // North
+  addBoxMesh(0.6, 4.5, 44, -143.7, BASEMENT_Y + 2.25, -286, concreteWallMat); // West
+  addBoxMesh(0.6, 4.5, 44, -84.3, BASEMENT_Y + 2.25, -286, concreteWallMat); // East
+  addBoxMesh(8.0, 4.5, 0.6, -140, BASEMENT_Y + 2.25, -264.3, concreteWallMat); // South-West of ramp
+  addBoxMesh(40.0, 4.5, 0.6, -104, BASEMENT_Y + 2.25, -264.3, concreteWallMat); // South-East of ramp
+  pushRect(basementBoxes, -144.2, -84, -308.2, -307.2);
+  pushRect(basementBoxes, -144.2, -143.2, -308, -264);
+  pushRect(basementBoxes, -84.8, -83.8, -308, -264);
+  pushRect(basementBoxes, -144, -135.6, -264.8, -263.8);
+  pushRect(basementBoxes, -124.4, -84, -264.8, -263.8);
+  // Structural columns & bright basement ceiling LED strips
+  for (const bx of [-121, -101]) {
+    addBoxMesh(0.65, 4.3, 0.65, bx, BASEMENT_Y + 2.15, -286, ironMat);
+    pushBox(basementBoxes, bx, -286, 0.36, 0.36);
+  }
+  for (let lx = -138; lx <= -90; lx += 12) {
+    addBoxMesh(3.6, 0.09, 0.32, lx, -0.52, -294, ledStripMat);
+    addBoxMesh(3.6, 0.09, 0.32, lx, -0.52, -276, ledStripMat);
+  }
+  const bLight = new THREE.PointLight(0xe0f2fe, 5.2, 68, 1.2);
+  bLight.position.set(-114, BASEMENT_Y + 3.8, -286);
+  staticGroup.add(bLight);
+
+  // D) 15 Unique Supercars (7 in Backside Covered Garage + 8 in Bright Underground Basement)
   const supercarPads: EstateSupercarPad[] = [
-    {
-      id: 'mansion_ferrari',
-      fileName: 'car_ferrari_supercar.glb',
-      displayName: 'Ferrari F8 Supercar',
-      color: 0xdc2626,
-      x: -127.0,
-      z: -206,
-      yaw: 0.28,
-    },
-    {
-      id: 'mansion_mercedes',
-      fileName: 'car_luxury_concept.glb',
-      displayName: 'Mercedes Vision Concept',
-      color: 0xe2e8f0,
-      x: -119.5,
-      z: -211,
-      yaw: 0.14,
-    },
-    {
-      id: 'mansion_bmw',
-      fileName: 'car_classic_coupe.glb',
-      displayName: 'BMW M8 Gran Coupe',
-      color: 0x1d4ed8,
-      x: -104.5,
-      z: -211,
-      yaw: -0.14,
-    },
-    {
-      id: 'mansion_scorpio',
-      fileName: 'suv_luxury_patrol.glb',
-      displayName: 'Mahindra Scorpio SUV',
-      color: 0x0f172a,
-      x: -97.0,
-      z: -206,
-      yaw: -0.28,
-    },
-    {
-      id: 'mansion_wedge',
-      fileName: 'pf_wedge-coupe-80s-9f8b5e.glb',
-      displayName: 'Sports Wedge Coupe',
-      color: 0xfacc15,
-      x: -90.5,
-      z: -199,
-      yaw: -0.46,
-    },
+    // 7 Backside Covered Garage Bays (y = 0.125, z = -292, yaw = 0 facing South exit lane)
+    { id: 'mansion_ferrari', fileName: 'car_ferrari_supercar.glb', displayName: 'Ferrari F8 Tributo', color: 0xdc2626, x: -135, y: 0.125, z: -292, yaw: 0 },
+    { id: 'mansion_mercedes', fileName: 'car_luxury_concept.glb', displayName: 'Mercedes Vision GT', color: 0xe2e8f0, x: -127, y: 0.125, z: -292, yaw: 0 },
+    { id: 'mansion_bmw', fileName: 'car_classic_coupe.glb', displayName: 'BMW M8 Gran Coupe', color: 0x1d4ed8, x: -119, y: 0.125, z: -292, yaw: 0 },
+    { id: 'mansion_scorpio', fileName: 'suv_luxury_patrol.glb', displayName: 'Mahindra Scorpio N Black', color: 0x0f172a, x: -111, y: 0.125, z: -292, yaw: 0 },
+    { id: 'mansion_wedge', fileName: 'pf_wedge-coupe-80s-9f8b5e.glb', displayName: 'Countach Wedge GT', color: 0xfacc15, x: -103, y: 0.125, z: -292, yaw: 0 },
+    { id: 'mansion_swift_gt', fileName: 'pf_wheeled-city-coupe-5c381e.glb', displayName: 'Emerald Sprint Coupe', color: 0x16a34a, x: -95, y: 0.125, z: -292, yaw: 0 },
+    { id: 'mansion_padmini', fileName: 'pf_rounded-1950s-sedan-and-3c5eb8.glb', displayName: 'Vintage Royal Roadster', color: 0x991b1b, x: -87, y: 0.125, z: -292, yaw: 0 },
+
+    // 8 Underground Supercar Basement Bays (y = -4.48, crisp wide aisle access to ramp)
+    { id: 'basement_monza', fileName: 'car_ferrari_supercar.glb', displayName: 'Ferrari Monza Tangerine', color: 0xea580c, x: -137, y: BASEMENT_Y + 0.12, z: -298, yaw: 0 },
+    { id: 'basement_concept_teal', fileName: 'car_luxury_concept.glb', displayName: 'Vision EQ Emerald', color: 0x0d9488, x: -127, y: BASEMENT_Y + 0.12, z: -298, yaw: 0 },
+    { id: 'basement_m8_purple', fileName: 'car_classic_coupe.glb', displayName: 'M8 Competition Coupe', color: 0x6d28d9, x: -117, y: BASEMENT_Y + 0.12, z: -298, yaw: 0 },
+    { id: 'basement_safari', fileName: 'pf_family-crossover-suv-42027f.glb', displayName: 'Tata Safari Dark Edition', color: 0x1e3a8a, x: -107, y: BASEMENT_Y + 0.12, z: -298, yaw: 0 },
+    { id: 'basement_ambassador', fileName: 'pf_boxy-sedan-70s-7d55f7.glb', displayName: 'HM Ambassador Ivory', color: 0xf1f5f9, x: -97, y: BASEMENT_Y + 0.12, z: -298, yaw: 0 },
+    { id: 'basement_black_cruiser', fileName: 'pf_amsterdam-black-taxi-4483ef.glb', displayName: 'Executive Noir Sedan', color: 0x1f2937, x: -113, y: BASEMENT_Y + 0.12, z: -275, yaw: Math.PI },
+    { id: 'basement_champagne', fileName: 'pf_berlin-ivory-taxi-8b5577.glb', displayName: 'Champagne Limousine', color: 0xd97706, x: -103, y: BASEMENT_Y + 0.12, z: -275, yaw: Math.PI },
+    { id: 'basement_arctic_suv', fileName: 'suv_luxury_patrol.glb', displayName: 'Arctic Royal SUV', color: 0xf8fafc, x: -93, y: BASEMENT_Y + 0.12, z: -275, yaw: Math.PI },
   ];
 
-  // Subtle painted parking bay borders under the 5 supercars
+  // Painted parking bay markings for all 15 garage + underground bays
   const bayMarkMat = getMat(0xf8fafc, 0.7);
   for (const pad of supercarPads) {
-    const line = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.6, 0.02, 5.2)), getMat(0x1f242c, 0.85));
-    line.position.set(pad.x, 0.08, pad.z);
-    line.rotation.y = pad.yaw;
-    staticGroup.add(line);
-    const bar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.3, 0.03, 0.12)), bayMarkMat);
-    bar.position.set(pad.x, 0.095, pad.z);
+    const baseY = (pad.y ?? 0.125) - 0.11;
+    const padFloor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.8, 0.02, 5.4)), getMat(0x1f242c, 0.85));
+    padFloor.position.set(pad.x, baseY, pad.z);
+    padFloor.rotation.y = pad.yaw;
+    staticGroup.add(padFloor);
+    const bar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.4, 0.03, 0.12)), bayMarkMat);
+    bar.position.set(pad.x, baseY + 0.015, pad.z);
     bar.rotation.y = pad.yaw;
     staticGroup.add(bar);
   }
@@ -1057,6 +1149,79 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
     floor: 2,
   };
 
+  // --- RICH ROOM FURNISHINGS (ROTATING CEILING FANS, SPLIT ACs, CLOCKS, CURTAINS, PLANTS) + INTERACTIVE EDIBLE FOOD ---
+  const addCeilingFan = (fx: number, fy: number, fz: number) => {
+    const fan = new THREE.Group();
+    fan.userData.noMerge = true;
+    fan.userData.dynamic = true;
+    fan.position.set(fx, fy, fz);
+    const rod = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.04, 0.04, 0.48, 6)), ironMat);
+    rod.position.y = 0.24;
+    const hub = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.18, 0.12, 10)), goldMat);
+    fan.add(rod, hub);
+    const bGeo = trackGeo(new THREE.BoxGeometry(0.95, 0.025, 0.16));
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2;
+      const b = new THREE.Mesh(bGeo, darkWalnutMat);
+      b.position.set(Math.cos(ang) * 0.56, -0.02, Math.sin(ang) * 0.56);
+      b.rotation.y = -ang;
+      fan.add(b);
+    }
+    group.add(fan);
+    skipRoots.add(fan);
+    ceilingFans.push(fan);
+  };
+  addCeilingFan(-114, 4.45, -234); // F1 Study
+  addCeilingFan(-90, 4.45, -234); // F1 Living Lounge
+  addCeilingFan(-90, 4.45, -253); // F1 Dining / Kitchen
+  addCeilingFan(-114, F2_Y + 4.18, -252); // F2 Master Bedroom
+  addCeilingFan(-91, F2_Y + 4.18, -236); // F2 Cinema Lounge
+  addCeilingFan(-114, F2_Y + 4.18, -232); // F2 Gaming Studio
+
+  // Split Wall ACs, Wall Clocks, Curtains & Indoor Potted Plants on both floors
+  const acWhiteMat = getMat(0xf8fafc, 0.35, 0.1);
+  const curtainMat = getMat(0x7c2d12, 0.85);
+  const potMat = getMat(0x9a3412, 0.8);
+  const addPottedPlant = (px: number, py: number, pz: number) => {
+    const pot = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.24, 0.16, 0.42, 8)), potMat);
+    pot.position.set(px, py + 0.21, pz);
+    const bush = new THREE.Mesh(trackGeo(new THREE.DodecahedronGeometry(0.36, 0)), greenLeafMatB);
+    bush.position.set(px, py + 0.64, pz);
+    staticGroup.add(pot, bush);
+  };
+  addBoxMesh(1.35, 0.34, 0.26, -119.55, 3.65, -234, acWhiteMat); // F1 Study AC
+  addBoxMesh(1.35, 0.34, 0.26, -84.45, 3.75, -253, acWhiteMat); // F1 Kitchen AC
+  addBoxMesh(1.35, 0.34, 0.26, -119.55, F2_Y + 3.55, -252, acWhiteMat); // F2 Bedroom AC
+  addBoxMesh(1.35, 0.34, 0.26, -84.45, F2_Y + 3.65, -230, acWhiteMat); // F2 Cinema AC
+  // Wall clocks
+  for (const [cx, cy, cz] of [[-102, 3.5, -224.35], [-102, F2_Y + 3.2, -261.65]]) {
+    const clk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.32, 0.32, 0.08, 14)), goldMat);
+    clk.rotation.x = Math.PI / 2;
+    clk.position.set(cx, cy, cz);
+    staticGroup.add(clk);
+  }
+  // Curtains flanking South windows/doors on F1 & F2
+  for (const cx of [-105.0, -99.0]) {
+    addBoxMesh(0.55, 3.2, 0.16, cx, 2.2, -224.45, curtainMat);
+    addBoxMesh(0.55, 3.2, 0.16, cx, F2_Y + 2.2, -224.45, curtainMat);
+  }
+  addPottedPlant(-105.2, 0.08, -225.2);
+  addPottedPlant(-98.8, 0.08, -225.2);
+  addPottedPlant(-118.2, F2_Y, -225.4);
+  addPottedPlant(-85.6, F2_Y, -225.4);
+
+  // Edible 3D Food Items across Mansion Kitchen, Dining & Floor 2 Lounge Tables
+  foodSpawns.push(
+    { templateId: 'apple', x: -89.8, y: 1.07, z: -256.4, yaw: 0.2 },
+    { templateId: 'bread', x: -89.0, y: 1.03, z: -256.8, yaw: 0.5 },
+    { templateId: 'milk', x: -90.4, y: 1.11, z: -256.5, yaw: 0.0 },
+    { templateId: 'chai', x: -89.6, y: 0.90, z: -250.2, yaw: 0.1 },
+    { templateId: 'apple', x: -90.4, y: 0.95, z: -249.8, yaw: -0.3 },
+    { templateId: 'chai', x: -89.6, y: 0.54, z: -234.6, yaw: 0.4 },
+    { templateId: 'water', x: -90.2, y: F2_Y + 0.64, z: -236.6, yaw: 0.0 },
+    { templateId: 'bread', x: -90.6, y: F2_Y + 0.59, z: -235.4, yaw: -0.4 },
+  );
+
   // Merge all non-interactive static estate geometry by material into a few clean sector draw calls!
   const mergedGeos = mergeStaticByMaterial(staticGroup, {
     sectorSize: 120,
@@ -1077,6 +1242,13 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
     gateAngle = THREE.MathUtils.damp(gateAngle, target, 5.5, dt);
     gateLeftPivot.rotation.y = gateAngle;
     gateRightPivot.rotation.y = -gateAngle;
+  };
+
+  const updateFans = (dt: number) => {
+    const spin = dt * 5.2;
+    for (let i = 0; i < ceilingFans.length; i++) {
+      ceilingFans[i].rotation.y += spin;
+    }
   };
 
   const updateHorses = (dt: number, elapsed: number, riddenHorse: EstateHorse | null) => {
@@ -1123,8 +1295,12 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
     gateClosedBox,
     floor1Boxes,
     floor2Boxes,
+    garageBoxes,
+    basementBoxes,
     stairRamps,
+    drivewayRamps,
     floor2Decks,
+    basementDecks,
     houseBounds,
     gateZone,
     gateLeftPivot,
@@ -1143,8 +1319,10 @@ export function buildMansionEstate(textures: GameTextures): BuiltMansionEstate {
     smartTvTex,
     horses,
     supercarPads,
+    foodSpawns,
     skipRoots,
     setGateOpen,
+    updateFans,
     updateHorses,
     dispose: () => {
       for (const g of geos) g.dispose();

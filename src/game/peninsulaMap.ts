@@ -22,17 +22,15 @@ export interface MapPoint {
  */
 export const INDIA_PENINSULA_POLY: MapPoint[] = [
   // Far Northwest (Kashmir / Ladakh / Northern frontier)
-  { x: -1350, z: -2600 },
+  { x: -2550, z: -2600 },
   { x: 400, z: -2750 },
-  { x: 2100, z: -2600 },
+  { x: 2400, z: -2600 },
   // Northeast land mass (Arunachal / Assam / Eastern borderlands)
-  { x: 4200, z: -2450 },
-  { x: 4550, z: -1300 },
-  { x: 3750, z: -480 },
+  { x: 4950, z: -2450 },
+  { x: 4950, z: -480 },
   // Bengal / Odisha coast -> Bay of Bengal (East)
-  { x: 3150, z: -40 },
-  { x: 2820, z: 220 },
-  { x: 2560, z: 460 },
+  { x: 4820, z: 460 },
+  { x: 3800, z: 540 },
   { x: 2150, z: 540 },
   // Andhra / Tamil Nadu tapering toward Kanyakumari (South)
   { x: 1750, z: 680 },
@@ -43,13 +41,13 @@ export const INDIA_PENINSULA_POLY: MapPoint[] = [
   { x: 480, z: 1020 },
   { x: 140, z: 780 },
   { x: -320, z: 540 },
-  { x: -780, z: 320 },
-  { x: -1080, z: 80 },
-  { x: -1320, z: -160 },
+  { x: -1150, z: 540 },
+  { x: -2150, z: 540 },
+  { x: -2450, z: 320 },
   // Gujarat / Kutch / Rajasthan western border curving north
-  { x: -1680, z: -380 },
-  { x: -1950, z: -880 },
-  { x: -1780, z: -1580 },
+  { x: -2500, z: -380 },
+  { x: -2520, z: -1280 },
+  { x: -2550, z: -1880 },
 ];
 
 /**
@@ -57,13 +55,13 @@ export const INDIA_PENINSULA_POLY: MapPoint[] = [
  * so the northern and northeastern edges show rich highland terrain & peaks.
  */
 export const NORTHERN_HIMALAYA_BAND: MapPoint[] = [
-  { x: -1650, z: -2600 },
-  { x: 4200, z: -2450 },
-  { x: 4100, z: -1280 },
+  { x: -2550, z: -2600 },
+  { x: 4950, z: -2450 },
+  { x: 4850, z: -1280 },
   { x: 2650, z: -1080 },
   { x: 1200, z: -980 },
-  { x: -200, z: -1050 },
-  { x: -1450, z: -1260 },
+  { x: -400, z: -1050 },
+  { x: -2450, z: -1260 },
 ];
 
 /**
@@ -220,6 +218,6 @@ export function isOutsidePeninsulaCoast(x: number, z: number, oceanStartZ: numbe
   if (z > oceanStartZ + 12) return true;
   // Strictly outside playable valley & mountain boundaries so inland streets never flood
   if (x < -2500) return true;
-  if (x > 2900) return true;
+  if (x > 4900) return true;
   return false;
 }

@@ -22,6 +22,7 @@ import {
 import { getCommercePlotsForState } from '../statePlotCoords';
 import { getAddressForBuildingKey, getColonyAtPosition } from '../worldAddresses';
 import { buildBuildingAddressPlaque, createAddressSignPool } from './addressSignboards';
+import { mergeStaticByMaterial } from '../rendering/staticMeshMerger';
 export { getCommercePlotsForState };
 
 export interface BuiltCommerceResult {
@@ -444,6 +445,13 @@ export function buildCommerceBuildingsForState(
         addScaled(g, unitBox, greenMat, 5.0, 0.85, 2.6, 6.5, 0.42, d * 0.5 + 1.6);
       }
     }
+
+    const mergedGeos = mergeStaticByMaterial(g, {
+      sectorSize: 160,
+      shadowRadiusThreshold: 2.0,
+      namePrefix: `comm_${state.id}_${spec.id}`,
+    });
+    for (let mi = 0; mi < mergedGeos.length; mi++) disposables.push(mergedGeos[mi]);
 
     group.add(g);
 
